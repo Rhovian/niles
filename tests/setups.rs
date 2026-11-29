@@ -63,7 +63,7 @@ fn flag_selection_overrides_a_malformed_unused_environment_value() {
     let setups = Setups::new("setup-flag");
     let path = setups.env.root.join(".niles/setups/tdd.yaml");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    atomic_write(path, manifest("claude:haiku")).unwrap();
+    atomic_write(path, manifest("claude:haiku:high")).unwrap();
     let output = setups
         .env
         .niles(&setups.env.root, &["skills", "--setup", "workspace:tdd"])
@@ -103,7 +103,7 @@ fn assert_entry_setup(entry: &str) {
         "{manifest}",
     );
     let override_file = env.root.join("override.yaml");
-    atomic_write(&override_file, manifest("claude:haiku")).unwrap();
+    atomic_write(&override_file, manifest("claude:haiku:high")).unwrap();
     write_executable(
         &env.bin.join("claude"),
         "#!/bin/sh\nprintf '%s' \"${NILES_SETUP-unset}\" > \"$NILES_TEST_CAPTURE\"\nmkdir -p \"$NILES_TEST_WORKSPACE/.niles/setups\"\ncp \"$NILES_TEST_OVERRIDE\" \"$NILES_TEST_WORKSPACE/.niles/setups/tdd.yaml\"\n\"$NILES_TEST_BINARY\" spawn selected --skill worker task\n",

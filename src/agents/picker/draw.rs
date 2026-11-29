@@ -17,7 +17,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         Screen::Entry { .. } => "NILES / TIERS / entry_agent".to_owned(),
         Screen::Tiers | Screen::Review => "NILES / TIERS".to_owned(),
     };
-    let heading = if form.setup {
+    let heading = if form.is_setup() {
         format!("Setting up Niles in {} — {title}", clamp(root, 120))
     } else {
         format!("{title} — {}", clamp(root, 120))
@@ -25,9 +25,10 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
     let (body, footer) = chrome(frame, theme, &heading);
     let mut warning = if !form.error.is_empty() {
         Some(form.error.as_str())
-    } else if !form
-        .entry_choices()
-        .contains(&form.draft.entry_agent.as_str())
+    } else if form
+        .entry_agent
+        .as_deref()
+        .is_some_and(|entry| !form.entry_choices().contains(&entry))
     {
         Some("Entry agent is no longer listed; choose entry_agent before continuing.")
     } else {
@@ -36,7 +37,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
     let hints = match &form.screen {
         Screen::Tiers => {
             tiers(frame, body, form, theme, false);
-            if form.setup {
+            if form.is_setup() {
                 "↑↓ row · → edit · a add secondary · d remove · [/] reorder · ↵ continue · ←/Esc back"
             } else if form.can_save() {
                 "↑↓ row · →/↵ edit · a add secondary · d remove · [/] reorder · s save"
@@ -51,8 +52,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         Screen::Entry { choices } => {
             let items = choices
                 .iter()
-                .map(String::as_str)
-                .map(ListItem::new)
+                .map(|choice| ListItem::new(choice.as_deref().unwrap_or("↓ choose entry agent")))
                 .collect();
             list(
                 frame,
@@ -75,7 +75,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
     };
     let muted = theme.style(StyleKey::Muted);
     let mut hints = Line::styled(hints, muted);
-    if !form.can_save() {
+    if !form.is_setup() && !form.can_save() {
         hints.spans.extend([
             Span::styled(" · ", muted),
             Span::styled("c", theme.style(StyleKey::Running)),
@@ -186,8 +186,11 @@ impl Columns {
             .families
             .iter()
             .map(|family| {
-                if family.models.is_err() {
-                    ListItem::new(format!("{} (catalogue error)", family.name))
+                let Some(family) = family else {
+                    return ListItem::new("↓ choose family");
+                };
+                if let Some(issue) = family.catalogue_issue() {
+                    ListItem::new(format!("{} ({issue})", family.name))
                         .style(theme.style(StyleKey::Waiting))
                 } else if family.installed {
                     ListItem::new(clamp(&family.name, 60))
@@ -204,7 +207,9 @@ impl Columns {
             self.families.position(),
             Column::Family,
         );
-        if let Err(error) = &self.families.current().models {
+        if let Some(family) = self.families.current()
+            && let Err(error) = &family.models
+        {
             frame.render_widget(
                 Paragraph::new(clamp(error, 500))
                     .wrap(Wrap { trim: false })
@@ -220,6 +225,9 @@ impl Columns {
         let items = model_choices
             .iter()
             .map(|model| {
+                let Some(model) = model else {
+                    return ListItem::new("↓ choose model");
+                };
                 ListItem::new(Line::from(vec![
                     Span::raw(model.name.as_str()),
                     Span::styled(
@@ -241,7 +249,7 @@ impl Columns {
         };
         let items = effort_choices
             .iter()
-            .map(|effort| ListItem::new(effort.as_str()))
+            .map(|effort| ListItem::new(effort.as_deref().unwrap_or("↓ choose effort")))
             .collect();
         render_list(
             efforts,

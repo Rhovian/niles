@@ -204,7 +204,7 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
 #[test]
 fn doctor_reports_missing_and_unavailable_builtin_versions() {
     let env = TestEnv::new("niles-doctor-unavailable");
-    write_workspace_manifest(&env.root, "claude", "codex", "claude", "claude");
+    write_workspace_manifest(&env.root, "claude", "codex:gpt-6.2-sol", "claude", "claude");
     fs::remove_file(env.bin.join("codex")).unwrap();
     write_executable(
         &env.bin.join("claude"),

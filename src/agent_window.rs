@@ -100,7 +100,7 @@ mod tests {
             args: vec!["--flag".to_owned()],
             system_prompt: agents::profile_for("codex").unwrap().system_prompt,
             env: Vec::new(),
-            spec: agents::AgentSpec::parse("codex").unwrap(),
+            spec: agents::AgentSpec::parse("codex:fixture:high").unwrap(),
         };
         launch_script(
             &invocation,

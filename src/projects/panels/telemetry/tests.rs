@@ -1,7 +1,7 @@
 use super::aggregate::dashboard;
 use super::collect::{Event, EventKind, Live, Project, Session, project};
 use super::*;
-use crate::agents::{AgentSpec, ModelCatalogue};
+use crate::agents::{ModelCatalogue, recorded_model};
 use crate::projects::registry::{Entry, ProjectName};
 use crate::telemetry::{Usage, fixtures};
 use crate::test_support::telemetry::{archive, lead, pi_link, write};
@@ -193,14 +193,13 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
 #[test]
 fn the_catalogue_window_is_for_the_launched_model() {
     let models = ModelCatalogue::fixture();
-    assert_eq!(
-        collect::catalogue_window(&AgentSpec::parse("claude:opus:high").unwrap(), &models).unwrap(),
-        Some(1_000_000)
-    );
-    assert_eq!(
-        collect::catalogue_window(&AgentSpec::parse("claude").unwrap(), &models).unwrap(),
-        None
-    );
+    for (agent, window) in [("claude:opus:high", Some(1_000_000)), ("claude", None)] {
+        let (family, model) = recorded_model(agent).unwrap();
+        assert_eq!(
+            collect::catalogue_window(family, model, &models).unwrap(),
+            window
+        );
+    }
 }
 
 fn session(id: &str, skill: &'static str, agent: &str, usage: Usage, live: bool) -> Session {

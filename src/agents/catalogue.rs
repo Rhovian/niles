@@ -1,6 +1,6 @@
-use super::profiles;
+use super::{AgentSpec, profiles};
 use crate::util;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -76,6 +76,23 @@ impl ModelCatalogue {
             .family(family)?
             .iter()
             .map(|(name, model)| (name.as_str(), model.efforts.as_slice())))
+    }
+
+    pub(crate) fn check_effort(&self, spec: &AgentSpec) -> Result<()> {
+        if spec.effort().is_some() {
+            return Ok(());
+        }
+        let family = spec.family();
+        let model = spec.model();
+        let entry = self
+            .family(family)?
+            .get(model)
+            .with_context(|| format!("model `{family}:{model}` is not listed in the catalogue"))?;
+        ensure!(
+            entry.efforts.is_empty(),
+            "missing effort for `{family}:{model}`"
+        );
+        Ok(())
     }
 
     pub(crate) fn context_window(&self, family: &str, model: &str) -> Result<Option<u64>> {

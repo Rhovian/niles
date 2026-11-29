@@ -1,4 +1,5 @@
 use crate::agents::ModelCatalogue;
+use crate::skills::SkillName;
 use crate::theme::Theme;
 use crate::workspace_manifest::Tier;
 use crate::workspace_manifest::WorkspaceManifest;
@@ -27,17 +28,17 @@ pub(crate) fn tiers(
     manifest: WorkspaceManifest,
     catalogue: &ModelCatalogue,
 ) -> Result<Choice> {
-    let mut form = Form::new(manifest, catalogue)?;
+    let mut form = Form::new(Some(manifest), catalogue)?;
     let decision = screen(root, &mut form, |form, key| form.key(key))?;
-    Ok(choice(&form, decision))
+    choice(&form, decision)
 }
 
-fn choice(form: &Form, decision: Decision) -> Choice {
-    match decision {
-        Decision::Save => Choice::Save(Box::new(form.draft.clone())),
+fn choice(form: &Form, decision: Decision) -> Result<Choice> {
+    Ok(match decision {
+        Decision::Save => Choice::Save(Box::new(form.draft()?)),
         Decision::Keep => Choice::Keep,
         Decision::Quit => Choice::Quit,
-    }
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,13 +50,22 @@ pub(crate) enum SetupAction {
 
 pub(crate) struct SetupTiers(Form);
 impl SetupTiers {
-    pub(crate) fn new(manifest: WorkspaceManifest, catalogue: &ModelCatalogue) -> Result<Self> {
-        let mut form = Form::new(manifest, catalogue)?;
-        form.setup = true;
-        Ok(Self(form))
+    pub(crate) fn new(catalogue: &ModelCatalogue) -> Result<Self> {
+        Ok(Self(Form::new(None, catalogue)?))
     }
-    pub(crate) fn draft(&self) -> &WorkspaceManifest {
-        &self.0.draft
+    pub(crate) fn draft(&self, entry: SkillName) -> Result<WorkspaceManifest> {
+        let (tiers, entry_agent) = self.0.bindings()?;
+        Ok(WorkspaceManifest {
+            entry,
+            entry_agent,
+            tiers,
+            bindings: Default::default(),
+            source: None,
+            checkin: None,
+            recheck: None,
+            worktree: None,
+            workers: None,
+        })
     }
 
     fn key(form: &mut Form, key: KeyCode) -> Result<Option<SetupAction>> {
@@ -112,8 +122,8 @@ pub(crate) fn configure(
     theme: &Theme,
     tier: Tier,
 ) -> Result<Choice> {
-    let mut form = Form::new(manifest, catalogue)?;
+    let mut form = Form::new(Some(manifest), catalogue)?;
     form.select_agent(tier, 0)?;
     let decision = run_form(terminal, root, &mut form, theme, |form, key| form.key(key))?;
-    Ok(choice(&form, decision))
+    choice(&form, decision)
 }

@@ -9,21 +9,47 @@ mod support;
 mod unattended;
 use common::register_project;
 use std::fs;
+use std::sync::LazyLock;
 use support::{environment, manifest, terminal};
-const SOLO_DEFAULTS: &[(&str, &[u8])] = &[
-    ("work?", b"\x1b[B\r"),
-    ("TIERS", b"\r"),
-    ("Optional", b"\r"),
-    ("Warning:", b"\r"),
-];
-const CUSTOM_URL: &[(&str, &[u8])] = &[
-    ("work?", b"\r"),
-    ("lead's", b"\x1b[B\r"),
-    ("URL", b"github.com/other/repository/skills/custom\r"),
-    ("TIERS", b"\r"),
-    ("starter", b"\r"),
-    ("Warning:", b"\r"),
-];
+const DOWN: &[u8] = b"\x1b[B";
+const EDIT_TIER: &[u8] = b"\x1b[C\x1b[B\r\x1b[B\r\x1b[B\r";
+const ADD_SECONDARY: &[u8] = b"a\x1b[B\r\x1b[B\r\x1b[B\x1b[B\r";
+const SKIP_OPTIONAL_TIERS: &[u8] = b"\x1b[B\x1b[B\x1b[B";
+const CHOOSE_ENTRY: &[u8] = b"\x1b[C\x1b[B";
+const ACCEPT_ENTRY_AND_TIERS: &[u8] = b"\r\r";
+
+fn tier_keys(add_secondary: bool) -> Vec<u8> {
+    let mut steps = vec![EDIT_TIER];
+    if add_secondary {
+        steps.extend([ADD_SECONDARY, DOWN]);
+    }
+    steps.extend([SKIP_OPTIONAL_TIERS, DOWN, CHOOSE_ENTRY]);
+    if add_secondary {
+        steps.push(DOWN);
+    }
+    steps.push(ACCEPT_ENTRY_AND_TIERS);
+    steps.concat()
+}
+
+static CHOOSE_TIERS: LazyLock<Vec<u8>> = LazyLock::new(|| tier_keys(false));
+static SOLO_SETUP: LazyLock<[(&str, &[u8]); 4]> = LazyLock::new(|| {
+    [
+        ("work?", b"\x1b[B\r"),
+        ("TIERS", &CHOOSE_TIERS),
+        ("Optional", b"\r"),
+        ("Warning:", b"\r"),
+    ]
+});
+static CUSTOM_URL: LazyLock<[(&str, &[u8]); 6]> = LazyLock::new(|| {
+    [
+        ("work?", b"\r"),
+        ("lead's", b"\x1b[B\r"),
+        ("URL", b"github.com/other/repository/skills/custom\r"),
+        ("TIERS", &CHOOSE_TIERS),
+        ("starter", b"\r"),
+        ("Warning:", b"\r"),
+    ]
+});
 
 #[test]
 fn first_run_registration_confirms_and_can_cancel() {
@@ -43,15 +69,40 @@ fn first_run_registration_confirms_and_can_cancel() {
     }
 }
 #[test]
-fn wizard_solo_accepts_defaults_without_optional_imports_or_editor() {
+fn wizard_solo_requires_choices_and_handles_unavailable_catalogues() {
     let env = environment();
     for name in ["reviewer", "worker"] {
         fs::remove_dir_all(env.home.join(".niles/skills").join(name)).unwrap();
     }
-    let (output, text) = terminal(&env, &["start"], SOLO_DEFAULTS, |_| {});
+    common::write_executable(&env.bin.join("claude"), "#!/bin/sh\nexit 1\n");
+    common::write_executable(
+        &env.bin.join("pi"),
+        r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"data":{"models":[]}}'
+"#,
+    );
+    let (output, text) = terminal(&env, &["start"], &*SOLO_SETUP, |_| {});
     assert!(output.status.success(), "{output:?} {text}");
-    let manifest = fs::read_to_string(manifest(&env)).unwrap();
-    assert!(manifest.contains("entry: solo"), "{manifest}");
+    let value: serde_json::Value =
+        serde_saphyr::from_str(&fs::read_to_string(manifest(&env)).unwrap()).unwrap();
+    assert_eq!(json_field(&value, "/entry"), "solo");
+    assert_eq!(json_field(&value, "/tiers").as_object().unwrap().len(), 1);
+    assert_eq!(
+        json_field(&value, "/entry_agent"),
+        "codex:gpt-6.2-sol:medium"
+    );
+    assert!(
+        json_field(&value, "/tiers/standard/secondaries")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        text.contains("(catalogue") && text.contains("error)"),
+        "{text}"
+    );
+    assert!(text.contains("models)"), "{text}");
     assert!(!text.contains("lead's"));
     assert!(text.contains("docs/security.md"));
 }
@@ -59,7 +110,7 @@ fn wizard_solo_accepts_defaults_without_optional_imports_or_editor() {
 fn missing_entry_fetch_failure_stops_before_manifest() {
     let env = environment();
     fs::remove_file(env.home.join(".niles/skills/solo/SKILL.md")).unwrap();
-    let (output, _) = terminal(&env, &["start"], SOLO_DEFAULTS, |_| {});
+    let (output, _) = terminal(&env, &["start"], &*SOLO_SETUP, |_| {});
     assert!(!output.status.success());
     assert!(!manifest(&env).exists());
     let output = env.run(&unattended::args());
@@ -115,8 +166,7 @@ fn lead_saves_secondary_edits_and_independent_entry_agent() {
         &[
             ("work?", b"\r"),
             ("lead's", b"\r"),
-            ("TIERS", b"a"),
-            ("Editing", b"\r\r\x1b[B\r\r"),
+            ("TIERS", &tier_keys(true)),
             ("Optional", b"\r"),
             ("Warning:", b"\r"),
         ],
@@ -126,8 +176,11 @@ fn lead_saves_secondary_edits_and_independent_entry_agent() {
     let value: serde_json::Value =
         serde_saphyr::from_str(&fs::read_to_string(manifest(&env)).unwrap()).unwrap();
     assert_eq!(json_field(&value, "/entry"), "lead");
-    assert_eq!(json_field(&value, "/tiers/standard/primary"), "codex");
-    assert_eq!(json_field(&value, "/entry_agent"), "codex");
+    assert_eq!(
+        json_field(&value, "/tiers/standard/primary"),
+        "codex:gpt-6.2-sol:medium"
+    );
+    assert_eq!(json_field(&value, "/entry_agent"), "codex:gpt-6.2-sol:high");
     assert_eq!(
         value
             .pointer("/tiers/standard/secondaries")
@@ -154,7 +207,7 @@ fn selected_starter_is_fetched_at_head_and_recorded_by_sha() {
         &["start"],
         &[
             ("work?", b"\x1b[B\r"),
-            ("TIERS", b"\r"),
+            ("TIERS", &CHOOSE_TIERS),
             ("Optional", b"\x1b[B \r"),
             ("Warning:", b"\r"),
         ],
@@ -194,7 +247,7 @@ fn selected_starter_is_fetched_at_head_and_recorded_by_sha() {
 fn concurrent_manifest_is_kept() {
     let env = environment();
     let winner = common::setup_manifest_body();
-    let (output, text) = terminal(&env, &["start"], SOLO_DEFAULTS, |step| {
+    let (output, text) = terminal(&env, &["start"], &*SOLO_SETUP, |step| {
         if step == 3 {
             fs::create_dir_all(manifest(&env).parent().unwrap()).unwrap();
             atomic_write(manifest(&env), winner).unwrap();
@@ -215,7 +268,7 @@ fn lead_picker_always_offers_custom_and_reviews_default_entry() {
             &[
                 ("work?", b"\r"),
                 ("lead's", b"\r"),
-                ("TIERS", b"\r"),
+                ("TIERS", &CHOOSE_TIERS),
                 ("Optional", optional),
                 ("Warning:", b"q"),
             ],
@@ -245,8 +298,7 @@ fn back_walk_preserves_edits_and_checks_and_skips_lead_for_solo() {
         &[
             ("work?", b"\r"),
             ("lead's", b"\r"),
-            ("TIERS", b"a"),
-            ("Editing", b"\r\r\x1b[B\r\r"),
+            ("TIERS", &tier_keys(true)),
             ("starter", b" \r"),
             ("Warning:", b"\x1b"),
             ("starter", b"\x1b"),
@@ -317,7 +369,7 @@ fn custom_lead_imports_its_own_repository_only_after_confirmation() {
             "custom",
             &format!("---\nname: custom\ndescription: Custom lead\n---\n{body}\n"),
         );
-        let (output, text) = terminal(&env, &["start"], CUSTOM_URL, |_| {
+        let (output, text) = terminal(&env, &["start"], &*CUSTOM_URL, |_| {
             assert!(!env.home.join("git.log").exists());
         });
         assert_eq!(
@@ -370,7 +422,7 @@ fn custom_back_keeps_text_and_switching_to_solo_fetches_the_selected_source() {
             ("URL", b"\x1b"),
             ("lead's", b"\x1b"),
             ("work?", b"\x1b[B\r"),
-            ("TIERS", b"\r"),
+            ("TIERS", &CHOOSE_TIERS),
             ("starter", b"\r"),
             ("Warning:", b"\r"),
         ],

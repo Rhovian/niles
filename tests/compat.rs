@@ -33,7 +33,7 @@ fn run_fake(body: &str) -> Output {
         &env.bin.join("claude"),
         &format!("#!/bin/sh\n{VERSION}{body}"),
     );
-    write_workspace_manifest(&env.root, "claude:haiku", "codex", "claude", "codex");
+    write_workspace_manifest(&env.root, "claude:haiku:high", "codex", "claude", "codex");
     env.niles(&env.root, &["compat", "claude"])
         .env("NILES_TEST_BINARY", env!("CARGO_BIN_EXE_niles"))
         .output()
@@ -58,8 +58,10 @@ fn successful_sample_label_turn() {
         stdout_of(&output),
         "family\tversion\tresult\tdetail\nclaude\tFake CLI 1.0.0\tpass\t\n"
     );
-    assert!(stderr_of(&output).contains("'--dangerously-skip-permissions' '-p' '--model' 'haiku'"));
-    assert!(!stderr_of(&output).contains("--effort"));
+    assert!(
+        stderr_of(&output)
+            .contains("'--dangerously-skip-permissions' '-p' '--model' 'haiku' '--effort' 'high'")
+    );
 }
 
 #[test]
@@ -151,14 +153,18 @@ fn all_families_use_their_brief_and_launch_environment() {
 }
 
 #[test]
-fn unused_family_is_skipped_and_missing_manifest_errors() {
+fn compat_checks_effort_only_for_requested_families() {
     let env = TestEnv::new("niles-compat-selection");
     assert_failure_contains(
         "no manifest",
         &env.run(&["compat"]),
         "compat requires a workspace manifest",
     );
-    write_workspace_manifest(&env.root, "claude", "codex", "claude", "codex");
+    write_workspace_manifest(&env.root, "claude:haiku", "codex", "claude", "codex");
+    assert_command_success("skill listing with unchecked effort", &env.run(&["skills"]));
+    let output = env.run(&["compat", "claude"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout_of(&output).contains("missing effort for `claude:haiku`"));
     let output = env.run(&["compat", "pi"]);
     assert_success_contains(
         "unused family",

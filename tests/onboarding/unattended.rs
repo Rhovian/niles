@@ -98,17 +98,29 @@ fn explicit_setup_rejects_invalid_input_before_writes_or_fetching() {
         assert!(!manifest(&env).exists());
     }
     assert!(!env.home.join("git.log").exists());
-    for (missing, selection, message) in [
-        (None, Some("other"), "does not accept"),
-        (Some("tmux"), None, "CLI not found on PATH: tmux"),
-        (Some("codex"), None, "CLI not found on PATH: codex"),
+    for (missing, selection, message, tiers) in [
+        (None, Some("other"), "does not accept", TIERS.as_str()),
+        (
+            Some("tmux"),
+            None,
+            "CLI not found on PATH: tmux",
+            TIERS.as_str(),
+        ),
+        (
+            Some("codex"),
+            None,
+            "CLI not found on PATH: codex",
+            "standard: {primary: claude:opus:high, secondaries: [codex:gpt-6.2-sol]}",
+        ),
     ] {
         let env = environment();
         if let Some(binary) = missing {
             fs::remove_file(env.bin.join(binary)).unwrap();
         }
+        let mut args = args();
+        set_arg(&mut args, "--tiers", tiers);
         let output = env
-            .niles(&env.root, &args())
+            .niles(&env.root, &args)
             .env("PATH", &env.bin)
             .envs(selection.map(|value| ("NILES_SETUP", value)))
             .output()

@@ -11,7 +11,7 @@ fn config() -> ModelCatalogue {
 }
 
 fn columns(value: &str) -> Columns {
-    Columns::new(&columns::families(&config()), value).unwrap()
+    Columns::new(&columns::families(&config()), Some(value)).unwrap()
 }
 
 fn keys(form: &mut Form, keys: impl IntoIterator<Item = KeyCode>) {
@@ -36,7 +36,7 @@ fn render(form: &Form) -> String {
 }
 
 fn form() -> Form {
-    Form::new(test_support::manifest(), &config()).unwrap()
+    Form::new(Some(test_support::manifest()), &config()).unwrap()
 }
 
 fn entry(form: &mut Form) {
@@ -50,7 +50,7 @@ fn current_value_back_navigation_and_effort_completion() {
     for (value, enters) in [
         ("codex:gpt-6.2-sol:ultra", 2),
         ("claude:opus:high", 2),
-        ("claude:haiku", 1),
+        ("claude:claude-haiku-4-5-20251001", 1),
     ] {
         let mut picker = columns(value);
         for back in [KeyCode::Left, KeyCode::Esc] {
@@ -76,12 +76,12 @@ fn current_value_back_navigation_and_effort_completion() {
 }
 
 #[test]
-fn menu_uses_catalogue_and_defaults_to_first_entry() {
-    assert!(Columns::new(&[], "claude").is_err());
+fn menu_uses_catalogue_and_requires_explicit_choices() {
+    assert!(Columns::new(&[], None).is_err());
     let mut picker = columns("codex:gpt-5.4:high");
     let models = picker.models.as_ref().unwrap();
-    assert!(!models.iter().any(|model| model.name == "gpt-5.4"));
-    assert_eq!(models.current().name, "fixture");
+    assert!(!models.iter().flatten().any(|model| model.name == "gpt-5.4"));
+    assert!(models.current().is_none());
     picker.key(KeyCode::Enter).unwrap();
     for key in [KeyCode::Down, KeyCode::Up] {
         for _ in 0..100 {
@@ -93,30 +93,30 @@ fn menu_uses_catalogue_and_defaults_to_first_entry() {
         } else {
             models.iter().next()
         };
-        assert_eq!(models.current().name, edge.unwrap().name);
+        assert_eq!(
+            models.current().as_ref().map(|m| &m.name),
+            edge.unwrap().as_ref().map(|m| &m.name)
+        );
     }
     let catalogue = config().with_error("pi");
-    let families = columns::families(&catalogue);
-    let mut failed = Columns::new(&families, "pi").unwrap();
-    assert!(matches!(failed.key(KeyCode::Enter).unwrap(), Pick::Pending));
-    assert_eq!(failed.column, Column::Family);
-    let mut form = Form::new(test_support::manifest(), &catalogue).unwrap();
+    let mut families = columns::families(&catalogue);
+    families
+        .iter_mut()
+        .find(|family| family.name == "claude")
+        .unwrap()
+        .models = Ok(vec![]);
+    for value in ["pi:tencent/hy3:low", "claude:sonnet:high"] {
+        let mut picker = Columns::new(&families, Some(value)).unwrap();
+        assert!(matches!(picker.key(KeyCode::Enter).unwrap(), Pick::Pending));
+        assert_eq!(picker.column, Column::Family);
+    }
+    let mut form = Form::new(Some(test_support::manifest()), &catalogue).unwrap();
     form.screen = Screen::Editing {
         tier: Tier::Standard,
         append: false,
-        columns: Box::new(failed),
+        columns: Box::new(Columns::new(&families, Some("pi:tencent/hy3:low")).unwrap()),
     };
     assert!(render(&form).contains("fixture failure"));
-    let mut working = Columns::new(&families, "codex:gpt-6.2-sol:ultra").unwrap();
-    for _ in 0..2 {
-        assert!(matches!(
-            working.key(KeyCode::Enter).unwrap(),
-            Pick::Pending
-        ));
-    }
-    assert!(
-        matches!(working.key(KeyCode::Enter).unwrap(), Pick::Selected(value) if value == "codex:gpt-6.2-sol:ultra")
-    );
 }
 
 #[test]
@@ -130,18 +130,18 @@ fn editing_primary_renders_hints_preserves_other_rows_and_can_be_restored() {
     ));
     keys(&mut form, [KeyCode::Char('s'), KeyCode::Right]);
     if let Screen::Editing { columns, .. } = &mut form.screen {
-        columns.families.current_mut().installed = false;
+        columns.families.current_mut().as_mut().unwrap().installed = false;
     }
     let text = render(&form);
     assert!(text.contains("codex (not installed)") && text.contains("low medium high xhigh max"));
     assert!(!text.contains("cli default"));
     keys(&mut form, [KeyCode::Esc]);
-    assert_eq!(form.draft, form.original);
+    assert_eq!(Some(form.draft().unwrap()), form.original);
     keys(&mut form, [KeyCode::Right]);
     choose(&mut form, "codex:gpt-6.1-sol:low");
-    let mut expected = form.original.tiers.clone();
+    let mut expected = form.original.as_ref().unwrap().tiers.clone();
     expected.standard.primary = "codex:gpt-6.1-sol:low".into();
-    assert_eq!(form.draft.tiers, expected);
+    assert_eq!(form.draft().unwrap().tiers, expected);
     assert!(render(&form).contains("s save"));
     assert!(form.key(KeyCode::Char('c')).unwrap().is_none());
     keys(&mut form, [KeyCode::Right]);
@@ -152,102 +152,106 @@ fn editing_primary_renders_hints_preserves_other_rows_and_can_be_restored() {
 }
 
 #[test]
-fn setup_and_configuration_share_editing_but_enter_continues_setup() {
-    for setup in [false, true] {
-        let mut manifest = test_support::manifest();
-        manifest.entry_agent = manifest.tiers.standard.primary.clone();
-        let mut form = Form::new(manifest, &config()).unwrap();
-        form.setup = setup;
-        form.select_agent(Tier::Frontier, 0).unwrap();
-        keys(&mut form, [KeyCode::Right]);
-        assert!(matches!(
-            form.screen,
-            Screen::Editing {
-                tier: Tier::Frontier,
-                ..
-            }
-        ));
-        choose(&mut form, "claude:fable:high");
-        let draft = form.draft.clone();
-        keys(&mut form, [KeyCode::Right, KeyCode::Enter, KeyCode::Esc]);
-        assert!(matches!(form.screen, Screen::Editing { .. }));
-        keys(&mut form, [KeyCode::Esc]);
-        assert_eq!(form.draft, draft);
-        if setup {
-            assert_eq!(
-                SetupTiers::key(&mut form, KeyCode::Esc).unwrap(),
-                Some(SetupAction::Back)
-            );
-            assert!(matches!(
-                form.key(KeyCode::Enter).unwrap(),
-                Some(Decision::Save)
-            ));
-        } else {
-            keys(&mut form, [KeyCode::Char('s')]);
-            let decision = form.key(KeyCode::Enter).unwrap().unwrap();
-            assert!(matches!(choice(&form, decision), Choice::Save(saved) if *saved == draft));
-        }
-        assert!(matches!(
-            form.key(KeyCode::Char('q')).unwrap(),
-            Some(Decision::Quit)
-        ));
-    }
-    let mut form = form();
-    form.setup = true;
-    assert!(matches!(
-        form.key(KeyCode::Enter).unwrap(),
-        Some(Decision::Save)
-    ));
+fn setup_requires_standard_and_entry_and_keeps_optional_tiers_if_chosen() {
+    let mut setup = Form::new(None, &config()).unwrap();
+    assert!(setup.rows().all(|(_, value, _)| value.is_none()));
+    assert_eq!(
+        SetupTiers::key(&mut setup, KeyCode::Esc).unwrap(),
+        Some(SetupAction::Back)
+    );
+    keys(&mut setup, [KeyCode::Char('c'), KeyCode::Enter]);
+    assert!(setup.error.contains("standard"));
+    keys(
+        &mut setup,
+        [
+            KeyCode::Right,
+            KeyCode::Enter, // No family
+            KeyCode::Down,
+            KeyCode::Enter,
+            KeyCode::Enter, // No model
+            KeyCode::Down,
+            KeyCode::Enter,
+            KeyCode::Enter, // No effort
+        ],
+    );
+    assert!(
+        matches!(&setup.screen, Screen::Editing { columns, .. } if columns.column == Column::Effort)
+    );
+    keys(&mut setup, [KeyCode::Down, KeyCode::Enter]);
+    keys(&mut setup, [KeyCode::Enter]);
+    assert!(setup.error.contains("entry_agent"));
+    entry(&mut setup);
+    keys(&mut setup, [KeyCode::Enter]);
+    assert!(setup.entry_agent.is_none());
+    keys(&mut setup, [KeyCode::Down, KeyCode::Enter]);
+    assert_eq!(
+        SetupTiers::key(&mut setup, KeyCode::Enter).unwrap(),
+        Some(SetupAction::Next)
+    );
+    assert_eq!(setup.bindings().unwrap().0.iter().count(), 1);
+
+    setup.select_agent(Tier::Economy, 0).unwrap();
+    keys(&mut setup, [KeyCode::Right]);
+    choose(&mut setup, "claude:claude-haiku-4-5-20251001");
+    let manifest = SetupTiers(setup).draft("lead".parse().unwrap()).unwrap();
+    assert_eq!(manifest.tiers.iter().count(), 2);
+    assert_eq!(
+        manifest.tiers.tier(Tier::Economy).unwrap().primary,
+        "claude:claude-haiku-4-5-20251001"
+    );
 }
 
 #[test]
 fn secondary_edit_reorder_boundaries_and_removal_preserve_primary() {
     let mut form = form();
-    let original = form.draft.clone();
+    let original = form.draft().unwrap().clone();
     keys(&mut form, [KeyCode::Char('a')]);
     choose(&mut form, "claude:fable:medium");
-    let last = form.draft.tiers.standard.secondaries.len();
+    let last = form.draft().unwrap().tiers.standard.secondaries.len();
     form.select_agent(Tier::Standard, last).unwrap();
     keys(&mut form, [KeyCode::Right]);
     choose(&mut form, "claude:fable:high");
     assert_eq!(render(&form).matches("changed").count(), 1);
-    let before = form.draft.tiers.standard.secondaries.clone();
+    let before = form.draft().unwrap().tiers.standard.secondaries.clone();
     assert_eq!(before.last().unwrap(), "claude:fable:high");
     keys(&mut form, [KeyCode::Char(']')]);
-    assert_eq!(form.draft.tiers.standard.secondaries, before);
+    assert_eq!(form.draft().unwrap().tiers.standard.secondaries, before);
     keys(&mut form, [KeyCode::Char('[')]);
-    assert_ne!(form.draft.tiers.standard.secondaries, before);
+    assert_ne!(form.draft().unwrap().tiers.standard.secondaries, before);
     keys(&mut form, [KeyCode::Char(']')]);
-    assert_eq!(form.draft.tiers.standard.secondaries, before);
-    while !form.draft.tiers.standard.secondaries.is_empty() {
+    assert_eq!(form.draft().unwrap().tiers.standard.secondaries, before);
+    while !form.draft().unwrap().tiers.standard.secondaries.is_empty() {
         form.select_agent(Tier::Standard, 1).unwrap();
-        let before = form.draft.tiers.standard.secondaries.clone();
+        let before = form.draft().unwrap().tiers.standard.secondaries.clone();
         keys(&mut form, [KeyCode::Char('[')]);
-        assert_eq!(form.draft.tiers.standard.secondaries, before);
+        assert_eq!(form.draft().unwrap().tiers.standard.secondaries, before);
         keys(&mut form, [KeyCode::Char('d')]);
     }
     keys(&mut form, [KeyCode::Char('d')]);
     assert_eq!(
-        form.draft.tiers.standard.primary,
+        form.draft().unwrap().tiers.standard.primary,
         original.tiers.standard.primary
     );
-    assert_eq!(form.draft.tiers.frontier, original.tiers.frontier);
-    assert_eq!(form.draft.entry_agent, original.entry_agent);
-    workspace_manifest::check(&form.draft).unwrap();
+    assert_eq!(
+        form.draft().unwrap().tiers.frontier,
+        original.tiers.frontier
+    );
+    assert_eq!(form.draft().unwrap().entry_agent, original.entry_agent);
+    workspace_manifest::check(&form.draft().unwrap()).unwrap();
 }
 
 #[test]
 fn duplicate_primary_and_secondary_are_refused() {
     let manifest = test_support::manifest();
     let secondary = manifest.tiers.standard.secondaries.first().unwrap().clone();
-    let mut form = Form::new(manifest, &config()).unwrap();
+    let mut form = Form::new(Some(manifest), &config()).unwrap();
     for (key, value) in [
         (KeyCode::Char('a'), "codex:gpt-6.1-sol:medium"),
         (KeyCode::Right, secondary.as_str()),
     ] {
         keys(&mut form, [key]);
         choose(&mut form, value);
-        assert_eq!(form.draft, form.original);
+        assert_eq!(Some(form.draft().unwrap()), form.original);
         assert!(render(&form).contains("Duplicate agent"));
     }
 }
@@ -257,13 +261,14 @@ fn absent_tier_can_be_added_and_removed_entry_requires_explicit_choice() {
     let mut manifest = test_support::manifest();
     manifest.tiers.frontier = None;
     manifest.entry_agent = manifest.tiers.standard.primary.clone();
-    let mut form = Form::new(manifest, &config()).unwrap();
+    let mut form = Form::new(Some(manifest), &config()).unwrap();
     assert!(render(&form).contains("(absent"));
     form.select_agent(Tier::Frontier, 0).unwrap();
     keys(&mut form, [KeyCode::Right]);
     choose(&mut form, "claude:fable:high");
     assert!(
-        form.draft
+        form.draft()
+            .unwrap()
             .tiers
             .frontier
             .as_ref()
@@ -280,9 +285,9 @@ fn absent_tier_can_be_added_and_removed_entry_requires_explicit_choice() {
     assert!(form.error.contains("invalid entry_agent"));
     entry(&mut form);
     if let Screen::Entry { choices } = &mut form.screen {
-        choices.prefer(|value| value == "claude:fable:high");
+        choices.prefer(|value| value.as_deref() == Some("claude:fable:high"));
     }
     keys(&mut form, [KeyCode::Enter, KeyCode::Char('s')]);
-    assert_eq!(form.draft.entry_agent, "claude:fable:high");
+    assert_eq!(form.draft().unwrap().entry_agent, "claude:fable:high");
     assert!(matches!(form.screen, Screen::Review));
 }

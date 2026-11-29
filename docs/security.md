@@ -347,5 +347,9 @@ deadline; exceeding it kills the direct child and fails. Catalogue JSON is data.
 use argument vectors or shell quoting; configuration-backed values are encoded as TOML strings
 or JSON, rather than interpolated into configuration syntax.
 
+The picker, unattended setup and CLI conformance checks use isolated discovery to determine
+which models may omit effort. Manifest loading and launch admission use the saved specs
+without querying the catalogue.
+
 Catalogue failures are shown in their family or context section, preserving unrelated data.
 The catalogue command returns a failure status after printing the working families.

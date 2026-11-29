@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 
 mod acp;
 pub(crate) use acp::{AuthSource, SessionConfig, SubscriptionStatus};
@@ -32,7 +32,7 @@ pub struct AgentInvocation {
 #[derive(Debug, Clone)]
 pub struct AgentSpec {
     profile: &'static families::AgentProfile,
-    model: Option<String>,
+    model: String,
     effort: Option<String>,
 }
 
@@ -74,41 +74,40 @@ impl AgentInvocation {
     }
 }
 
+fn parts(agent: &str) -> (&str, Option<&str>, Option<&str>) {
+    let Some((family, rest)) = agent.split_once(':') else {
+        return (agent, None, None);
+    };
+    match rest.rsplit_once(':') {
+        Some((model, effort)) => (family, Some(model), (!effort.is_empty()).then_some(effort)),
+        None => (family, Some(rest), None),
+    }
+}
+
+/// Historical sessions can record only a family or predate catalogue effort requirements.
+pub(crate) fn recorded_model(agent: &str) -> Result<(&'static str, Option<&str>)> {
+    let (family, model, _) = parts(agent);
+    let profile =
+        profile_for(family).with_context(|| format!("unknown agent family `{family}`"))?;
+    Ok((profile.id, model.filter(|model| !model.trim().is_empty())))
+}
+
 impl AgentSpec {
+    /// Parse the spec syntax. Manifest builders and conformance verify omitted effort using the catalogue.
     pub fn parse(agent: &str) -> Result<Self> {
-        let (family, rest) = match agent.split_once(':') {
-            Some((family, rest)) => (family, Some(rest)),
-            None => (agent, None),
-        };
-        let (model, effort) = match rest {
-            Some(rest) => match rest.rsplit_once(':') {
-                Some((model, effort)) => (Some(model), (!effort.is_empty()).then_some(effort)),
-                None => (Some(rest), None),
-            },
-            None => (None, None),
-        };
-        Self::from_parts(family, model, effort)
+        let (family, model, effort) = parts(agent);
+        Self::from_parts(family, model.unwrap_or_default(), effort)
     }
 
-    pub fn from_parts(family: &str, model: Option<&str>, effort: Option<&str>) -> Result<Self> {
-        if [Some(family), model, effort]
-            .into_iter()
-            .flatten()
-            .any(|part| part.trim().is_empty())
-        {
-            let spec = [Some(family), model, effort]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(":");
-            bail!("invalid agent spec `{spec}`; family, model, and effort cannot be empty");
-        }
+    pub fn from_parts(family: &str, model: &str, effort: Option<&str>) -> Result<Self> {
         let profile =
             profile_for(family).with_context(|| format!("unknown agent family `{family}`"))?;
-        if effort.is_some() && model.is_none() {
-            bail!("invalid {family} agent spec; effort requires a model");
-        }
-        let model = model.map(str::to_owned);
+        ensure!(!model.trim().is_empty(), "missing model for `{family}`");
+        ensure!(
+            effort.is_none_or(|effort| !effort.trim().is_empty()),
+            "missing effort for `{family}:{model}`"
+        );
+        let model = model.to_owned();
         let effort = effort.map(str::to_owned);
 
         Ok(Self {
@@ -126,28 +125,20 @@ impl AgentSpec {
         self.profile.id
     }
 
-    pub fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub fn effort(&self) -> Option<&str> {
         self.effort.as_deref()
     }
 
-    pub fn tiered_family(&self) -> Option<String> {
-        self.model.is_some().then(|| self.profile.id.to_owned())
-    }
-
     pub fn canonical(&self) -> String {
-        let mut spec = self.profile.id.to_owned();
-        if let Some(model) = &self.model {
-            spec.push(':');
-            spec.push_str(model);
-        }
+        let mut spec = format!("{}:{}", self.family(), self.model);
         if let Some(effort) = &self.effort {
             spec.push(':');
             spec.push_str(effort);
-        } else if self.model.as_ref().is_some_and(|model| model.contains(':')) {
+        } else if self.model.contains(':') {
             // The empty effort slot disambiguates colons belonging to the model.
             spec.push(':');
         }

@@ -197,7 +197,7 @@ fn acp_families() {
         test_support::write_executable_script(&root.join(profile.acp.unwrap().binary), PEER);
         let spec = if profile.id == "pi" {
             test_support::write_executable_script(&root.join("pi"), PEER);
-            AgentSpec::from_parts("pi", Some("openai/fixture"), Some("high")).unwrap()
+            AgentSpec::from_parts("pi", "openai/fixture", Some("high")).unwrap()
         } else {
             fixture_spec(profile.id)
         };

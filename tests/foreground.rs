@@ -21,7 +21,7 @@ fn entry_delivers_entry_agent_and_session_header_to_builtin_cli() {
 fn entry_agent_is_chosen_apart_from_standard_primary_and_overridable_within_tiers() {
     let env = start_fixture("niles-foreground-entry-agent", |body| {
         let body = body.replace(
-            "entry_agent: claude:haiku",
+            "entry_agent: claude:haiku:high",
             "entry_agent: claude:sonnet:high",
         );
         format!("{body}workers: {{mode: headless, billing: subscription}}\n")
@@ -36,7 +36,7 @@ fn entry_agent_is_chosen_apart_from_standard_primary_and_overridable_within_tier
     };
     for (extra, model) in [
         (&[][..], "sonnet"),
-        (&["--agent", "claude:haiku"][..], "haiku"),
+        (&["--agent", "claude:haiku:high"][..], "haiku"),
     ] {
         assert_command_success(model, &start(extra));
         let args = fs::read_to_string(&args_log).unwrap();
@@ -55,12 +55,12 @@ fn entry_agent_is_chosen_apart_from_standard_primary_and_overridable_within_tier
 fn assert_entry(entry: &str, model: &str) {
     let env = start_fixture("niles-foreground-header", |body| {
         let mut body = body.replace("entry: lead", &format!("entry: {entry}"));
-        let agent = format!(
-            "claude:{model}{}",
-            if model == "haiku" { "" } else { ":high" }
-        );
+        let agent = format!("claude:{model}:high");
         for key in ["entry_agent", "primary"] {
-            body = body.replace(&format!("{key}: claude:haiku"), &format!("{key}: {agent}"));
+            body = body.replace(
+                &format!("{key}: claude:haiku:high"),
+                &format!("{key}: {agent}"),
+            );
         }
         body
     });
@@ -123,11 +123,10 @@ fn assert_entry(entry: &str, model: &str) {
     assert_eq!(
         primary,
         format!(
-            "{}\n{}\n{}\nclaude:{model}{}\nworker: none\n{{unknown}}",
+            "{}\n{}\n{}\nclaude:{model}:high\nworker: none\n{{unknown}}",
             env.root.display(),
             manifest.display(),
-            dir.display(),
-            if model == "haiku" { "" } else { ":high" }
+            dir.display()
         ),
         "{entry}"
     );
@@ -150,7 +149,7 @@ fn assert_entry(entry: &str, model: &str) {
 
 fn start_fixture(prefix: &str, edit: impl FnOnce(String) -> String) -> TestEnv {
     let env = TestEnv::new(prefix);
-    write_workspace_manifest(&env.root, "claude:haiku", "codex", "claude", "codex");
+    write_workspace_manifest(&env.root, "claude:haiku:high", "codex", "claude", "codex");
     edit_manifest(&env.root, edit);
     write_executable(
         &env.bin.join("claude"),

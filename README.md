@@ -91,8 +91,10 @@ See [headless setup and controls](docs/headless.md).
 
 Each project is a tmux session. You, the operator, talk to the entry agent, whose skill sets what
 it does: a lead spawns workers in their own windows and reads their reports; solo does the work
-itself. The manifest defines project-wide model tiers (`family:model:effort`) usable by every skill;
-`niles models` lists the approved agents.
+itself. The manifest defines project-wide model tiers usable by every skill. Write specs as
+`family:model:effort`, or as `family:model` when `niles models` lists the model without effort levels.
+Update older entries such as `claude:haiku` to include a listed effort, for example
+`claude:haiku:high`.
 
 ## Skills in this repository
 
@@ -163,7 +165,7 @@ tiers:
   standard: {primary: codex:gpt-6.1-sol:medium, secondaries: [claude:opus:medium, pi:deepseek/deepseek-v4.1-flash:high, pi:z-ai/glm-5.3-flash:high, claude:sonnet:high]}
   frontier: {primary: claude:fable:high, secondaries: [codex:gpt-6-astra:high, claude:fable:medium, codex:gpt-6-astra:medium, claude:opus:high]}
   economy: {primary: claude:sonnet:medium, secondaries: [codex:gpt-6-luna:high, codex:gpt-5.6-terra:xhigh, codex:gpt-6.1-sol:low, claude:opus:low]}
-  mechanical: {primary: claude:sonnet:low, secondaries: [pi:z-ai/glm-5.3-flash:low, codex:gpt-6-luna:medium, codex:gpt-5.6-terra:high, pi:deepseek/deepseek-v4.1-flash:low, codex:gpt-6-luna:low, claude:haiku]}
+  mechanical: {primary: claude:sonnet:low, secondaries: [pi:z-ai/glm-5.3-flash:low, codex:gpt-6-luna:medium, codex:gpt-5.6-terra:high, pi:deepseek/deepseek-v4.1-flash:low, codex:gpt-6-luna:low, claude:haiku:high]}
 ```
 
 The manifest's worktree `setup` runs with your permissions, so keep it trusted. See

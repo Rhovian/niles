@@ -3,7 +3,7 @@ use crate::agents::AgentSpec;
 use crate::agents::ModelCatalogue;
 use crate::selection::Selection;
 use crate::workspace_manifest::Tier;
-use crate::workspace_manifest::{self, TierBinding, WorkspaceManifest};
+use crate::workspace_manifest::{TierBinding, Tiers, WorkspaceManifest};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::KeyCode;
 use std::iter;
@@ -15,8 +15,8 @@ pub(super) const TIERS: [Tier; 4] = [
     Tier::Mechanical,
 ];
 
-fn agents(manifest: &WorkspaceManifest, tier: Tier) -> impl Iterator<Item = Option<&str>> {
-    let binding = manifest.tiers.get(tier);
+fn agents(manifest: Option<&WorkspaceManifest>, tier: Tier) -> impl Iterator<Item = Option<&str>> {
+    let binding = manifest.and_then(|manifest| manifest.tiers.get(tier));
     iter::once(binding.map(|binding| binding.primary.as_str())).chain(
         binding
             .into_iter()
@@ -55,7 +55,7 @@ pub(super) enum Screen {
         columns: Box<Columns>,
     },
     Entry {
-        choices: Selection<String>,
+        choices: Selection<Option<String>>,
     },
     Review,
 }
@@ -67,9 +67,8 @@ pub(super) enum Decision {
 }
 
 pub(super) struct Form {
-    pub setup: bool,
-    pub original: WorkspaceManifest,
-    pub draft: WorkspaceManifest,
+    pub original: Option<WorkspaceManifest>,
+    pub entry_agent: Option<String>,
     pub screen: Screen,
     pub selection: Selection<EditRow>,
     pub error: String,
@@ -77,11 +76,13 @@ pub(super) struct Form {
 }
 
 impl Form {
-    pub fn new(manifest: WorkspaceManifest, catalogue: &ModelCatalogue) -> Result<Self> {
+    pub fn new(original: Option<WorkspaceManifest>, catalogue: &ModelCatalogue) -> Result<Self> {
         let rows = TIERS
             .into_iter()
             .flat_map(|tier| {
-                let binding = manifest.tiers.get(tier);
+                let binding = original
+                    .as_ref()
+                    .and_then(|manifest| manifest.tiers.get(tier));
                 iter::once(EditRow::Primary {
                     tier,
                     value: binding.map(|b| b.primary.clone()),
@@ -96,9 +97,10 @@ impl Form {
             .chain(iter::once(EditRow::Entry));
         let selection = Selection::new(rows).context("picker has no tier rows")?;
         Ok(Self {
-            setup: false,
-            original: manifest.clone(),
-            draft: manifest,
+            entry_agent: original
+                .as_ref()
+                .map(|manifest| manifest.entry_agent.clone()),
+            original,
             screen: Screen::Tiers,
             selection,
             error: String::new(),
@@ -106,13 +108,24 @@ impl Form {
         })
     }
 
+    pub fn is_setup(&self) -> bool {
+        self.original.is_none()
+    }
+
+    fn tier_rows(&self, tier: Tier) -> impl Iterator<Item = &EditRow> {
+        self.selection
+            .iter()
+            .filter(move |row| row.tier() == Some(tier))
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = (String, Option<&str>, Option<&str>)> {
         TIERS
             .into_iter()
             .flat_map(|tier| {
-                agents(&self.draft, tier)
+                self.tier_rows(tier)
+                    .map(EditRow::value)
                     .enumerate()
-                    .zip(agents(&self.original, tier).chain(iter::repeat(None)))
+                    .zip(agents(self.original.as_ref(), tier).chain(iter::repeat(None)))
                     .map(move |((index, value), original)| {
                         let label = if index == 0 {
                             tier.as_str().to_owned()
@@ -124,14 +137,16 @@ impl Form {
             })
             .chain(iter::once((
                 "entry_agent".to_owned(),
-                Some(self.draft.entry_agent.as_str()),
-                Some(self.original.entry_agent.as_str()),
+                self.entry_agent.as_deref(),
+                self.original
+                    .as_ref()
+                    .map(|manifest| manifest.entry_agent.as_str()),
             )))
     }
 
     pub fn entry_choices(&self) -> Vec<&str> {
         let mut agents = Vec::new();
-        for agent in self.draft.tiers.agents() {
+        for agent in self.selection.iter().filter_map(EditRow::value) {
             if !agents.contains(&agent) {
                 agents.push(agent);
             }
@@ -139,12 +154,56 @@ impl Form {
         agents
     }
 
+    fn binding(&self, tier: Tier) -> Option<TierBinding> {
+        let mut rows = self.tier_rows(tier);
+        Some(TierBinding {
+            primary: rows.next()?.value()?.to_owned(),
+            secondaries: rows.filter_map(EditRow::value).map(str::to_owned).collect(),
+        })
+    }
+
+    pub fn bindings(&self) -> Result<(Tiers, String)> {
+        let tiers = Tiers {
+            standard: self
+                .binding(Tier::Standard)
+                .context("Choose an agent for standard")?,
+            frontier: self.binding(Tier::Frontier),
+            economy: self.binding(Tier::Economy),
+            mechanical: self.binding(Tier::Mechanical),
+        };
+        let entry_agent = self.entry_agent.clone().context("Choose an entry_agent")?;
+        Ok((tiers, entry_agent))
+    }
+
+    pub fn draft(&self) -> Result<WorkspaceManifest> {
+        let (tiers, entry_agent) = self.bindings()?;
+        let original = self
+            .original
+            .as_ref()
+            .context("no existing manifest to edit")?;
+        Ok(WorkspaceManifest {
+            tiers,
+            entry_agent,
+            ..original.clone()
+        })
+    }
+
     pub fn can_save(&self) -> bool {
-        self.draft != self.original
+        self.original.as_ref().is_some_and(|original| {
+            self.entry_agent.as_ref() != Some(&original.entry_agent)
+                || TIERS.into_iter().any(|tier| {
+                    self.tier_rows(tier)
+                        .map(EditRow::value)
+                        .ne(agents(Some(original), tier))
+                })
+        })
     }
 
     fn accept(&mut self) -> bool {
-        match workspace_manifest::check(&self.draft) {
+        match self
+            .bindings()
+            .and_then(|(tiers, entry)| tiers.admit(&entry).context("invalid entry_agent"))
+        {
             Ok(()) => {
                 self.error.clear();
                 true
@@ -166,23 +225,6 @@ impl Form {
             .map(|(position, _)| position)
             .context("tier row is missing")?;
         self.selection.focus(position)?;
-        Ok(())
-    }
-
-    fn update_tier(&mut self, tier: Tier) -> Result<()> {
-        let mut values = self
-            .selection
-            .iter()
-            .filter(|row| row.tier() == Some(tier))
-            .filter_map(EditRow::value);
-        let primary = values.next().context("edited tier has no primary agent")?;
-        self.draft.tiers.set(
-            tier,
-            TierBinding {
-                primary: primary.to_owned(),
-                secondaries: values.map(str::to_owned).collect(),
-            },
-        );
         Ok(())
     }
 
@@ -241,7 +283,6 @@ impl Form {
                                 EditRow::Entry => anyhow::bail!("agent editor selected entry row"),
                             }
                         }
-                        self.update_tier(tier)?;
                         self.error.clear();
                     }
                     self.screen = Screen::Tiers;
@@ -249,8 +290,8 @@ impl Form {
             },
             Screen::Entry { choices } => match key {
                 KeyCode::Up | KeyCode::Down => choices.move_focus(key == KeyCode::Down),
-                KeyCode::Enter => {
-                    self.draft.entry_agent = choices.current().clone();
+                KeyCode::Enter if choices.current().is_some() => {
+                    self.entry_agent = choices.current().clone();
                     self.screen = Screen::Tiers;
                     self.error.clear();
                 }
@@ -263,39 +304,37 @@ impl Form {
                 _ => return Ok(None),
             },
             Screen::Tiers => match key {
-                KeyCode::Char('c') if !self.can_save() => return Ok(Some(Decision::Keep)),
+                KeyCode::Char('c') if self.original.is_some() && !self.can_save() => {
+                    return Ok(Some(Decision::Keep));
+                }
                 KeyCode::Up | KeyCode::Down => self.selection.move_focus(key == KeyCode::Down),
                 KeyCode::Char('s') if self.can_save() && self.accept() => {
                     self.screen = Screen::Review
                 }
-                KeyCode::Enter if self.setup => {
+                KeyCode::Enter if self.original.is_none() => {
                     if self.accept() {
                         return Ok(Some(Decision::Save));
                     }
                 }
                 KeyCode::Right | KeyCode::Enter | KeyCode::Char('a') => {
                     if let Some(tier) = self.selection.current().tier() {
-                        let append =
-                            key == KeyCode::Char('a') && self.draft.tiers.get(tier).is_some();
-                        let current = if append {
-                            &self.draft.tiers.tier(tier)?.primary
-                        } else {
-                            match self.selection.current().value() {
-                                Some(value) => value,
-                                None => &self.draft.entry_agent,
-                            }
-                        };
+                        let current = self.selection.current().value();
+                        let append = key == KeyCode::Char('a') && current.is_some();
+                        let current = if append { None } else { current };
                         self.screen = Screen::Editing {
                             tier,
                             append,
                             columns: Box::new(Columns::new(&self.families, current)?),
                         };
                     } else {
-                        let mut choices =
-                            Selection::new(self.entry_choices().into_iter().map(str::to_owned))
-                                .context("no tier agents available for entry selection")?;
-                        choices.prefer(|agent| *agent == self.draft.entry_agent);
-                        self.screen = Screen::Entry { choices };
+                        if let Some(choices) = columns::choices(
+                            self.entry_choices().into_iter().map(str::to_owned),
+                            |agent| Some(agent) == self.entry_agent.as_ref(),
+                        ) {
+                            self.screen = Screen::Entry { choices };
+                        } else {
+                            self.error = "Choose a tier agent first".to_owned();
+                        }
                     }
                 }
                 KeyCode::Char('d' | '[' | ']') => {
@@ -308,7 +347,6 @@ impl Form {
                                 matches!(row, EditRow::Secondary { tier: candidate, .. } if *candidate == tier)
                             });
                         }
-                        self.update_tier(tier)?;
                     }
                 }
                 _ => return Ok(None),

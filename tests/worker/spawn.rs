@@ -4,12 +4,15 @@ use super::support::*;
 fn manifest_tiers_bound_spawn_before_worker_state() {
     let env = TestEnv::with_manifest("niles-worker-groups", "claude");
     let path = state_dir(&env.root).join("manifest.yaml");
-    let body = "entry: lead\nentry_agent: codex:gpt-6-sol:medium\ntiers:\n  standard: {primary: codex:gpt-6-sol:medium, secondaries: [claude:haiku]}\n  economy: {primary: claude:haiku, secondaries: []}\n";
+    let haiku = "claude:claude-haiku-4-5-20251001";
+    let body = format!(
+        "entry: lead\nentry_agent: codex:gpt-6-sol:medium\ntiers:\n  standard: {{primary: codex:gpt-6-sol:medium, secondaries: [{haiku}]}}\n  economy: {{primary: {haiku}, secondaries: []}}\n"
+    );
     atomic_write(&path, body).unwrap();
     for (id, flags, agent) in [
         ("default", &[][..], "codex:gpt-6-sol:medium"),
-        ("economy", &["--tier", "economy"], "claude:haiku"),
-        ("listed", &["--agent", "claude:haiku"], "claude:haiku"),
+        ("economy", &["--tier", "economy"], haiku),
+        ("listed", &["--agent", haiku], haiku),
     ] {
         let result = env
             .spawn_command("solo", &[id])
@@ -218,7 +221,7 @@ fn spawn_rejects_invalid_input_before_writing_a_worker() {
         assert!(!state_dir(&env.root).join("worker").join(id).exists());
     }
 
-    write_spawn_manifest(&env.root, "pi:anthropic/claude-sonnet");
+    write_spawn_manifest(&env.root, "pi:anthropic/claude-sonnet:high");
     headless_by_default(&env);
     write_executable(&env.bin.join("pi-acp"), "#!/bin/sh\nexit 1\n");
     for (id, args, error) in [
