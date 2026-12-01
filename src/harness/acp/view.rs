@@ -263,7 +263,13 @@ impl View {
             }
             acp::SessionUpdate::ToolCallUpdate(update) => self.tool(update)?,
             acp::SessionUpdate::Plan(plan) => self.plan(plan.entries)?,
-            acp::SessionUpdate::AvailableCommandsUpdate(_)
+            // Niles does not advertise the ACP plan or subagents capabilities.
+            acp::SessionUpdate::PlanUpdate(_)
+            | acp::SessionUpdate::PlanRemoved(_)
+            | acp::SessionUpdate::SubagentUpdate(_)
+            | acp::SessionUpdate::SessionMessage(_)
+            | acp::SessionUpdate::SessionMessageChunk(_)
+            | acp::SessionUpdate::AvailableCommandsUpdate(_)
             | acp::SessionUpdate::CurrentModeUpdate(_)
             | acp::SessionUpdate::ConfigOptionUpdate(_)
             | acp::SessionUpdate::SessionInfoUpdate(_)

@@ -64,7 +64,7 @@ pub(crate) fn turn(dir: &Utf8Path) -> Result<Option<Turn>> {
 }
 // Hash state paths because sockaddr_un is limited to 104 bytes on macOS.
 fn socket_dir(dir: &Utf8Path) -> Utf8PathBuf {
-    let hash = format!("{:x}", Sha256::digest(dir.as_str().as_bytes()));
+    let hash = hex::encode(Sha256::digest(dir.as_str().as_bytes()));
     Utf8PathBuf::from(format!("/tmp/niles-acp-{hash}"))
 }
 fn prepare_socket(dir: &Utf8Path) -> Result<Utf8PathBuf> {

@@ -429,10 +429,9 @@ fn fixture_home(workspace: &Path) -> PathBuf {
 pub fn state_dir_at(home: &Path, workspace: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     home.join(".niles/state")
-        .join(format!(
-            "{:x}",
-            Sha256::digest(workspace.to_str().unwrap().as_bytes())
-        ))
+        .join(hex::encode(Sha256::digest(
+            workspace.to_str().unwrap().as_bytes(),
+        )))
         .join("@state")
 }
 
@@ -445,7 +444,7 @@ pub fn reserve_project(home: &Path, workspace: &Path) -> fs::File {
     let root = home.join(".niles/locks");
     fs::create_dir_all(&root).unwrap();
     let key = serde_json::to_vec(&serde_json::json!({"Project": workspace})).unwrap();
-    let file = fs::File::create(root.join(format!("{:x}", Sha256::digest(key)))).unwrap();
+    let file = fs::File::create(root.join(hex::encode(Sha256::digest(key)))).unwrap();
     file.lock().unwrap();
     file
 }

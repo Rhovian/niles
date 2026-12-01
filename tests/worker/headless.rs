@@ -159,8 +159,8 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
     let (env, dir) = fixture("headless-contract", "claude");
     refused_send_preserves_wakes(&env, &dir);
     let socket_dir = PathBuf::from(format!(
-        "/tmp/niles-acp-{:x}",
-        Sha256::digest(dir.to_str().unwrap().as_bytes())
+        "/tmp/niles-acp-{}",
+        hex::encode(Sha256::digest(dir.to_str().unwrap().as_bytes()))
     ));
     assert!(
         !socket_dir.exists(),

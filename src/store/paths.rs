@@ -15,10 +15,7 @@ pub(crate) fn project_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
     let home = util::home_dir()?;
     Ok(home
         .join(".niles/state")
-        .join(format!(
-            "{:x}",
-            Sha256::digest(workspace.as_str().as_bytes())
-        ))
+        .join(hex::encode(Sha256::digest(workspace.as_str().as_bytes())))
         .join("@state"))
 }
 
@@ -49,7 +46,7 @@ impl Scope<'_> {
         // Never unlink these global lock inodes, including during deregistration.
         let root = util::home_dir()?.join(".niles/locks");
         fs::create_dir_all(&root)?;
-        let path = root.join(format!("{:x}", Sha256::digest(serde_json::to_vec(&self)?)));
+        let path = root.join(hex::encode(Sha256::digest(serde_json::to_vec(&self)?)));
         let file = cursor::open_lock_file(&path)?;
         // https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.try_lock
         match self {
@@ -67,6 +64,19 @@ mod tests {
     use super::*;
     use crate::util;
     use std::fs;
+
+    #[test]
+    fn workspace_keeps_its_existing_state_directory() {
+        let dir = project_dir(Utf8Path::new("/workspace")).unwrap();
+        assert_eq!(
+            dir,
+            util::home_dir()
+                .unwrap()
+                .join(".niles/state")
+                .join("c52ddf65534b7b46035084358ab7902be4bfef220bdb503ac7039cc861905b05")
+                .join("@state")
+        );
+    }
 
     #[test]
     fn keys_separate_separators_case_and_reserved_names() {
