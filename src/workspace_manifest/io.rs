@@ -5,6 +5,7 @@ use crate::skills::{self, files};
 use crate::store;
 #[cfg(test)]
 use crate::store::atomic_write;
+use crate::util::read_optional_string;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 #[cfg(test)]
@@ -68,7 +69,7 @@ pub(crate) fn read(file: &ManifestFile) -> Result<Option<WorkspaceManifest>> {
 
 pub(super) fn read_body(file: &ManifestFile) -> Result<Option<String>> {
     match file {
-        ManifestFile::Default(path) => crate::util::read_optional_string(path),
+        ManifestFile::Default(path) => read_optional_string(path),
         ManifestFile::Named(source) => files::read(source.path(), source.setup.origin)
             .with_context(|| format!("failed to read setup {source}"))
             .map(Some),
