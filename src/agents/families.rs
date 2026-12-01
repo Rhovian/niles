@@ -1,5 +1,5 @@
 use super::acp::{AuthSource, ChildCommand, CommandFile, Readiness, SessionConfig};
-use super::catalogue::{Catalogue, Model, Models, StdinRequest};
+use super::catalogue::{Catalogue, Model, Models, StdinRequest, Upgrade};
 use super::{AgentInvocation, AgentSpec, InvocationDefaults};
 use crate::telemetry::SessionLink;
 use anyhow::Result;
@@ -32,6 +32,7 @@ pub struct AgentProfile {
     pub(crate) acp: Option<AcpProfile>,
     pub binary: &'static str,
     pub(crate) catalogue: Catalogue,
+    pub(crate) provider: Option<&'static str>,
     pub tested_version: &'static str,
     pub foreground_args: &'static [&'static str],
     pub worker_args: &'static [&'static str],
@@ -85,6 +86,7 @@ pub(crate) fn session_link(family: &str, dir: &Utf8Path) -> Option<SessionLink> 
 const PROFILES: &[AgentProfile] = &[
     AgentProfile {
         id: "codex",
+        provider: Some("openai"),
         catalogue: Catalogue {
             args: &["debug", "models"],
             request: None,
@@ -126,6 +128,7 @@ const PROFILES: &[AgentProfile] = &[
     },
     AgentProfile {
         id: "claude",
+        provider: Some("anthropic"),
         catalogue: Catalogue {
             args: &[
                 "-p",
@@ -178,6 +181,7 @@ const PROFILES: &[AgentProfile] = &[
     },
     AgentProfile {
         id: "pi",
+        provider: None,
         catalogue: Catalogue {
             args: &["--mode", "rpc", "--no-session", "--no-extensions"],
             request: Some(StdinRequest {
@@ -262,6 +266,7 @@ fn codex_models(body: Value) -> Result<Models> {
         slug: String,
         visibility: String,
         supported_reasoning_levels: Vec<Reasoning>,
+        upgrade: Option<Upgrade>,
         context_window: Option<NonZeroU64>,
     }
     #[derive(Deserialize)]
@@ -272,7 +277,6 @@ fn codex_models(body: Value) -> Result<Models> {
     Ok(list
         .models
         .into_iter()
-        .filter(|model| model.visibility != "hide")
         .map(|model| {
             (
                 model.slug,
@@ -283,6 +287,8 @@ fn codex_models(body: Value) -> Result<Models> {
                         .map(|level| level.effort)
                         .collect(),
                     context_window: model.context_window,
+                    hidden: model.visibility == "hide",
+                    upgrade: model.upgrade,
                 },
             )
         })
@@ -311,6 +317,8 @@ fn claude_models(body: Value) -> Result<Models> {
                 Model {
                     efforts: model.supported_effort_levels,
                     context_window: None,
+                    hidden: false,
+                    upgrade: None,
                 },
             )
         })
@@ -363,6 +371,8 @@ fn pi_models(body: Value) -> Result<Models> {
                 Model {
                     efforts,
                     context_window: model.context_window,
+                    hidden: false,
+                    upgrade: None,
                 },
             )
         })

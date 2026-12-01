@@ -55,6 +55,25 @@ other model families. Telemetry shows capacity lookup failures in CONTEXT while 
 and event data. `niles models` prints working families and exits nonzero with the failed-family
 diagnostics on stderr.
 
+Open a project from the explorer in a terminal to repair a legacy family-only selection or add
+an effort required by the catalogue. Review the tier and entry agent changes before saving.
+Quitting leaves the original manifest in place. To repair a named setup, run
+`niles start --setup ORIGIN:NAME` from the project in a tmux terminal.
+
+Run `niles models check` in a project or use `niles models check --all` to audit registered
+projects. Pass `--setup` to inspect named setups. The report names the saved field and explains
+catalogue availability, model and effort findings, and any upgrade or retirement the provider
+announces. A newer model appearing in the list leaves a valid saved pin unchanged.
+
+Run `niles models replace [FAMILY:MODEL]` in a terminal to review a replacement in the current
+project. Repeat `--project NAME` for selected registered projects or use `--all`. Use
+`--setup global:NAME` to review a shared setup. In CONFIG, open **Replace models…** to select
+projects and a setup. Choose a replacement from an installed catalogue. Niles keeps supported
+efforts and prompts for choices when an effort cannot carry over. The review shows the exact
+fields and any provider change. Applying writes each reviewed manifest once and reports files that
+changed during review. A shared setup changes for every project that uses the file. Esc cancels
+the replacement before applying.
+
 An open view caches catalogue results. Restart Niles after changing CLI model configuration or
 fixing a discovery error.
 

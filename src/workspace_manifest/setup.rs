@@ -2,11 +2,13 @@ use crate::skills::{self, Origin, SkillName};
 use crate::store::paths;
 #[cfg(test)]
 use crate::store::{atomic_write, parse_yaml};
+use crate::util;
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::collections::BTreeMap;
 use std::str::FromStr;
+use std::{fmt, iter};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -105,8 +107,8 @@ impl SetupSelection {
             Self::Qualified(setup) => (&setup.name, Some(setup.origin)),
         };
         let roots = [
-            (Origin::Workspace, root.join(".niles/setups")),
-            (Origin::Global, global.join("setups")),
+            (Origin::Workspace, setup_directory(Origin::Workspace, root)),
+            (Origin::Global, setup_directory(Origin::Global, global)),
         ];
         let mut searched = Vec::new();
         for (origin, dir) in roots
@@ -129,6 +131,39 @@ impl SetupSelection {
         }
         bail!("setup {} not found; searched {}", name, searched.join(", "))
     }
+}
+
+fn setup_directory(origin: Origin, root: &Utf8Path) -> Utf8PathBuf {
+    root.join(match origin {
+        Origin::Workspace => ".niles/setups",
+        Origin::Global => "setups",
+    })
+}
+
+pub(crate) fn available<'a>(
+    roots: impl IntoIterator<Item = &'a Utf8Path>,
+) -> Result<BTreeMap<String, SetupSelection>> {
+    let global = setup_directory(Origin::Global, &skills::global_dir()?);
+    let locations = iter::once((Origin::Global, global)).chain(
+        roots
+            .into_iter()
+            .map(|root| (Origin::Workspace, setup_directory(Origin::Workspace, root))),
+    );
+    let mut setups = BTreeMap::new();
+    for (origin, dir) in locations {
+        for path in util::read_dir_utf8_paths(&dir)? {
+            if path.extension() == Some("yaml")
+                && let Some(name) = path.file_stem()
+                && let Ok(name) = name.parse::<SetupName>()
+            {
+                setups.insert(
+                    format!("{origin}:{name}"),
+                    SetupSelection::Qualified(Setup { origin, name }),
+                );
+            }
+        }
+    }
+    Ok(setups)
 }
 
 #[cfg(test)]

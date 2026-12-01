@@ -291,3 +291,38 @@ fn absent_tier_can_be_added_and_removed_entry_requires_explicit_choice() {
     assert_eq!(form.draft().unwrap().entry_agent, "claude:fable:high");
     assert!(matches!(form.screen, Screen::Review));
 }
+
+#[test]
+fn repairing_a_legacy_primary_reviews_the_matching_entry_replacement() {
+    let catalogue = config();
+    let mut original = test_support::manifest();
+    original.entry_agent = "codex".to_owned();
+    original.tiers.standard.primary = original.entry_agent.clone();
+    let mut form = Form::new(Some(original), &catalogue).unwrap();
+    form.enable_repair(&catalogue).unwrap();
+    let shown = render(&form);
+    assert!(shown.contains("tiers.standard.primary") && shown.contains("missing model"));
+    assert!(!shown.contains("c continue"));
+    keys(
+        &mut form,
+        [
+            KeyCode::Right,
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Enter,
+            KeyCode::Char('s'),
+        ],
+    );
+    assert!(matches!(form.screen, Screen::Review));
+    let shown = render(&form);
+    let draft = form.draft().unwrap();
+    assert!(shown.contains("entry_agent") && shown.contains("BEFORE") && shown.contains("AFTER"));
+    assert_eq!(shown.matches(&draft.entry_agent).count(), 2);
+    assert_eq!(draft.entry_agent, draft.tiers.standard.primary);
+    assert!(matches!(
+        form.key(KeyCode::Enter).unwrap(),
+        Some(Decision::Save)
+    ));
+}

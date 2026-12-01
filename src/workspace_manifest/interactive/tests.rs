@@ -7,6 +7,25 @@ use crate::workspace_manifest::Tier;
 use crate::workspace_manifest::TierBinding;
 use std::fs;
 
+fn ensure(
+    root: &Utf8Path,
+    selection: Option<&SetupSelection>,
+    interactive: bool,
+    output: &mut impl Write,
+    set_up: impl FnOnce(&Utf8Path) -> Result<Option<WorkspaceManifest>>,
+    pick: impl FnOnce(&Utf8Path, WorkspaceManifest, &ModelCatalogue) -> Result<Choice>,
+) -> Result<Option<WorkspaceManifest>> {
+    super::ensure(
+        root,
+        selection,
+        interactive,
+        output,
+        set_up,
+        pick,
+        &ModelCatalogue::fixture(),
+    )
+}
+
 fn never(_: &Utf8Path) -> Result<Option<WorkspaceManifest>> {
     anyhow::bail!("setup with an existing manifest or no terminal")
 }
@@ -222,4 +241,58 @@ fn loading_deduplicates_primary_and_secondaries_in_order() {
         body
     );
     remove_workspace(&root).unwrap();
+}
+
+#[test]
+fn partial_specs_require_review_before_startup_can_save_and_launch() {
+    for (stored, reason) in [
+        ("codex", "missing model"),
+        ("codex:gpt-6.1-sol", "missing effort"),
+    ] {
+        let body = manifest_body()
+            .replace(
+                "entry_agent: claude:opus:high",
+                &format!("entry_agent: {stored}"),
+            )
+            .replace(
+                "primary: codex:gpt-6.1-sol:medium",
+                &format!("primary: {stored}"),
+            );
+        let root = root("picker-repair", &body);
+        let path = manifest_path(&root).unwrap();
+        let error = ensure(&root, None, false, &mut vec![], never, unexpected_picker).unwrap_err();
+        let message = format!("{error:#}");
+        for expected in [
+            "entry_agent",
+            reason,
+            "open the project in `niles` in a terminal",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+        for choice in [Choice::Keep, Choice::Quit] {
+            let cancelled =
+                ensure(&root, None, true, &mut vec![], never, |_, _, _| Ok(choice)).unwrap();
+            assert!(cancelled.is_none());
+            assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        }
+        let result = ensure(&root, None, true, &mut vec![], never, |_, mut draft, _| {
+            assert_eq!(draft.entry_agent, stored);
+            assert_eq!(draft.tiers.standard.primary, stored);
+            draft.entry_agent = "codex:gpt-6.1-sol:high".into();
+            draft.tiers.standard.primary.clone_from(&draft.entry_agent);
+            Ok(Choice::Save(Box::new(draft)))
+        })
+        .unwrap()
+        .unwrap();
+        let mut expected = test_support::manifest();
+        expected.entry_agent = "codex:gpt-6.1-sol:high".into();
+        expected
+            .tiers
+            .standard
+            .primary
+            .clone_from(&expected.entry_agent);
+        assert_eq!(result, expected);
+        assert_eq!(load(&root).unwrap(), Some(expected));
+        remove_workspace(&root).unwrap();
+    }
 }

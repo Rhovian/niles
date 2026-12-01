@@ -83,16 +83,14 @@ pub(crate) struct Columns {
     pub(super) models: Option<Selection<Option<Model>>>,
     pub(super) efforts: Option<Selection<Option<String>>>,
     pub(super) column: Column,
-    current: Option<AgentSpec>,
+    current: Option<String>,
+    choose_effort: bool,
 }
 
 impl Columns {
     pub(super) fn new(families: &[Family], current: Option<&str>) -> Result<Self> {
-        let current = current.map(AgentSpec::parse).transpose()?;
         let families = choices(families.iter().cloned(), |family| {
-            current
-                .as_ref()
-                .is_some_and(|spec| family.name == spec.family())
+            current.is_some_and(|value| family.name == agents::parts(value).0)
         })
         .context("picker has no agent families")?;
         let mut picker = Self {
@@ -100,10 +98,17 @@ impl Columns {
             models: None,
             efforts: None,
             column: Column::Family,
-            current,
+            current: current.map(str::to_owned),
+            choose_effort: true,
         };
         picker.select_model();
         Ok(picker)
+    }
+
+    pub(super) fn model_only(mut self) -> Self {
+        self.choose_effort = false;
+        self.efforts = None;
+        self
     }
 
     #[expect(
@@ -149,7 +154,9 @@ impl Columns {
                     .and_then(|models| models.current().as_ref());
                 match (self.column, model, &self.efforts) {
                     (Column::Family, _, _) if self.models.is_some() => self.column = Column::Model,
-                    (Column::Model, Some(_), Some(_)) => self.column = Column::Effort,
+                    (Column::Model, Some(_), Some(_)) => {
+                        self.column = Column::Effort;
+                    }
                     (Column::Model, Some(model), None) => {
                         return Self::selected(family, model, None);
                     }
@@ -176,11 +183,12 @@ impl Columns {
         self.models = self.families.current().as_ref().and_then(|family| {
             let current = self
                 .current
-                .as_ref()
-                .filter(|spec| spec.family() == family.name);
+                .as_deref()
+                .map(agents::parts)
+                .filter(|(name, _, _)| *name == family.name);
             match &family.models {
                 Ok(models) => choices(models.iter().cloned(), |model| {
-                    current.is_some_and(|spec| spec.model() == model.name)
+                    current.is_some_and(|(_, name, _)| name == model.name)
                 }),
                 Err(_) => None,
             }
@@ -189,14 +197,19 @@ impl Columns {
     }
 
     fn select_effort(&mut self) {
+        if !self.choose_effort {
+            self.efforts = None;
+            return;
+        }
         self.efforts = self.models.as_ref().and_then(|models| {
             let model = models.current().as_ref()?;
             let family = self.families.current().as_ref()?;
             let effort = self
                 .current
-                .as_ref()
-                .filter(|spec| spec.family() == family.name && spec.model() == model.name)
-                .and_then(AgentSpec::effort);
+                .as_deref()
+                .map(agents::parts)
+                .filter(|(name, id, _)| *name == family.name && *id == model.name)
+                .and_then(|(_, _, effort)| effort);
             choices(model.efforts.iter().cloned(), |candidate| {
                 Some(candidate.as_str()) == effort
             })

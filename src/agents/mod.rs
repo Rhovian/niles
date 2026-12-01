@@ -131,6 +131,12 @@ impl AgentSpec {
         &self.model
     }
 
+    pub(crate) fn provider(&self) -> Option<&str> {
+        self.profile
+            .provider
+            .or_else(|| self.model.split_once('/').map(|(provider, _)| provider))
+    }
+
     pub fn effort(&self) -> Option<&str> {
         self.effort.as_deref()
     }

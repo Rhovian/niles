@@ -268,6 +268,15 @@ impl Tiers {
         }
     }
 
+    pub(super) fn binding_mut(&mut self, tier: Tier) -> Option<&mut TierBinding> {
+        match tier {
+            Tier::Standard => Some(&mut self.standard),
+            Tier::Frontier => self.frontier.as_mut(),
+            Tier::Economy => self.economy.as_mut(),
+            Tier::Mechanical => self.mechanical.as_mut(),
+        }
+    }
+
     pub fn tier(&self, tier: Tier) -> Result<&TierBinding> {
         self.get(tier)
             .ok_or_else(|| anyhow::anyhow!("manifest does not list tier {}", tier.as_str()))

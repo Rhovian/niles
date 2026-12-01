@@ -145,7 +145,10 @@ async fn run() -> Result<ExitCode> {
         Some(CommandName::Log { id, decision }) => session::log::run(&id, &decision.join(" "))?,
         Some(CommandName::Workers) => worker::print_json(&worker::workers(&mut output)?)?,
         Some(CommandName::Usage) => worker::usage()?,
-        Some(CommandName::Models) => models::models()?,
+        Some(CommandName::Models { command }) => match command {
+            None => models::models()?,
+            Some(command) => command.run(selection()?.as_ref())?,
+        },
         Some(CommandName::Report(args)) => worker::report(args.id, &mut output)?,
         Some(CommandName::Peek(args)) => args.run(&mut output)?,
         Some(CommandName::Send { args, message }) => {

@@ -7,6 +7,7 @@ use crate::store;
 use crate::store::atomic_write;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
+#[cfg(test)]
 use std::fs;
 
 pub fn manifest_path(root: &Utf8Path, selection: Option<&SetupSelection>) -> Result<Utf8PathBuf> {
@@ -17,22 +18,30 @@ pub fn load(
     root: &Utf8Path,
     selection: Option<&SetupSelection>,
 ) -> Result<Option<WorkspaceManifest>> {
-    let manifest = load_for_skill_listing(root, selection)?;
+    let file = super::setup::active(root, selection)?;
+    let manifest = checked(&file)?;
     if let Some(manifest) = &manifest {
-        let path = manifest_path(root, selection)?;
-        let global = skills::global_dir()?;
-        skills::locate(&manifest.entry, root, &global)
-            .with_context(|| format!("invalid entry skill in {path}"))?;
-        for (skill, binding) in &manifest.bindings {
-            skills::locate(skill, root, &global)
-                .with_context(|| format!("invalid skill in {path}"))?;
-            for name in binding.attached_skills() {
-                skills::locate(name, root, &global)
-                    .with_context(|| format!("invalid {skill} skill reference in {path}"))?;
-            }
-        }
+        check_skills(manifest, root, file.path())?;
     }
     Ok(manifest)
+}
+
+pub(super) fn check_skills(
+    manifest: &WorkspaceManifest,
+    root: &Utf8Path,
+    path: &Utf8Path,
+) -> Result<()> {
+    let global = skills::global_dir()?;
+    skills::locate(&manifest.entry, root, &global)
+        .with_context(|| format!("invalid entry skill in {path}"))?;
+    for (skill, binding) in &manifest.bindings {
+        skills::locate(skill, root, &global).with_context(|| format!("invalid skill in {path}"))?;
+        for name in binding.attached_skills() {
+            skills::locate(name, root, &global)
+                .with_context(|| format!("invalid {skill} skill reference in {path}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Defer skill checks so discovery can warn per skill without losing project settings.
@@ -40,37 +49,46 @@ pub(crate) fn load_for_skill_listing(
     root: &Utf8Path,
     selection: Option<&SetupSelection>,
 ) -> Result<Option<WorkspaceManifest>> {
-    let file = super::setup::active(root, selection)?;
-    let path = file.path();
-    let mut manifest: Option<WorkspaceManifest> = match &file {
-        ManifestFile::Default(_) => store::read_optional_yaml(path)?,
-        ManifestFile::Named(source) => Some(
-            store::parse_yaml(
-                &files::read(path, source.setup.origin)
-                    .with_context(|| format!("failed to read setup {source}"))?,
-            )
-            .with_context(|| format!("failed to parse setup {source}"))?,
-        ),
-    };
+    checked(&super::setup::active(root, selection)?)
+}
+
+fn checked(file: &ManifestFile) -> Result<Option<WorkspaceManifest>> {
+    let mut manifest = read(file)?;
     if let Some(manifest) = &mut manifest {
-        if let ManifestFile::Named(source) = &file {
-            manifest.source = Some(source.clone());
-        }
         check(manifest)
             .and_then(|()| manifest.tiers.dedup())
-            .with_context(|| format!("invalid manifest {path}"))?;
+            .with_context(|| format!("invalid manifest {}", file.path()))?;
+    }
+    Ok(manifest)
+}
+
+pub(crate) fn read(file: &ManifestFile) -> Result<Option<WorkspaceManifest>> {
+    read_body(file)?.map(|body| parse(file, &body)).transpose()
+}
+
+pub(super) fn read_body(file: &ManifestFile) -> Result<Option<String>> {
+    match file {
+        ManifestFile::Default(path) => crate::util::read_optional_string(path),
+        ManifestFile::Named(source) => files::read(source.path(), source.setup.origin)
+            .with_context(|| format!("failed to read setup {source}"))
+            .map(Some),
+    }
+}
+
+pub(super) fn parse(file: &ManifestFile, body: &str) -> Result<WorkspaceManifest> {
+    let mut manifest: WorkspaceManifest = store::parse_yaml(body).with_context(|| match file {
+        ManifestFile::Default(path) => format!("failed to parse {path}"),
+        ManifestFile::Named(source) => format!("failed to parse setup {source}"),
+    })?;
+    if let ManifestFile::Named(source) = file {
+        manifest.source = Some(source.clone());
     }
     Ok(manifest)
 }
 
 pub(crate) fn check(manifest: &WorkspaceManifest) -> Result<()> {
-    for (tier, binding) in manifest.tiers.iter() {
-        let tier = tier.as_str();
-        AgentSpec::parse(&binding.primary).with_context(|| format!("tiers.{tier}.primary"))?;
-        for (index, agent) in binding.secondaries.iter().enumerate() {
-            AgentSpec::parse(agent)
-                .with_context(|| format!("tiers.{tier}.secondaries[{index}]"))?;
-        }
+    for (field, value) in manifest.agent_fields() {
+        AgentSpec::parse(value).with_context(|| field.to_string())?;
     }
     manifest
         .tiers
@@ -78,6 +96,7 @@ pub(crate) fn check(manifest: &WorkspaceManifest) -> Result<()> {
         .context("invalid entry_agent")
 }
 
+#[cfg(test)]
 pub fn save(
     root: &Utf8Path,
     manifest: &WorkspaceManifest,

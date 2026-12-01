@@ -36,7 +36,7 @@ pub(crate) fn start(name: &str) -> Result<Start> {
     if !entry.path.is_dir() {
         return Ok(Start::Conflict("Project directory missing"));
     }
-    if workspace_manifest::load(&entry.path, None)?.is_none() {
+    if !workspace_manifest::unattended(&entry.path)? {
         return Ok(Start::Conflict("No saved manifest; start once at the desk"));
     }
     let session = entry.name.session()?;

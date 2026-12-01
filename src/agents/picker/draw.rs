@@ -17,7 +17,9 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         Screen::Entry { .. } => "NILES / TIERS / entry_agent".to_owned(),
         Screen::Tiers | Screen::Review => "NILES / TIERS".to_owned(),
     };
-    let heading = if form.is_setup() {
+    let heading = if form.is_repair() {
+        format!("REPAIR MODEL SELECTIONS — {}", clamp(root, 120))
+    } else if form.is_setup() {
         format!("Setting up Niles in {} — {title}", clamp(root, 120))
     } else {
         format!("{title} — {}", clamp(root, 120))
@@ -47,7 +49,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         }
         Screen::Review => {
             tiers(frame, body, form, theme, true);
-            "↵ save · esc back"
+            "↑↓ review · ↵ save · esc back"
         }
         Screen::Entry { choices } => {
             #[expect(
@@ -79,7 +81,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
     };
     let muted = theme.style(StyleKey::Muted);
     let mut hints = Line::styled(hints, muted);
-    if !form.is_setup() && !form.can_save() {
+    if !form.is_setup() && !form.is_repair() && !form.can_save() {
         hints.spans.extend([
             Span::styled(" · ", muted),
             Span::styled("c", theme.style(StyleKey::Running)),
@@ -92,6 +94,16 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         Span::styled(" quit", muted),
     ]);
     footer_text(frame, footer, theme, warning, hints);
+}
+
+pub(super) fn model(frame: &mut Frame, theme: &Theme, columns: &Columns, source: &str) {
+    let (body, footer) = chrome(
+        frame,
+        theme,
+        &format!("Choose a replacement for {source:?}"),
+    );
+    columns.draw(frame, body, theme);
+    footer_text(frame, footer, theme, None, Line::from(COLUMN_KEYS));
 }
 
 const COLUMN_KEYS: &str = "↑↓ move · →/↵ pick · ←/esc back";
@@ -134,37 +146,66 @@ fn footer_text(
 }
 
 fn tiers(frame: &mut Frame, area: Rect, form: &Form, theme: &Theme, review: bool) {
-    let mut rows = Vec::new();
-    for (label, value, original) in form.rows() {
+    let rows = form.rows().filter_map(|(label, value, original)| {
         let changed = value != original;
-        let value = match value {
-            Some(value) => value,
-            None => ABSENT_TIER,
+        if review && !changed {
+            return None;
+        }
+        let status = match value.and_then(|value| form.repair_reason(value)) {
+            Some(reason) => reason,
+            None if changed => "changed",
+            None => "",
         };
-        let status = if changed { "changed" } else { "kept" };
-        let row = Row::new([label, value.to_owned(), status.to_owned()]);
-        rows.push(if changed {
+        let value = match value {
+            Some(value) => clamp(value, 200),
+            None => ABSENT_TIER.to_owned(),
+        };
+        let row = if review {
+            Row::new([
+                label,
+                original.map_or_else(|| "—".to_owned(), |spec| clamp(spec, 200)),
+                value,
+            ])
+        } else {
+            Row::new([label, value, status.to_owned()])
+        };
+        Some(if changed || !status.is_empty() {
             row.style(theme.style(StyleKey::Accent))
         } else {
             row
-        });
-    }
-    let table = Table::new(
-        rows,
+        })
+    });
+    let columns = if review {
         [
-            Constraint::Length(16),
+            Constraint::Length(23),
             Constraint::Fill(1),
-            Constraint::Length(10),
-        ],
-    )
-    .header(
-        Row::new([if review { "REVIEW" } else { "TIER" }, "AGENT", ""])
-            .style(theme.style(StyleKey::Heading)),
-    )
-    .row_highlight_style(theme.style(StyleKey::Selection));
-    let mut state =
-        TableState::default().with_selected((!review).then_some(form.selection.position()));
-    frame.render_stateful_widget(table, area, &mut state);
+            Constraint::Fill(1),
+        ]
+    } else {
+        [
+            Constraint::Length(23),
+            Constraint::Fill(1),
+            Constraint::Length(15),
+        ]
+    };
+    let labels = if review {
+        ["FIELD", "BEFORE", "AFTER"]
+    } else {
+        ["TIER", "AGENT", ""]
+    };
+    let table = Table::new(rows, columns)
+        .header(Row::new(labels).style(theme.style(StyleKey::Heading)))
+        .row_highlight_style(theme.style(StyleKey::Selection));
+    let selected = if review {
+        form.review_position
+    } else {
+        form.selection.position()
+    };
+    frame.render_stateful_widget(
+        table,
+        area,
+        &mut TableState::default().with_selected(Some(selected)),
+    );
 }
 
 impl Columns {
