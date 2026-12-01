@@ -29,7 +29,7 @@ with the version):
 
 | CLI | Tested version |
 | --- | --- |
-| Claude Code | 2.1.333 |
+| Claude Code | 2.1.334 |
 | Codex | 0.172.0 |
 | pi coding agent | 1.7.0 |
 

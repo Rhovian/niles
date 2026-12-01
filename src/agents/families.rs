@@ -163,7 +163,7 @@ const PROFILES: &[AgentProfile] = &[
                 "CLAUDE_CODE_USE_FOUNDRY",
             ],
         }),
-        tested_version: "2.1.333",
+        tested_version: "2.1.334",
         foreground_args: &[],
         worker_args: &["--dangerously-skip-permissions"],
         headless: &["-p"],
