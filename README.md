@@ -29,9 +29,9 @@ with the version):
 
 | CLI | Tested version |
 | --- | --- |
-| Claude Code | 2.1.332 |
+| Claude Code | 2.1.333 |
 | Codex | 0.172.0 |
-| pi coding agent | 1.6.1 |
+| pi coding agent | 1.7.0 |
 
 ## Quickstart
 
