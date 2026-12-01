@@ -92,10 +92,12 @@ class SetupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(Path, "home", return_value=Path(temp)):
             client_id, fixture = "a" * 32, "b" * 64
             with patch("builtins.open"), patch("getpass.getpass", return_value=fixture) as prompt:
-                path = save_secret(client_id)
-                self.assertEqual(save_secret(client_id), path)
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    save_secret(client_id)
+                    save_secret(client_id)
                 prompt.assert_called_once()
-            self.assertEqual(path.name, client_id + ".secret")
+            path = Path(temp) / ".niles/tsidp-clients" / (client_id + ".secret")
+            self.assertEqual(output.getvalue().splitlines(), [str(path), str(path)])
             self.assertEqual(path.read_text(), fixture + "\n")
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             os.chmod(path, 0o644)

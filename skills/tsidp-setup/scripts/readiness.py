@@ -148,6 +148,7 @@ def check_https(issuer):
         raise ValueError("expected the native tsidp HTTPS issuer URL on port 443")
     print(f"Issuer: {issuer}", flush=True)
     context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     deadline = time.monotonic() + 90
     previous = None
     while True:

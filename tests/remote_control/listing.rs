@@ -80,20 +80,21 @@ fn prepare_config_migrates_grants_without_replacing_the_config_or_binding() {
     let output = child.wait_with_output().unwrap();
     assert_command_success("prepare config", &output);
     let merged: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(merged["theme"], "nord");
-    assert_eq!(merged["tmux"]["bindings"], true);
-    assert_eq!(
-        merged["remote"]["mcp"],
-        json!({"resource": "https://localhost/mcp"})
+    assert_fields(
+        &merged,
+        json!({
+            "/theme": "nord",
+            "/tmux/bindings": true,
+            "/remote/mcp": {"resource": "https://localhost/mcp"},
+            "/remote/issuers": {
+                (jwt): [{"subject": "ci", "project": "demo", "access": "operate"}],
+                (opaque): overlay.get("grants").unwrap(),
+            },
+            "/remote/introspection": overlay.get("introspection").unwrap(),
+        }),
     );
-    assert_eq!(
-        merged["remote"]["issuers"][jwt],
-        json!([{"subject": "ci", "project": "demo", "access": "operate"}])
-    );
-    assert_eq!(merged["remote"]["issuers"][opaque], overlay["grants"]);
-    assert_eq!(merged["remote"]["introspection"], overlay["introspection"]);
-    assert!(merged["remote"].get("relay_node").is_none());
-    assert!(merged["remote"].get("wake_hosts").is_none());
+    assert!(merged.pointer("/remote/relay_node").is_none());
+    assert!(merged.pointer("/remote/wake_hosts").is_none());
     assert_eq!(fs::read_to_string(path).unwrap(), original);
     assert!(!stderr_of(&output).contains("listening"));
 }
