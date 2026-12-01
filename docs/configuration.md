@@ -17,13 +17,12 @@ Reference for the workspace manifest, CLI model discovery and Niles state. The
 | `worktree` | top level | `env` and `setup` for `spawn --worktree`; see [worktrees](#worktrees). |
 | `checkin`, `recheck` | top level | Watcher cadence; see [check-ins](#check-ins). |
 
-Tier agents may name a family alone, a model, or a model with an effort. Scalar bindings and
-`when:` groups are rejected.
+Tier agents use the [agent spec format](#models). Scalar bindings and `when:` groups are rejected.
 For direct editing with native sub-agents, [set `entry: solo`](skills.md#entry-sessions).
 
 `niles spawn <id> --skill <name>` uses the standard primary. `--tier <tier>` picks another listed
-tier's primary, and `--agent family:model:effort` picks an exact listed primary or secondary; the
-two conflict, and an unlisted tier or agent errors. Any installed skill can use any listed tier,
+tier's primary. `--agent <spec>` picks an exact listed primary or secondary. The two flags
+conflict, and an unlisted tier or agent errors. Any installed skill can use any listed tier,
 including skills supplied through `--with`. Skill bindings contain composition only;
 per-skill models, default tiers and overrides are rejected. Existing manifests must be updated
 before upgrading; there is no automatic migration.
@@ -35,12 +34,15 @@ installed agent CLIs. Codex supplies `debug models`, Claude supplies its stream-
 response, and Pi supplies `get_available_models` in RPC mode. Context windows come from session
 transcripts, falling back to the CLI's catalogue when available.
 
-Agent specs use `family[:model[:effort]]`. Omit the model and effort to use the CLI's default.
-For a model ID containing colons, append `:` when omitting the effort, as in
+Agent specs use `family:model:effort`. Use `family:model` when the installed CLI's catalogue
+lists the model without effort levels. If such a model ID contains colons, append `:`, as in
 `pi:provider/model:variant:`. The final colon separates the model from its optional effort.
-Niles passes model and effort values unchanged to the CLI, which reports unsupported values at
-launch. Manifest tiers still restrict which agent specs workers may launch. Onboarding starts
-with each installed family's CLI defaults in the standard tier; choose other tiers yourself.
+Niles passes explicit model and effort values unchanged to the CLI, which reports unsupported
+values at launch. Interactive setup starts with empty tiers. Choose a standard primary and pick
+the entry agent from the agents you add. Frontier, economy, and mechanical are optional.
+The picker flags failed or empty catalogues.
+Manifest loads and launch admission use the stored specs. The picker, unattended setup and
+CLI conformance checks use the catalogue to determine when effort may be omitted.
 
 Model configuration belongs to each agent CLI. The old `niles.yaml` and `.niles.yaml` files are
 no longer read. `niles models` lists the available models independently of manifest tier assignments.

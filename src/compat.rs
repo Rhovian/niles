@@ -34,6 +34,7 @@ pub(crate) fn compat(families: &[String], selection: Option<&SetupSelection>) ->
         .agents()
         .map(AgentSpec::parse)
         .collect::<Result<Vec<_>>>()?;
+    let catalogue = agents::ModelCatalogue::default();
     let mut passed = true;
     println!("family\tversion\tresult\tdetail");
     for profile in profiles {
@@ -47,6 +48,15 @@ pub(crate) fn compat(families: &[String], selection: Option<&SetupSelection>) ->
             continue;
         };
         let version = version_line(&path, "--version");
+        if let Err(error) = specs
+            .iter()
+            .filter(|spec| spec.family() == profile.id)
+            .try_for_each(|spec| catalogue.check_effort(spec))
+        {
+            println!("{}\t{version}\tfail\t{error:#}", profile.id);
+            passed = false;
+            continue;
+        }
         let mut invocation = agents::invocation(&spec.canonical(), InvocationDefaults::Headless)?;
         let dir = utf8_path(
             env::temp_dir().join(format!("niles-compat-{}", Uuid::new_v4())),

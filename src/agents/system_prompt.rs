@@ -67,7 +67,7 @@ mod tests {
             "\"\\\\\\\"\\n\\r\\t\\u0008\\u000C\\u001B\\u007Fé\""
         );
         let effort = "quoted\"\\\n雪";
-        let spec = AgentSpec::from_parts("codex", Some("fixture"), Some(effort)).unwrap();
+        let spec = AgentSpec::from_parts("codex", "fixture", Some(effort)).unwrap();
         let invocation = AgentInvocation::new(spec, InvocationDefaults::Worker);
         let config = invocation.args.last().unwrap();
         let decoded: toml::Table = toml::from_str(config).unwrap();
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn limits_reject_before_mutation_and_allow_the_raw_boundary() {
-        let mut agent = invocation("codex", InvocationDefaults::Worker).unwrap();
+        let mut agent = invocation("codex:fixture:high", InvocationDefaults::Worker).unwrap();
         let args = agent.args.clone();
         let env = agent.env.clone();
         for text in ["bad\0text".into(), "é".repeat(MAX_PRIMARY_BYTES / 2 + 1)] {

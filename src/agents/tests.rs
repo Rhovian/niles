@@ -1,8 +1,10 @@
 use super::*;
+use crate::test_support::assert_err_contains;
 
 #[test]
 fn parses_agent_model_effort_specs() {
     let max = Some("MAX");
+    let haiku = "claude-haiku-4-5-20251001";
     for (input, family, model, effort) in [
         ("pi:provider/model:free:", "pi", "provider/model:free", None),
         (
@@ -14,21 +16,28 @@ fn parses_agent_model_effort_specs() {
         ("codex:gpt-5.5:xhigh", "codex", "gpt-5.5", Some("xhigh")),
         ("claude:sonnet:med", "claude", "sonnet", Some("med")),
         ("Claude:Opus:MAX", "claude", "Opus", max),
-        ("Claude:Haiku", "claude", "Haiku", None),
+        ("Claude:claude-haiku-4-5-20251001", "claude", haiku, None),
         ("CODEX:GPT-5.6-LUNA:MAX", "codex", "GPT-5.6-LUNA", max),
     ] {
         let spec = AgentSpec::parse(input).unwrap();
         assert_eq!(
             (spec.family(), spec.model(), spec.effort()),
-            (family, Some(model), effort),
+            (family, model, effort),
             "{input}"
         );
         assert_eq!(AgentSpec::parse(&spec.canonical()).unwrap(), spec);
     }
-    for spec in ["codex::high", "claude:"] {
-        assert!(AgentSpec::parse(spec).is_err(), "{spec}");
+    for spec in ["claude", "codex::high", "claude:"] {
+        assert_err_contains(AgentSpec::parse(spec), "missing model");
     }
-    assert!(AgentSpec::from_parts("codex", None, Some("high")).is_err());
+    let catalogue = ModelCatalogue::fixture();
+    for (value, cause) in [
+        ("claude:haiku", "missing effort"),
+        ("claude:unlisted", "is not listed in the catalogue"),
+    ] {
+        let spec = AgentSpec::parse(value).unwrap();
+        assert_err_contains(catalogue.check_effort(&spec), cause);
+    }
 }
 
 #[test]
@@ -47,7 +56,11 @@ fn only_supported_families_are_launchable() {
 fn invocations_map_models_efforts_and_order_headless_defaults() {
     use InvocationDefaults::{Foreground, Headless, Worker};
     for (spec, defaults, args) in [
-        ("claude", Foreground, ""),
+        (
+            "claude:claude-haiku-4-5-20251001",
+            Foreground,
+            "--model claude-haiku-4-5-20251001",
+        ),
         (
             "codex:future-model:future-effort",
             Worker,
@@ -97,7 +110,7 @@ fn invocations_map_models_efforts_and_order_headless_defaults() {
             let meta = session.meta.unwrap();
             let options = meta.get("claudeCode").unwrap().get("options").unwrap();
             for (key, value) in [
-                ("model", invocation.spec.model()),
+                ("model", Some(invocation.spec.model())),
                 ("effort", invocation.spec.effort()),
             ] {
                 assert_eq!(
@@ -128,13 +141,8 @@ fn pi_acp_wrapper_preserves_rpc_arguments_and_pins_subscription_configuration() 
     let dir = Utf8Path::from_path(temp.path()).unwrap();
     let profile = profile_for("pi").unwrap().acp.unwrap();
     let adapter = profile.adapter;
-    for spec in ["pi", "pi:tencent/hy3:low"] {
-        assert!(
-            adapter
-                .configure(&AgentSpec::parse(spec).unwrap(), "", true)
-                .is_err()
-        );
-    }
+    let other_provider = AgentSpec::parse("pi:tencent/hy3:low").unwrap();
+    assert!(adapter.configure(&other_provider, "", true).is_err());
     let spec = AgentSpec::parse("pi:openai/gpt-6.1-sol:high").unwrap();
     let primary = "instructions 'quoted'\n$(false)";
     let mut config = adapter.configure(&spec, primary, true).unwrap();

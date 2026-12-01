@@ -1,5 +1,5 @@
 use super::registry;
-use crate::agents::AgentSpec;
+use crate::agents;
 use crate::session;
 #[cfg(test)]
 use crate::store::atomic_write;
@@ -47,13 +47,13 @@ fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>
                         created_at,
                         (closed_at, buckets): (Option<DateTime<Utc>>, Buckets)|
      -> Result<Session> {
-        let agent = AgentSpec::parse(agent)?;
+        let (family, model) = agents::recorded_model(agent)?;
         Ok(Session {
             project: entry.name.as_str().to_owned(),
             id,
             entry: entry_session,
-            family: agent.family().to_owned(),
-            model: agent.model().map(str::to_owned),
+            family: family.to_owned(),
+            model: model.map(str::to_owned),
             created_at,
             closed_at,
             buckets: buckets.since(since),

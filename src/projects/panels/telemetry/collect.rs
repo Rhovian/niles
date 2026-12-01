@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::super::registry;
 use crate::skills::SkillName;
 use crate::{
-    agents::{AgentSpec, ModelCatalogue},
+    agents::{ModelCatalogue, recorded_model},
     session,
     telemetry::Buckets,
     wake::WakeKind,
@@ -65,7 +65,7 @@ pub(super) fn project(
     let mut events = Vec::new();
     // The latest lead is read live whether or not it runs; only a running one has context.
     for open in usage::collect(&entry.path, session::latest_lead(&entry.path)?)? {
-        let spec = AgentSpec::parse(&open.agent)?;
+        let (family, model) = recorded_model(&open.agent)?;
         let lead = open.entry;
         if !lead {
             events.push(event(open.created_at, &open.id, EventKind::Spawned));
@@ -81,7 +81,7 @@ pub(super) fn project(
                 prompt_tokens,
                 context_window: match transcript_window {
                     Some(window) => Some(window),
-                    None => match catalogue_window(&spec, models) {
+                    None => match catalogue_window(family, model, models) {
                         Ok(window) => window,
                         Err(error) => {
                             catalogue_errors.insert(error.to_string());
@@ -143,9 +143,13 @@ fn closed_session(closed: ClosedSession) -> Session {
 }
 
 /// The CLI's window for the model `agent` was launched with; `None` when it names no model.
-pub(super) fn catalogue_window(spec: &AgentSpec, models: &ModelCatalogue) -> Result<Option<u64>> {
-    spec.model()
-        .map(|model| models.context_window(spec.family(), model))
+pub(super) fn catalogue_window(
+    family: &str,
+    model: Option<&str>,
+    models: &ModelCatalogue,
+) -> Result<Option<u64>> {
+    model
+        .map(|model| models.context_window(family, model))
         .transpose()
         .map(Option::flatten)
 }

@@ -1,4 +1,4 @@
-use crate::agents::AgentSpec;
+use crate::agents::{AgentSpec, ModelCatalogue};
 use crate::skills::{self, SkillName};
 use crate::theme::Theme;
 use crate::workspace_manifest::{self, Tiers, WorkspaceManifest};
@@ -12,7 +12,7 @@ pub(crate) struct Options {
     /// Installed or fetchable default skill; unknown names list the choices.
     #[arg(long, value_name = "SKILL")]
     entry_skill: SkillName,
-    /// Exact family:model:effort listed in --tiers.
+    /// Exact agent spec listed in --tiers.
     #[arg(long, value_name = "AGENT")]
     entry_agent: String,
     /// Manifest YAML: standard is required; each tier has primary and secondaries.
@@ -54,7 +54,7 @@ pub(crate) fn run(options: Options) -> Result<()> {
         worktree: None,
         workers: None,
     };
-    manifest.tiers.dedup()?;
+    let catalogue = ModelCatalogue::default();
     for agent in manifest.tiers.agents() {
         let spec = AgentSpec::parse(agent)?;
         let binary = spec.profile().binary;
@@ -62,7 +62,9 @@ pub(crate) fn run(options: Options) -> Result<()> {
             util::find_on_path(binary).is_some(),
             "CLI not found on PATH: {binary}"
         );
+        catalogue.check_effort(&spec)?;
     }
+    workspace_manifest::check(&manifest)?;
     let project = options
         .start
         .map(|name| {
@@ -91,7 +93,7 @@ pub(crate) fn run(options: Options) -> Result<()> {
             "CLI not found on PATH: tmux"
         );
     }
-    let written = super::finish(&cwd, &global, &manifest, &options.starter_skills)?;
+    let written = super::finish(&cwd, &global, &mut manifest, &options.starter_skills)?;
     ensure!(
         matches!(written, super::ManifestWrite::Written),
         "manifest already exists: {path}"

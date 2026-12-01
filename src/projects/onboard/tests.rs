@@ -12,18 +12,6 @@ fn generated_defaults_match_literal_expectations() {
         let path = format!("{}/skills/{name}/SKILL.md", env!("CARGO_MANIFEST_DIR"));
         assert!(Utf8Path::new(&path).exists());
     }
-    for installed in [
-        vec!["claude"],
-        vec!["codex", "pi"],
-        vec!["claude", "codex", "pi"],
-    ] {
-        let generated = defaults::manifest(&installed).unwrap();
-        manifest::check(&generated).unwrap();
-        assert!(generated.bindings.is_empty());
-        assert_eq!(generated.entry_agent, *installed.first().unwrap());
-        assert_eq!(generated.tiers.agents().collect::<Vec<_>>(), installed);
-        assert_eq!(generated.tiers.iter().count(), 1);
-    }
 }
 
 #[test]

@@ -67,7 +67,7 @@ fn tier_row(tier: Tier, binding: &TierBinding) -> TierRow {
         Ok(spec) => TierRow {
             tier,
             family: cell(spec.family()),
-            model: spec.model().map_or_else(|| MISSING.to_owned(), cell),
+            model: cell(spec.model()),
             effort: spec.effort().map_or_else(|| MISSING.to_owned(), cell),
             secondaries: binding.secondaries.join(", "),
             invalid_reason: None,
@@ -145,9 +145,8 @@ mod tests {
     }
 
     #[test]
-    fn an_unpinned_model_or_effort_is_not_invented() {
-        // Omitted values belong to the CLI; the table leaves their cells empty.
-        let rendered = render(&manifest("codex"));
+    fn a_model_without_efforts_leaves_the_effort_cell_empty() {
+        let rendered = render(&manifest("claude:claude-haiku-4-5-20251001"));
 
         // Cells, not spacing: padding shifts whenever another tier gets wider.
         let row = rendered
@@ -156,7 +155,7 @@ mod tests {
             .expect("standard row missing from rendered manifest");
         assert_eq!(
             row.split_whitespace().collect::<Vec<_>>(),
-            ["standard", "codex", "-", "-"],
+            ["standard", "claude", "claude-haiku-4-5-20251001", "-"],
             "{rendered}"
         );
         assert!(!rendered.contains("reason:"));

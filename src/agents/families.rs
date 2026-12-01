@@ -225,11 +225,8 @@ pub fn profile_for(agent: &str) -> Option<&'static AgentProfile> {
     profiles().find(|profile| profile.id.eq_ignore_ascii_case(agent))
 }
 
-pub fn tier_args(profile: &AgentProfile, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(model) = model {
-        args.extend([profile.tier_args.model_flag.to_owned(), model.to_owned()]);
-    }
+pub fn tier_args(profile: &AgentProfile, model: &str, effort: Option<&str>) -> Vec<String> {
+    let mut args = vec![profile.tier_args.model_flag.to_owned(), model.to_owned()];
     if let Some(effort) = effort {
         match profile.tier_args.effort {
             EffortArg::Flag(flag) => args.extend([flag.to_owned(), effort.to_owned()]),
@@ -301,12 +298,12 @@ fn claude_models(body: Value) -> Result<Models> {
         supported_effort_levels: Vec<String>,
     }
     let list: Response<Response<ModelList<Entry>>> = serde_json::from_value(body)?;
-    // A bare family already expresses the CLI default; it is not another model choice.
     Ok(list
         .response
         .response
         .models
         .into_iter()
+        // The CLI's default alias selects its recommendation dynamically.
         .filter(|model| model.value != "default")
         .map(|model| {
             (
@@ -387,8 +384,8 @@ impl AcpAdapter {
                     ("model_provider".into(), "openai".into()),
                     ("developer_instructions".into(), primary.into()),
                     ("approvals_reviewer".into(), "user".into()),
+                    ("model".into(), spec.model().into()),
                 ]);
-                config.extend(spec.model().map(|model| ("model".into(), model.into())));
                 config.extend(
                     spec.effort()
                         .map(|effort| ("model_reasoning_effort".into(), effort.into())),
@@ -412,8 +409,7 @@ impl AcpAdapter {
             // claude-agent-acp 0.109.1 new-session-meta.ts / session-mode.ts.
             // permissionMode in SDK options is ignored; use ACP session/set_mode.
             Self::Claude => {
-                let mut options = Map::new();
-                options.extend(spec.model().map(|value| ("model".into(), value.into())));
+                let mut options = Map::from_iter([("model".into(), spec.model().into())]);
                 options.extend(spec.effort().map(|value| ("effort".into(), value.into())));
                 SessionConfig {
                     meta: Some(Map::from_iter([
@@ -436,8 +432,7 @@ impl AcpAdapter {
             }
             Self::Pi => {
                 anyhow::ensure!(
-                    spec.model()
-                        .is_some_and(|model| model.starts_with("openai/")),
+                    spec.model().starts_with("openai/"),
                     "headless pi requires an explicit openai/<model> and pi's own ChatGPT login"
                 );
                 let mut invocation =

@@ -12,4 +12,4 @@ tiers:
     secondaries: [claude:sonnet:medium]
   mechanical:
     primary: codex:gpt-6-luna:low
-    secondaries: [claude:haiku]
+    secondaries: [claude:haiku:high]

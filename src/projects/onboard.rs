@@ -36,9 +36,7 @@ pub(crate) fn setup(cwd: &Utf8Path) -> Result<Option<WorkspaceManifest>> {
         false,
     )?;
     let catalogue = agents::ModelCatalogue::default();
-    let generated = defaults::manifest(&installed)?;
-    let entry = generated.entry.clone();
-    let mut tiers = SetupTiers::new(generated, &catalogue)?;
+    let mut tiers = SetupTiers::new(&catalogue)?;
     let mut entries = ui::Options::new(
         store::parse_yaml(include_str!("onboard/leads.yaml"))?,
         false,
@@ -68,7 +66,7 @@ pub(crate) fn setup(cwd: &Utf8Path) -> Result<Option<WorkspaceManifest>> {
             }
         }
     }
-    let mut entry_skill = EntrySkill::Named(entry);
+    let mut entry_skill = EntrySkill::Named("lead".parse()?);
     enum Step {
         Mode,
         Entry,
@@ -138,7 +136,7 @@ pub(crate) fn setup(cwd: &Utf8Path) -> Result<Option<WorkspaceManifest>> {
                 }
             }
             Step::Final => {
-                let manifest = tiers.draft();
+                let manifest = tiers.draft(entry_skill.name().clone())?;
                 let tiers = manifest
                     .tiers
                     .iter()
@@ -170,14 +168,13 @@ pub(crate) fn setup(cwd: &Utf8Path) -> Result<Option<WorkspaceManifest>> {
             }
         };
     }
-    let mut manifest = tiers.draft().clone();
-    manifest.entry = entry_skill.name().clone();
+    let mut manifest = tiers.draft(entry_skill.name().clone())?;
     let starter_skills = starters
         .selected()
         .map(str::parse)
         .collect::<Result<Vec<skills::SkillName>>>()?;
-    let finish = || {
-        finish(cwd, &global, &manifest, &starter_skills)?;
+    let mut finish = || {
+        finish(cwd, &global, &mut manifest, &starter_skills)?;
         manifest::load(cwd, None)
     };
     match entry_skill {
@@ -193,10 +190,11 @@ enum ManifestWrite {
 fn finish(
     cwd: &Utf8Path,
     global: &Utf8Path,
-    manifest: &WorkspaceManifest,
+    manifest: &mut WorkspaceManifest,
     starter_skills: &[skills::SkillName],
 ) -> Result<ManifestWrite> {
     manifest::check(manifest)?;
+    manifest.tiers.dedup()?;
     let body = serde_saphyr::to_string(manifest)?;
     let names: BTreeSet<_> = manifest
         .bindings

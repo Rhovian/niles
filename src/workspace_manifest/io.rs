@@ -56,19 +56,21 @@ pub(crate) fn load_for_skill_listing(
         if let ManifestFile::Named(source) = &file {
             manifest.source = Some(source.clone());
         }
-
-        manifest
-            .tiers
-            .dedup()
+        check(manifest)
+            .and_then(|()| manifest.tiers.dedup())
             .with_context(|| format!("invalid manifest {path}"))?;
-        check(manifest).with_context(|| format!("invalid manifest {path}"))?;
     }
     Ok(manifest)
 }
 
 pub(crate) fn check(manifest: &WorkspaceManifest) -> Result<()> {
-    for agent in manifest.tiers.agents() {
-        AgentSpec::parse(agent).context("invalid manifest agent")?;
+    for (tier, binding) in manifest.tiers.iter() {
+        let tier = tier.as_str();
+        AgentSpec::parse(&binding.primary).with_context(|| format!("tiers.{tier}.primary"))?;
+        for (index, agent) in binding.secondaries.iter().enumerate() {
+            AgentSpec::parse(agent)
+                .with_context(|| format!("tiers.{tier}.secondaries[{index}]"))?;
+        }
     }
     manifest
         .tiers
@@ -119,6 +121,8 @@ mod tests {
             ("unknown-field", body.replacen("primary:", "when:", 1), "unknown field `when`"),
             ("missing-secondaries", body.replacen("    secondaries: [claude:sonnet:high]\n", "", 1), "missing field `secondaries`"),
             ("missing-entry-agent", body.replacen("entry_agent: claude:opus:high\n", "", 1), "missing field `entry_agent`"),
+            ("missing-model", body.replacen("primary: codex:gpt-6.1-sol:medium", "primary: codex", 1), "tiers.standard.primary: missing model"),
+            ("missing-secondary-model", body.replacen("secondaries: [claude:sonnet:high]", "secondaries: [claude]", 1), "tiers.standard.secondaries[0]: missing model"),
             ("unlisted-entry-agent", body.replacen("entry_agent: claude:opus:high", "entry_agent: claude:opus:medium", 1), "agent claude:opus:medium is not listed in the manifest tiers"),
         ];
         for (name, cause) in [
@@ -182,8 +186,10 @@ mod tests {
         let root = temp_dir("manifest-invalid-tiers");
         fs::create_dir_all(paths::project_dir(&root).unwrap()).unwrap();
         let mut manifest = test_support::manifest();
-        manifest.tiers.standard.secondaries =
-            vec!["claude:haiku".into(), "claude:sonnet:high".into()];
+        manifest.tiers.standard.secondaries = vec![
+            "claude:claude-haiku-4-5-20251001".into(),
+            "claude:sonnet:high".into(),
+        ];
         manifest.checkin = Some("15m".into());
         manifest.recheck = Some("backoff".into());
         save(&root, &manifest).unwrap();
