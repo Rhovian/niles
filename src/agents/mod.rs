@@ -96,7 +96,8 @@ impl AgentSpec {
     /// Parse the spec syntax. Manifest builders and conformance verify omitted effort using the catalogue.
     pub fn parse(agent: &str) -> Result<Self> {
         let (family, model, effort) = parts(agent);
-        Self::from_parts(family, model.unwrap_or_default(), effort)
+        let model = model.with_context(|| format!("missing model for `{family}`"))?;
+        Self::from_parts(family, model, effort)
     }
 
     pub fn from_parts(family: &str, model: &str, effort: Option<&str>) -> Result<Self> {

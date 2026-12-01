@@ -10,6 +10,9 @@ use ratatui::widgets::{
 };
 
 const ABSENT_TIER: &str = "(absent — → add)";
+/// Label for the unchosen row at the top of a picker list.
+const CHOOSE_ENTRY: &str = "↓ choose entry agent";
+const CHOOSE_EFFORT: &str = "↓ choose effort";
 
 pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
     let title = match &form.screen {
@@ -52,7 +55,7 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         Screen::Entry { choices } => {
             let items = choices
                 .iter()
-                .map(|choice| ListItem::new(choice.as_deref().unwrap_or("↓ choose entry agent")))
+                .map(|choice| ListItem::new(choice.as_deref().map_or(CHOOSE_ENTRY, |choice| choice)))
                 .collect();
             list(
                 frame,
@@ -249,7 +252,7 @@ impl Columns {
         };
         let items = effort_choices
             .iter()
-            .map(|effort| ListItem::new(effort.as_deref().unwrap_or("↓ choose effort")))
+            .map(|effort| ListItem::new(effort.as_deref().map_or(CHOOSE_EFFORT, |effort| effort)))
             .collect();
         render_list(
             efforts,

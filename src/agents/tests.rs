@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::assert_err_contains;
 
 #[test]
 fn parses_agent_model_effort_specs() {
@@ -27,7 +28,7 @@ fn parses_agent_model_effort_specs() {
         assert_eq!(AgentSpec::parse(&spec.canonical()).unwrap(), spec);
     }
     for spec in ["claude", "codex::high", "claude:"] {
-        crate::test_support::assert_err_contains(AgentSpec::parse(spec), "missing model");
+        assert_err_contains(AgentSpec::parse(spec), "missing model");
     }
     let catalogue = ModelCatalogue::fixture();
     for (value, cause) in [
@@ -35,7 +36,7 @@ fn parses_agent_model_effort_specs() {
         ("claude:unlisted", "is not listed in the catalogue"),
     ] {
         let spec = AgentSpec::parse(value).unwrap();
-        crate::test_support::assert_err_contains(catalogue.check_effort(&spec), cause);
+        assert_err_contains(catalogue.check_effort(&spec), cause);
     }
 }
 
