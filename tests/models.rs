@@ -68,3 +68,99 @@ fn models_prints_cli_catalogues() {
         assert!(!available.contains("codex,gpt-6.2-sol"));
     }
 }
+
+#[test]
+fn check_reports_saved_fields_even_when_startup_or_catalogues_fail() {
+    let env = TestEnv::new("niles-model-audit");
+    let body = "entry: lead
+entry_agent: codex
+tiers:
+  standard:
+    primary: codex
+    secondaries: [codex:gpt-6.2-sol, codex:gpt-6.2-sol:low, codex:gone:high, pi:provider/plain:off, claude:haiku:high, codex:gpt-6.1-sol:high]
+  economy:
+    primary: codex:hidden-model
+    secondaries: []
+";
+    let manifest = state_dir(&env.root).join("manifest.yaml");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    atomic_write(&manifest, body).unwrap();
+    let mut codex: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/catalogues/codex.json")).unwrap();
+    codex
+        .get_mut("models")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "slug": "gpt-6.1-sol", "visibility": "list",
+            "supported_reasoning_levels": [{"effort": "high"}]
+        }));
+    write_executable(
+        &env.bin.join("codex"),
+        &format!("#!/bin/sh\nprintf '%s' '{codex}'\n"),
+    );
+    fs::remove_file(env.bin.join("claude")).unwrap();
+    write_executable(
+        &env.bin.join("pi"),
+        "#!/bin/sh\necho access-denied >&2\nexit 9\n",
+    );
+    let registry = env.home.join(".niles/projects");
+    fs::create_dir_all(&registry).unwrap();
+    symlink(&env.root, registry.join("legacy")).unwrap();
+    symlink(env.root.join("other"), registry.join("other")).unwrap();
+
+    for (args, project) in [
+        (&["models", "check"][..], env.root.to_str().unwrap()),
+        (&["models", "check", "--all"][..], "legacy"),
+    ] {
+        let output = env
+            .niles(&env.root, args)
+            .env("PATH", "bin:/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert_command_success("models check", &output);
+        let stdout = stdout_of(&output);
+        for (field, detail) in [
+            ("entry_agent", "\"codex\" — malformed spec"),
+            ("tiers.standard.primary", "\"codex\" — malformed spec"),
+            (
+                "tiers.standard.secondaries[0]",
+                "\"codex:gpt-6.2-sol\" — missing effort",
+            ),
+            (
+                "tiers.standard.secondaries[1]",
+                "effort \"low\" is not supported",
+            ),
+            (
+                "tiers.standard.secondaries[2]",
+                "\"codex:gone:high\" — model ID is unlisted",
+            ),
+            ("tiers.standard.secondaries[3]", "pi catalogue unknown"),
+            (
+                "tiers.standard.secondaries[4]",
+                "claude catalogue unknown: CLI not installed",
+            ),
+            ("tiers.economy.primary", "successor codex:gpt-6.2-sol"),
+            ("tiers.economy.primary", "2026-12-23T20:00:00Z"),
+        ] {
+            let prefix = format!("{project:?} {field} ");
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line.starts_with(&prefix) && line.contains(detail)),
+                "{prefix} {detail}\n{stdout}"
+            );
+        }
+        assert!(
+            !stdout.contains("tiers.standard.secondaries[5]"),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout.contains("\"other\" — manifest unknown"),
+            args.contains(&"--all")
+        );
+    }
+    assert_eq!(fs::read_to_string(manifest).unwrap(), body);
+    assert!(!env.tmux_log.exists());
+}

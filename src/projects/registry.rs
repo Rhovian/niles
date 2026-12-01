@@ -33,7 +33,7 @@ impl ProjectName {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub name: ProjectName,
     pub path: Utf8PathBuf,
 }
@@ -56,7 +56,7 @@ pub(super) fn directory() -> Result<Utf8PathBuf> {
     Ok(util::home_dir()?.join(".niles/projects"))
 }
 
-pub(super) fn entries() -> Result<Vec<Entry>> {
+pub(crate) fn entries() -> Result<Vec<Entry>> {
     read_dir_utf8_paths(&directory()?)?
         .into_iter()
         .filter(|link| !link.file_name().is_some_and(|name| name.starts_with('.')))

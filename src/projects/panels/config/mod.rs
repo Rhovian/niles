@@ -6,6 +6,7 @@ use super::registry::{self, ProjectName};
 use crate::agents::ModelCatalogue;
 use crate::agents::picker;
 use crate::config::user;
+use crate::models;
 use crate::selection::{self, Selection};
 use crate::theme::{StyleKey, Theme};
 use crate::tmux;
@@ -89,6 +90,11 @@ impl ConfigPanel<'_> {
         };
         let theme = &self.theme;
         self.footer = match (setting.edit.as_ref(), key) {
+            (Some(Edit::ReplaceModels), KeyCode::Enter) => {
+                models::configure(terminal, theme, self.project)
+                    .err()
+                    .map(shown)
+            }
             (Some(Edit::Registry), KeyCode::Enter) => Some(format!(
                 "r in the explorer to register · click {} for project actions",
                 setting.key
@@ -269,12 +275,12 @@ fn edit_tiers(
     Ok(())
 }
 
-/// Sets a field, through `set`, in the manifest as it is now, so the picker's wait loses nothing.
-/// race accepted: a concurrent edit in that window is lost, last writer wins.
 fn save_manifest(root: &Utf8Path, set: impl FnOnce(&mut WorkspaceManifest)) -> Result<()> {
-    let mut manifest = load_manifest(root)?;
-    set(&mut manifest);
-    workspace_manifest::save(root, &manifest, None)
+    workspace_manifest::edit(root, None, |manifest| {
+        set(manifest);
+        true
+    })?;
+    Ok(())
 }
 
 fn load_manifest(root: &Utf8Path) -> Result<WorkspaceManifest> {

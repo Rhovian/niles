@@ -62,6 +62,7 @@ pub(super) enum Edit {
     Step(Step),
     /// The registry is a directory of links, changed from the explorer rather than a file.
     Registry,
+    ReplaceModels,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +109,9 @@ pub(super) fn global(config: &Utf8Path, registry: &[registry::Entry]) -> Vec<Ite
             edit: Some(Edit::Registry),
         })
     }));
+    if !registry.is_empty() {
+        items.push(replace_models());
+    }
     items
 }
 
@@ -124,6 +128,7 @@ pub(super) fn project(root: &Utf8Path, catalogue: &ModelCatalogue) -> Vec<Item> 
         ]),
         Err(error) => items.extend([Item::Section(MANIFEST.to_owned()), broken(&error)]),
     }
+    items.push(replace_models());
     items.extend(models(catalogue));
     items
 }
@@ -188,6 +193,13 @@ fn watch(root: &Utf8Path, manifest: &WorkspaceManifest) -> [Item; 3] {
         Item::Setting(checkin),
         Item::Setting(recheck),
     ]
+}
+
+fn replace_models() -> Item {
+    Item::Setting(Setting {
+        edit: Some(Edit::ReplaceModels),
+        ..plain("Replace models…", "", MANIFEST)
+    })
 }
 
 /// Installed CLIs supply the available models and effort levels.

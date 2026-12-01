@@ -6,7 +6,7 @@ pub(crate) mod onboard;
 pub(crate) mod panels;
 pub mod prune;
 mod register;
-mod registry;
+pub(crate) mod registry;
 mod rows;
 mod snapshot;
 pub(crate) mod status;

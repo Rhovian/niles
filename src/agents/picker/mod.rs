@@ -6,8 +6,8 @@ use crate::workspace_manifest::WorkspaceManifest;
 use anyhow::Result;
 use camino::Utf8Path;
 use form::{Decision, Form, Screen};
-use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::{DefaultTerminal, Frame};
 
 mod columns;
 mod draw;
@@ -29,6 +29,7 @@ pub(crate) fn tiers(
     catalogue: &ModelCatalogue,
 ) -> Result<Choice> {
     let mut form = Form::new(Some(manifest), catalogue)?;
+    form.enable_repair(catalogue)?;
     let decision = screen(root, &mut form, |form, key| form.key(key))?;
     choice(&form, decision)
 }
@@ -104,11 +105,40 @@ fn run_form<T>(
 ) -> Result<T> {
     loop {
         terminal.draw(|frame| draw::form(frame, form, theme, root.as_str()))?;
+        if let Some(choice) = on_key(form, read_key()?)? {
+            return Ok(choice);
+        }
+    }
+}
+
+pub(crate) fn read_key() -> Result<KeyCode> {
+    loop {
         if let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
-            && let Some(choice) = on_key(form, key.code)?
         {
-            return Ok(choice);
+            return Ok(key.code);
+        }
+    }
+}
+
+pub(crate) fn model(
+    terminal: &mut DefaultTerminal,
+    theme: &Theme,
+    catalogue: &ModelCatalogue,
+    source: &str,
+) -> Result<Option<String>> {
+    let mut columns =
+        columns::Columns::new(&columns::families(catalogue), Some(source))?.model_only();
+    loop {
+        terminal.draw(|frame: &mut Frame| draw::model(frame, theme, &columns, source))?;
+        let key = read_key()?;
+        if key == KeyCode::Char('q') {
+            return Ok(None);
+        }
+        match columns.key(key)? {
+            columns::Pick::Selected(value) => return Ok(Some(value)),
+            columns::Pick::Cancelled => return Ok(None),
+            columns::Pick::Pending => continue,
         }
     }
 }

@@ -56,6 +56,7 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
             "tmux.bindings | false | builtin | ",
             "[registry]",
             "api | /w/api | registry | ",
+            "Replace models… |  | manifest",
         ],
     );
     atomic_write(&path, "theme: nord\ntmux: {bindings: false}\n").unwrap();
@@ -120,7 +121,10 @@ fn missing_manifest_is_shown_without_hiding_models() {
     assert_eq!(rows.first().unwrap(), "[manifest]");
     assert_eq!(rows.get(1).unwrap(), "✗ global manifest.yaml");
     assert!(rows.iter().any(|row| row == "[models]"));
-    assert!(items.iter().all(|item| item.edit().is_none()));
+    assert_eq!(
+        items.iter().filter_map(Item::edit).collect::<Vec<_>>(),
+        [&Edit::ReplaceModels]
+    );
     test_support::remove_workspace(&root).unwrap();
 }
 
@@ -139,7 +143,7 @@ fn saving_a_skill_and_checkin_keeps_the_other_fields() {
         .find_map(|item| match item {
             Item::Setting(setting) if setting.key == "checkin" => match &setting.edit {
                 Some(Edit::Step(step)) => Some((setting, step)),
-                Some(Edit::Registry | Edit::Tier { .. }) | None => None,
+                Some(Edit::Registry | Edit::Tier { .. } | Edit::ReplaceModels) | None => None,
             },
             Item::Setting(_) | Item::Section(_) | Item::Broken(_) => None,
         })

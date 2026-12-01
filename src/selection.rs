@@ -23,6 +23,10 @@ impl<T> Selection<T> {
         &self.current
     }
 
+    pub(crate) fn into_current(self) -> T {
+        self.current
+    }
+
     pub(crate) fn current_mut(&mut self) -> &mut T {
         &mut self.current
     }

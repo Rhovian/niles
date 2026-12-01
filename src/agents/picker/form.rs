@@ -2,7 +2,7 @@ use super::columns::{self, Columns, Family, Pick};
 use crate::agents::AgentSpec;
 use crate::agents::ModelCatalogue;
 use crate::selection::Selection;
-use crate::workspace_manifest::Tier;
+use crate::workspace_manifest::{AgentField, Tier, check, repair};
 use crate::workspace_manifest::{TierBinding, Tiers, WorkspaceManifest};
 use anyhow::{Context, Result};
 use ratatui::crossterm::event::KeyCode;
@@ -73,6 +73,8 @@ pub(super) struct Form {
     pub selection: Selection<EditRow>,
     pub error: String,
     families: Vec<Family>,
+    repair: Option<ModelCatalogue>,
+    pub review_position: usize,
 }
 
 impl Form {
@@ -105,7 +107,42 @@ impl Form {
             selection,
             error: String::new(),
             families: columns::families(catalogue),
+            repair: None,
+            review_position: 0,
         })
+    }
+
+    pub fn enable_repair(&mut self, catalogue: &ModelCatalogue) -> Result<()> {
+        let Some((field, reason)) = self.original.as_ref().and_then(|manifest| {
+            manifest
+                .agent_fields()
+                .filter_map(|(field, value)| {
+                    repair::reason(value, catalogue).map(|reason| (field, reason))
+                })
+                .min_by_key(|(field, _)| *field == AgentField::Entry)
+        }) else {
+            return Ok(());
+        };
+        self.repair = Some(catalogue.clone());
+        self.error = format!("Repair {field} ({reason})");
+        match field {
+            AgentField::Entry => {
+                let position = self.selection.iter().count().saturating_sub(1);
+                self.selection.focus(position)
+            }
+            AgentField::Primary(tier) => self.select_agent(tier, 0),
+            AgentField::Secondary(tier, index) => self.select_agent(tier, index.saturating_add(1)),
+        }
+    }
+
+    pub fn repair_reason(&self, value: &str) -> Option<&'static str> {
+        self.repair
+            .as_ref()
+            .and_then(|catalogue| repair::reason(value, catalogue))
+    }
+
+    pub fn is_repair(&self) -> bool {
+        self.repair.is_some()
     }
 
     pub fn is_setup(&self) -> bool {
@@ -130,7 +167,7 @@ impl Form {
                         let label = if index == 0 {
                             tier.as_str().to_owned()
                         } else {
-                            format!("  secondary {index}")
+                            format!("{} secondary {index}", tier.as_str())
                         };
                         (label, value, original)
                     })
@@ -200,10 +237,16 @@ impl Form {
     }
 
     fn accept(&mut self) -> bool {
-        match self
-            .bindings()
-            .and_then(|(tiers, entry)| tiers.admit(&entry).context("invalid entry_agent"))
-        {
+        let valid = if let Some(catalogue) = &self.repair {
+            self.draft().and_then(|draft| {
+                repair::require_complete(&draft, catalogue)?;
+                check(&draft)
+            })
+        } else {
+            self.bindings()
+                .and_then(|(tiers, entry)| tiers.admit(&entry).context("invalid entry_agent"))
+        };
+        match valid {
             Ok(()) => {
                 self.error.clear();
                 true
@@ -250,7 +293,8 @@ impl Form {
                     let selected = AgentSpec::parse(&value)?;
                     let mut duplicate = false;
                     for (position, row) in self.selection.iter().enumerate() {
-                        if row.tier() == Some(tier)
+                        if self.repair.is_none()
+                            && row.tier() == Some(tier)
                             && (append || position != self.selection.position())
                             && let Some(agent) = row.value()
                             && AgentSpec::parse(agent)? == selected
@@ -277,6 +321,12 @@ impl Form {
                                 .insert_after(EditRow::Secondary { tier, value });
                             self.selection.focus(position)?;
                         } else {
+                            if let Some(previous) = self.selection.current().value()
+                                && self.entry_agent.as_deref() == Some(previous)
+                                && self.repair_reason(previous).is_some()
+                            {
+                                self.entry_agent = Some(value.clone());
+                            }
                             match self.selection.current_mut() {
                                 EditRow::Primary { value: target, .. } => *target = Some(value),
                                 EditRow::Secondary { value: target, .. } => *target = value,
@@ -300,15 +350,27 @@ impl Form {
             },
             Screen::Review => match key {
                 KeyCode::Enter if self.accept() => return Ok(Some(Decision::Save)),
+                KeyCode::Up => self.review_position = self.review_position.saturating_sub(1),
+                KeyCode::Down => {
+                    let last = self
+                        .rows()
+                        .filter(|(_, value, original)| value != original)
+                        .count()
+                        .saturating_sub(1);
+                    self.review_position = self.review_position.saturating_add(1).min(last);
+                }
                 KeyCode::Esc | KeyCode::Left => self.screen = Screen::Tiers,
                 _ => return Ok(None),
             },
             Screen::Tiers => match key {
-                KeyCode::Char('c') if self.original.is_some() && !self.can_save() => {
+                KeyCode::Char('c')
+                    if self.original.is_some() && !self.is_repair() && !self.can_save() =>
+                {
                     return Ok(Some(Decision::Keep));
                 }
                 KeyCode::Up | KeyCode::Down => self.selection.move_focus(key == KeyCode::Down),
                 KeyCode::Char('s') if self.can_save() && self.accept() => {
+                    self.review_position = 0;
                     self.screen = Screen::Review
                 }
                 KeyCode::Enter if self.original.is_none() => {

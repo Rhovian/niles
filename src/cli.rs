@@ -1,5 +1,6 @@
 use crate::commands::{Approve, Close, Message, Peek, SendArgs, SpawnArgs, Target, Wait};
 use crate::harness::LaunchArgs;
+use crate::models::ModelsCommand;
 use crate::projects::onboard::unattended::Options;
 use crate::projects::panels::Panel;
 use crate::skills::SkillsCommand;
@@ -179,7 +180,10 @@ pub enum CommandName {
     /// Print usage for live start and worker sessions as JSON.
     Usage,
     /// List models and efforts from installed agent CLIs.
-    Models,
+    Models {
+        #[command(subcommand)]
+        command: Option<ModelsCommand>,
+    },
     /// List installed skills, sources and descriptions.
     Skills {
         #[command(subcommand)]

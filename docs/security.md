@@ -129,6 +129,13 @@ new worktree, and its `gates.post` commands run each time a worker stages. Both 
 permissions, credentials and network access. Setup files reject symlinks. Spawn prints the
 setup's name, origin and gate commands, but printing them is not approval.
 
+Model replacement previews include the resolved manifest file. An operator must confirm the
+review before any manifest is written. Shared setup paths are grouped for one atomic publication.
+Manifest edits through Niles share a writer lock. Reviewed writes compare the saved revision and
+contents before publication and skip changes they detect. External editors which disregard the
+lock can still race an atomic rename. Catalogue audits and replacement previews do not run setup
+commands, gates, or model sessions.
+
 ### Skills as an instruction source
 
 A repository can ship `.niles/skills/<name>/SKILL.md`, which overrides a global skill of the
