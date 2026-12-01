@@ -27,8 +27,9 @@ What Niles launches:
   printed for the operator to run.
 - Native workers start with approval prompts bypassed: Codex with
   `--dangerously-bypass-approvals-and-sandbox`, Claude with `--dangerously-skip-permissions`.
-  The entry agent keeps its prompts, because it is the one you talk to. Pi has no built-in tool approval
-  prompts in either role and runs with `PI_OFFLINE=1`.
+  Native Codex entry sessions use `--approve-for-me`, which routes eligible requests to automatic
+  review in the workspace-write sandbox. Native Claude entry sessions inherit Claude's approval settings.
+  Pi has no built-in tool approval prompts in either role and runs with `PI_OFFLINE=1`.
 - All agents share the workspace, your environment and your credentials. Niles adds no sandbox
   or process isolation.
 - Niles has no repository trust gate of its own and never accepts an agent CLI's trust prompt.
