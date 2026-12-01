@@ -55,7 +55,9 @@ pub(super) fn form(frame: &mut Frame, form: &Form, theme: &Theme, root: &str) {
         Screen::Entry { choices } => {
             let items = choices
                 .iter()
-                .map(|choice| ListItem::new(choice.as_deref().map_or(CHOOSE_ENTRY, |choice| choice)))
+                .map(|choice| {
+                    ListItem::new(choice.as_deref().map_or(CHOOSE_ENTRY, |choice| choice))
+                })
                 .collect();
             list(
                 frame,
