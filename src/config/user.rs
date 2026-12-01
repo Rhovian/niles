@@ -54,7 +54,7 @@ pub(crate) struct FileWeb {
     pub(crate) resource: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileIntrospection {
     pub(crate) issuer: String,

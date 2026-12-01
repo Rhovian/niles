@@ -45,7 +45,7 @@ pub(super) async fn run(verifier: Arc<Verifier>, config: FileMcp) -> Result<()> 
     axum::serve(listener, app).await.context("serve remote MCP")
 }
 
-pub(super) fn router(verifier: Arc<Verifier>, config: FileMcp, tools: LeadTools) -> Result<Router> {
+pub(super) fn resource(verifier: &Verifier, config: &FileMcp) -> Result<url::Url> {
     let resource = https_url(&config.resource)?;
     ensure!(
         resource.path() == ENDPOINT
@@ -60,6 +60,11 @@ pub(super) fn router(verifier: Arc<Verifier>, config: FileMcp, tools: LeadTools)
             .is_none_or(|issuer| verifier.trusts(issuer)),
         "remote.mcp.interactive_issuer must name a trusted issuer"
     );
+    Ok(resource)
+}
+
+pub(super) fn router(verifier: Arc<Verifier>, config: FileMcp, tools: LeadTools) -> Result<Router> {
+    let resource = resource(&verifier, &config)?;
     let auth = Auth::new(
         verifier,
         resource.clone(),

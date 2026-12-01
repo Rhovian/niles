@@ -228,6 +228,15 @@ pub enum CommandName {
 
 #[derive(Debug, Subcommand)]
 pub enum RemoteCommand {
+    /// Merge an approved web overlay from JSON stdin and validate the result without binding.
+    PrepareConfig {
+        /// Existing config.yaml, or a path that does not exist for a fresh setup.
+        #[arg(long)]
+        config: camino::Utf8PathBuf,
+        /// Remove retired relay-identity fields and migrate MCP issuer grants.
+        #[arg(long)]
+        legacy: bool,
+    },
     /// Generate a private VAPID keypair for Web Push; never overwrites existing keys.
     Init {
         /// VAPID contact URI (mailto: or https:).

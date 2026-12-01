@@ -39,6 +39,67 @@ fn invalid_remote_configuration_fails_before_binding() {
 }
 
 #[test]
+fn prepare_config_migrates_grants_without_replacing_the_config_or_binding() {
+    let env = TestEnv::new("remote-prepare-config");
+    let issuer = issuer::Issuer::start();
+    let jwt = issuer.url();
+    let opaque = format!("{jwt}/opaque");
+    let path = env.home.join(".niles/config.yaml");
+    let original = format!(
+        "theme: nord\ntmux: {{bindings: true}}\nremote:\n  relay_node: legacy\n  wake_hosts: {{}}\n  mcp:\n    resource: https://localhost/mcp\n    issuers:\n      '{jwt}':\n        - {{subject: ci, project: demo, access: operate}}\n",
+    );
+    atomic_write(&path, &original).unwrap();
+    let overlay = json!({
+        "issuer": opaque,
+        "grants": [{"subject": "123", "project": "demo", "access": "read"}],
+        "web": {"bind": "127.0.0.1", "resource": issuer::RESOURCE},
+        "introspection": {
+            "issuer": opaque,
+            "client_id": "phone-client",
+            "client_secret_env": "NILES_TEST_IDP_SECRET",
+        }
+    });
+    let mut command = env.niles(
+        &env.root,
+        &[
+            "remote",
+            "prepare-config",
+            "--legacy",
+            "--config",
+            path.to_str().unwrap(),
+        ],
+    );
+    issuer.trust(&mut command);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &overlay).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_command_success("prepare config", &output);
+    let merged: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_fields(
+        &merged,
+        json!({
+            "/theme": "nord",
+            "/tmux/bindings": true,
+            "/remote/mcp": {"resource": "https://localhost/mcp"},
+            "/remote/issuers": {
+                (jwt): [{"subject": "ci", "project": "demo", "access": "operate"}],
+                (opaque): overlay.get("grants").unwrap(),
+            },
+            "/remote/introspection": overlay.get("introspection").unwrap(),
+        }),
+    );
+    assert!(merged.pointer("/remote/relay_node").is_none());
+    assert!(merged.pointer("/remote/wake_hosts").is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert!(!stderr_of(&output).contains("listening"));
+}
+
+#[test]
 fn fatal_server_error_exits_while_a_blocking_request_is_running() {
     // The push watcher can invoke tmux as soon as the server starts.
     let tmux = TMUX.replace(
