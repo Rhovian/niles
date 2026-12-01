@@ -2432,6 +2432,7 @@ dependencies = [
  "clap",
  "ece",
  "futures",
+ "hex",
  "image",
  "isahc",
  "jsonwebtoken",
