@@ -69,6 +69,11 @@ fn invocations_map_models_efforts_and_order_headless_defaults() {
         ("claude:opus:max", Foreground, "--model opus --effort max"),
         (
             "codex:gpt-5.5:xhigh",
+            Foreground,
+            r#"--no-daemon --approve-for-me --model gpt-5.5 --config model_reasoning_effort="xhigh""#,
+        ),
+        (
+            "codex:gpt-5.5:xhigh",
             Worker,
             r#"--no-daemon --dangerously-bypass-approvals-and-sandbox --model gpt-5.5 --config model_reasoning_effort="xhigh""#,
         ),

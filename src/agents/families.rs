@@ -106,7 +106,7 @@ const PROFILES: &[AgentProfile] = &[
         tested_version: "0.172.0",
         // The shared daemon lets a running session continue in the background, out of its tmux
         // pane.
-        foreground_args: &["--no-daemon"],
+        foreground_args: &["--no-daemon", "--approve-for-me"],
         worker_args: &["--no-daemon", "--dangerously-bypass-approvals-and-sandbox"],
         headless: &["exec", "--skip-git-repo-check"],
         system_prompt: SystemPromptArg::Config {
