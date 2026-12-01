@@ -74,13 +74,15 @@ impl AgentInvocation {
     }
 }
 
-fn parts(agent: &str) -> (&str, Option<&str>, Option<&str>) {
+/// Split a spec into family, model and effort. A spec without a model yields an empty model,
+/// which `AgentSpec::from_parts` rejects after it has checked the family.
+fn parts(agent: &str) -> (&str, &str, Option<&str>) {
     let Some((family, rest)) = agent.split_once(':') else {
-        return (agent, None, None);
+        return (agent, "", None);
     };
     match rest.rsplit_once(':') {
-        Some((model, effort)) => (family, Some(model), (!effort.is_empty()).then_some(effort)),
-        None => (family, Some(rest), None),
+        Some((model, effort)) => (family, model, (!effort.is_empty()).then_some(effort)),
+        None => (family, rest, None),
     }
 }
 
@@ -89,14 +91,13 @@ pub(crate) fn recorded_model(agent: &str) -> Result<(&'static str, Option<&str>)
     let (family, model, _) = parts(agent);
     let profile =
         profile_for(family).with_context(|| format!("unknown agent family `{family}`"))?;
-    Ok((profile.id, model.filter(|model| !model.trim().is_empty())))
+    Ok((profile.id, (!model.trim().is_empty()).then_some(model)))
 }
 
 impl AgentSpec {
     /// Parse the spec syntax. Manifest builders and conformance verify omitted effort using the catalogue.
     pub fn parse(agent: &str) -> Result<Self> {
         let (family, model, effort) = parts(agent);
-        let model = model.with_context(|| format!("missing model for `{family}`"))?;
         Self::from_parts(family, model, effort)
     }
 
