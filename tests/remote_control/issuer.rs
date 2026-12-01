@@ -104,8 +104,10 @@ impl Issuer {
                 request.read_exact(&mut data).unwrap();
                 let mut status = "200 OK";
                 let body = match path.as_str() {
-                    "/.well-known/openid-configuration" if opaque => json!({
-                        "issuer": upstream, "introspection_endpoint": format!("{upstream}/introspect"),
+                    p if p == "/opaque/.well-known/openid-configuration"
+                        || p == "/.well-known/openid-configuration" && opaque => json!({
+                        "issuer": if opaque { upstream.clone() } else { format!("{upstream}/opaque") },
+                        "introspection_endpoint": format!("{upstream}/introspect"),
                         "token_endpoint": format!("{upstream}/token"),
                     }).to_string(),
                     "/mismatch/.well-known/openid-configuration" => json!({"issuer": upstream, "jwks_uri": format!("{upstream}/keys")}).to_string(),
@@ -157,6 +159,10 @@ impl Issuer {
             self.config()
                 .replace(&self.url, &format!("{}/{path}", self.url))
         )
+    }
+
+    pub(super) fn url(&self) -> &str {
+        &self.url
     }
 
     pub(super) fn trust(&self, command: &mut Command) {

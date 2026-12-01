@@ -112,6 +112,9 @@ async fn run() -> Result<ExitCode> {
             #[cfg(feature = "remote")]
             match command {
                 Some(cli::RemoteCommand::Init { subject }) => remote::push::init(&subject)?,
+                Some(cli::RemoteCommand::PrepareConfig { config, legacy }) => {
+                    remote::setup::prepare(&config, legacy).await?;
+                }
                 None => remote::run(port).await?,
             }
             #[cfg(not(feature = "remote"))]

@@ -223,9 +223,17 @@ it. The cutover moves legacy push subscription files aside.
 Devices register again with an issuer identity. The push watcher delivers only for projects with a current read or operate
 grant for the stored issuer and subject. Push continues when the browser token expires.
 
-The [remote-setup skill](../skills/remote-setup/SKILL.md) configures network grants,
-proxy routes and services for installs and migrations. Keep its configuration files and
-secrets outside the served asset directory. An operator can instruct the entry agent and
+The [remote-setup skill](../skills/remote-setup/SKILL.md) coordinates network grants
+and invokes release deployment as the service user. The helper trusts the chosen
+crates.io release, its GitHub web archive and the service user's plan and local files.
+It validates the archive's extraction paths and keeps deployment config, secret files,
+service definitions and rollback backups outside the served asset root. Backups can
+contain credentials from service definitions. Keep them private to the service user.
+The relay publishes only the built shell, public release metadata and host manifest.
+Diagnostics use unauthenticated probes unless an operator provides a short-lived token
+at a hidden prompt for a two-host test. That token goes only to the planned HTTPS
+origin and probes do not follow redirects.
+An operator can instruct the entry agent and
 workers in their granted projects, and so can run commands as the host user.
 It can start a registered project only with its saved manifest, stop it, and close workers. No
 request names a command, argument, skill or path. Message bodies are capped at 16 KiB and can't

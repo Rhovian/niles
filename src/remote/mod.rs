@@ -34,6 +34,7 @@ mod mcp;
 mod message;
 mod oidc;
 pub(crate) mod push;
+pub(crate) mod setup;
 #[cfg(test)]
 mod tests;
 
@@ -124,7 +125,7 @@ pub(crate) async fn run(port: u16) -> Result<()> {
     }
 }
 
-async fn run_web(port: u16, web: FileWeb, verifier: Arc<Verifier>) -> Result<()> {
+fn web_resource(web: &FileWeb) -> Result<url::Url> {
     let resource = https_url(&web.resource)?;
     ensure!(
         resource.path().ends_with("/api")
@@ -136,7 +137,11 @@ async fn run_web(port: u16, web: FileWeb, verifier: Arc<Verifier>) -> Result<()>
         !web.bind.is_unspecified(),
         "remote.web.bind must name a specific IPv4 address"
     );
-    let auth = Auth::new(verifier.clone(), resource, None)?;
+    Ok(resource)
+}
+
+async fn run_web(port: u16, web: FileWeb, verifier: Arc<Verifier>) -> Result<()> {
+    let auth = Auth::new(verifier.clone(), web_resource(&web)?, None)?;
     let mut state = AppState::new(Arc::new(|allows| navigation::sessions_for(allows)));
     state.push = blocking(push::Store::load_optional).await?.map(Arc::new);
     let listener = TcpListener::bind((web.bind, port))
