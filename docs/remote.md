@@ -37,7 +37,8 @@ tar -xzf "$NILES_WEB_DIR/niles-web.tar.gz" -C "$NILES_WEB_DIR"
 rm "$NILES_WEB_DIR/niles-web.tar.gz"
 ```
 
-From a checkout, run `scripts/install-remote.sh` in its root, then use
+Use the published crate and matching web archive for relay deployments. For local
+development from a checkout, run `scripts/install-remote.sh` in its root, then use
 `NILES_WEB_DIR="$PWD/apps/pwa/dist"`.
 
 The web directory must contain only the built app, with `index.html` at its top. Never point it
