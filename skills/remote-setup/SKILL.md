@@ -1,6 +1,6 @@
 ---
 name: remote-setup
-description: Use when installing or upgrading Niles phone access through a Tailscale relay, including issuer sign-in, Caddy, tailnet grants and shared push.
+description: Use when installing or upgrading Niles phone access through a Tailscale relay, cutting over from relay identity to an issuer, or fixing relay SSH access during setup. Covers tsidp, Caddy, tailnet grants and shared push.
 ---
 # Remote setup
 
@@ -11,25 +11,32 @@ Keep Niles private to the tailnet. The browser contacts the issuer separately.
 
 ## Inventory before changing anything
 
-1. Collect the relay and host SSH/access details, OS users running Niles, host display
+1. Use the operator's private deployment inventory if available. Collect the relay and
+   host SSH/access details, OS users running Niles, host display
    names and routing IDs, tailnet users, issuer and client registrations, per-host
-   issuer subjects and project grants, and whether push is wanted. For push collect
-   a mailto: or https: contact URI. Include the relay as a host.
+   issuer subjects and project grants. Include the relay as a host. If push is
+   wanted, collect a mailto: or https: contact URI.
    Ask only for information you cannot discover through authorized access.
+   If SSH to the relay's tailnet address is refused, use authorized console access
+   to enable the intended SSH service. On macOS, enable Remote Login in System
+   Settings → General → Sharing for the intended account. For Tailscale SSH on Linux
+   or macOS with open-source `tailscaled`, verify the tailnet allows TCP 22 and has
+   an SSH rule for the intended source, destination and login, then run
+   `sudo tailscale set --ssh` from the console. If you lack console or policy access,
+   give the operator the applicable steps and retry over the tailnet.
 2. Read the deployment's existing config and service state. Inspect
    `tailscale serve status --json`, Funnel status, Caddy configuration and listeners,
    `~/.niles/config.yaml`, and Niles user services on every machine.
-   For an existing Niles deployment, follow the cutover below. Treat paths, listeners and
+   For a relay-identity deployment, follow the cutover below. Treat paths, listeners and
    Serve mounts owned by unrelated services as conflicts.
    Preserve unrelated config. Do not use `tailscale serve reset`.
    Existing path/Unix-socket mounts gate the whole Serve config: even step 12's HTTP
    proxy may need sudo. Preserve those mounts and report missing privileges.
    [Tailscale #22117](https://github.com/tailscale/tailscale/pull/22117) makes root
    mandatory for configs containing these mounts; operator privileges no longer suffice.
-3. Verify `type -a niles tailscale`, `niles --version`, `niles remote --help`,
-   `tailscale version --daemon --json`, `tailscale status --json`, and
-   `tailscale ip -4` on each machine. Require a remote-enabled Niles binary, matching
-   Tailscale CLI/daemon versions >=1.96.2, a running authenticated daemon, and stable
+3. Verify `type -a tailscale`, `tailscale version --daemon --json`, `tailscale status --json`,
+   and `tailscale ip -4` on each machine. Require matching Tailscale CLI/daemon
+   versions >=1.96.2, a running authenticated daemon, and stable
    tailnet IPv4 addresses. Record the relay's DNS name and each host's IPv4 address.
 4. On the relay enable MagicDNS and HTTPS certificates in the tailnet DNS settings.
    Verify its DNS name is listed in CertDomains. The phone joins the same tailnet.
@@ -40,11 +47,16 @@ Keep Niles private to the tailnet. The browser contacts the issuer separately.
    Check Tailscale operator privileges for the service account; if
    needed, give the operator the exact `sudo tailscale set --operator=<user>` fix.
    Report privileged prerequisites that authorized access cannot complete.
-5. Install matching remote-enabled Niles binaries on all hosts and built PWA assets
-   on the relay. Use the release's `niles-web.tar.gz` with
-   `cargo install niles --locked --version <version> --features remote`, or a trusted
-   checkout's `scripts/install-remote.sh` (Node 24, pnpm 10.8.1, Rust 1.89+, OpenSSL).
-   Confirm `index.html` is at the asset root. Serve only this dedicated built directory
+5. Pick one published Niles version for all hosts. Release binaries omit `remote`,
+   so install the published crate as the service user with
+   `cargo install niles --locked --version <version> --features remote` (Rust 1.89+
+   and OpenSSL development files). Verify the executable's path, version and
+   `remote --help` before using it in a service. For an existing deployment, add
+   `--root <absolute-staging-dir>` to stage the executable without replacing the active one.
+   On the relay download `niles-web.tar.gz` from
+   `https://github.com/Rhovian/niles/releases/download/v<version>/niles-web.tar.gz`.
+   Extract it into a dedicated versioned directory and confirm `index.html` is at
+   its root. Keep source checkouts and PWA builds off the relay. Serve only this directory
    plus hosts.json; never serve a checkout, home directory or `~/.niles/`.
    Install Caddy on the relay and record `caddy version`.
 
@@ -78,11 +90,38 @@ Keep Niles private to the tailnet. The browser contacts the issuer separately.
 
 ## Configure hosts and push
 
-7. For tsidp, keep its HTTPS issuer on the tailnet. Register a distinct confidential
-   client per Niles host. Give each client the exact PWA HTTPS root as its redirect URI. On the tsidp node, grant
+7. Reuse an existing tsidp issuer if available. Otherwise, on the relay use the
+   following Compose service with a chosen `TS_HOSTNAME` and a tagged tailnet auth
+   key in a private file beside `compose.yaml`. Ensure Docker starts on relay restart.
+
+   ```yaml
+   services:
+     tsidp:
+       image: ghcr.io/tailscale/tsidp:v0.0.21
+       restart: unless-stopped
+       volumes: [tsidp-data:/data]
+       environment:
+         TAILSCALE_USE_WIP_CODE: "1"
+         TS_STATE_DIR: /data
+         TS_HOSTNAME: idp
+         TSIDP_ENABLE_STS: "1"
+         TS_AUTHKEY_FILE: /run/secrets/ts_authkey
+       secrets: [ts_authkey]
+   volumes: {tsidp-data: {}}
+   secrets: {ts_authkey: {file: ./ts_authkey.txt}}
+   ```
+
+   Run `docker compose up -d` and check `docker compose logs tsidp`. Verify the issuer
+   node appears online in the tailnet Machines list. [tsidp v0.0.21 deployment](https://github.com/tailscale/tsidp/blob/v0.0.21/README.md#running-tsidp)
+
+   Allow the operator, phone and backends to reach tsidp over HTTPS on the tailnet.
+   Once the certificate is ready, check `/.well-known/openid-configuration` and
+   record the exact `issuer` URL. Use a separate `allow_admin_ui` capability grant
+   for the operator who registers a distinct confidential client per Niles host.
+   Give each client the exact PWA HTTPS root as its redirect URI. On the tsidp node, grant
    `tailscale.com/cap/tsidp` for the intended phone users with exact `users` and
-   `resources` for each Niles host. Allow the phone and backends to reach tsidp on
-   HTTPS. The phone uses a user-owned tailnet device, and the PWA uses S256 PKCE.
+   `resources` for each Niles host. The phone uses a user-owned tailnet device,
+   and the PWA uses S256 PKCE.
    Ask the operator to complete issuer changes that require their access.
    [tsidp capability setup](https://github.com/tailscale/tsidp/blob/v0.0.21/README.md#setting-an-application-capability-grant)
 
@@ -227,8 +266,8 @@ Keep Niles private to the tailnet. The browser contacts the issuer separately.
 
 - Inventory the existing Niles services, assets, routes, tailnet policy and shared VAPID key.
   Complete issuer setup from step 7 for every host before changing listeners.
-- Stage the matching binary, PWA assets, and config for all hosts. Stop the old Niles
-  services during the cutover. Remove `remote.relay_node` and any older
+- Stage the matching binaries, PWA assets, and config. Stop the old Niles services
+  during cutover and update their executable paths. Remove `remote.relay_node` and any older
   `remote.allowed_users` key. Set `remote.web` and `remote.issuers` on every host. Move
   any `remote.mcp.issuers` to `remote.issuers` and merge those grants. For tsidp, set
   `remote.introspection` and install each host’s own client secret in its service
