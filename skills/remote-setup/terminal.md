@@ -165,26 +165,14 @@ YAML and the original formatting remains available in the backup.
 
 ### Configure tsidp
 
-Run `niles agent skill tsidp-setup` for the issuer and its policy.
-Retain an existing issuer where possible. Register a distinct confidential client for
-each host. Use the PWA origin plus `/h/<id>/api` as the resource for a named host, or
-plus `/api` for a single direct host with an empty ID.
+Run `niles agent skill tsidp-setup` for issuer enrollment, policy in the Tailscale editor,
+and per-host client registration and private secret storage.
 
-On each backend, set `tsidp_skill_dir` to the directory containing the companion's
-printed `SKILL.md` path. As the service user, run this in a private interactive terminal
-with that host's client ID in `tsidp_client_id`.
-
-```sh
-python3 "$tsidp_skill_dir/scripts/save-secret.py" "$tsidp_client_id"
-```
-
-In the plan set `tsidp` and `exchange` to true and put each client ID in its host entry.
-Set `backend.secret_file` to the absolute path printed by the script
-(`~/.niles/tsidp-clients/<id>.secret` under that service user's home). It contains the raw
-secret and has mode 0600. Set `backend.secret_env` to `NILES_PWA_CLIENT_SECRET`. Use the
-exact decimal Tailscale user ID as the Niles grant subject. Only the corresponding backend's
-service receives its secret. Use a user-owned tailnet device for phone sign-in.
-[tsidp capability setup](https://github.com/tailscale/tsidp/blob/v0.0.21/README.md#setting-an-application-capability-grant)
+In the plan use the verified issuer URL, set `tsidp` and `exchange` to true, and put each
+client ID in its host entry. Set `backend.secret_file` to the absolute path of that backend's
+mode-0600 secret file and `backend.secret_env` to `NILES_PWA_CLIENT_SECRET`. Use the exact
+decimal Tailscale user ID as the Niles grant subject. Use a user-owned tailnet device for
+phone sign-in.
 
 ### Other issuers
 
