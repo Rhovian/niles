@@ -192,6 +192,11 @@ mod tests {
         let path = test_support::temp_test_path("missing-project");
         let name = ProjectName::parse(path.file_name().unwrap()).unwrap();
         register(&name, &path).unwrap();
+        let trees = util::home_dir()
+            .unwrap()
+            .join(".niles/trees")
+            .join(path.strip_prefix("/").unwrap());
+        fs::create_dir_all(trees.join("feat/stale")).unwrap();
         let mut entry = Entry { name, path };
         entry.path.push("changed");
         assert!(
@@ -203,5 +208,6 @@ mod tests {
         entry.path.pop();
         deregister(&entry).unwrap();
         assert!(find(entry.name.as_str()).unwrap().is_none());
+        assert!(!trees.exists());
     }
 }
