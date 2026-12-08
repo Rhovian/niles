@@ -230,6 +230,11 @@ pub(crate) fn remove_project_worktrees(workspace: &Utf8Path) -> Result<()> {
     if !root.try_exists()? {
         return Ok(());
     }
+    if !workspace.try_exists()? {
+        // A moved or deleted workspace leaves git nothing to ask; its trees' commits live in
+        // the repository wherever it went, and `git worktree prune` there drops the stale entries.
+        return util::remove_dir_all_if_exists(&root);
+    }
     let root = util::utf8_path(fs::canonicalize(root)?, "managed worktree root")?;
     for (path, _) in registered_worktrees(workspace)? {
         if path != workspace && path.starts_with(&root) {
