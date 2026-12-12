@@ -63,6 +63,8 @@ pub(crate) fn compat(families: &[String], selection: Option<&SetupSelection>) ->
             "compat directory",
         )?;
         fs::create_dir(&dir)?;
+        invocation.configure_route(&dir, false)?;
+        invocation.resolve_credential()?;
         atomic_write(dir.join("status.log"), "")?;
         invocation
             .env

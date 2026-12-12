@@ -27,9 +27,12 @@ fn entry_agent_is_chosen_apart_from_standard_primary_and_overridable_within_tier
         format!("{body}workers: {{mode: headless, billing: subscription}}\n")
     });
     let args_log = env.root.join("args");
+    env.routes("claude:sonnet: {via: https://example.test, key_env: NILES_TEST_KEY}");
     let start = |extra: &[&str]| {
+        let expected = if extra.is_empty() { "fixture" } else { "" };
         env.niles(&env.root, &[&["start", "--keep-skills"], extra].concat())
             .env("NILES_TEST_ARGS", &args_log)
+            .env("NILES_EXPECT_TOKEN", expected)
             .env_remove("TMUX_PANE")
             .output()
             .unwrap()
@@ -153,7 +156,7 @@ fn start_fixture(prefix: &str, edit: impl FnOnce(String) -> String) -> TestEnv {
     edit_manifest(&env.root, edit);
     write_executable(
         &env.bin.join("claude"),
-        "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$NILES_TEST_ARGS\"\nprintf '%s' \"${NILES_SETUP-unset}\" > \"$NILES_TEST_ARGS.setup\"\n",
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$NILES_TEST_ARGS\"\nprintf '%s' \"${NILES_SETUP-unset}\" > \"$NILES_TEST_ARGS.setup\"\ntest \"$ANTHROPIC_AUTH_TOKEN\" = \"$NILES_EXPECT_TOKEN\"\n",
     );
     env
 }

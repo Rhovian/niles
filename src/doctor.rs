@@ -27,6 +27,7 @@ pub(crate) fn doctor(selection: Option<&SetupSelection>) -> Result<()> {
     }
     println!("workspace: {workspace}");
     print_dev_mode(&workspace)?;
+    crate::agents::gateway::diagnose()?;
     print_setup(&workspace, selection)?;
     Ok(())
 }

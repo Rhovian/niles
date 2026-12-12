@@ -253,7 +253,8 @@ impl Columns {
             Column::Family,
         );
         if let Some(family) = self.families.current()
-            && let Err(error) = &family.models
+            && self.models.is_none()
+            && let Some(error) = &family.error
         {
             frame.render_widget(
                 Paragraph::new(clamp(error, 500))

@@ -223,7 +223,12 @@ impl View {
     pub(super) fn completed(&mut self, response: sdk::Result<acp::PromptResponse>) -> Result<()> {
         self.cancel_requests()?;
         match response {
-            Ok(response) => self.show_state(response.stop_reason.into()),
+            Ok(response) => {
+                if let Some(usage) = response.usage {
+                    crate::telemetry::record_acp_usage(&self.dir, usage)?;
+                }
+                self.show_state(response.stop_reason.into())
+            }
             Err(err) => self.failed(err.to_string()),
         }
     }

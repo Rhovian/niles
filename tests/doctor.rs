@@ -183,10 +183,24 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
     );
     write_executable(&env.bin.join("pi"), "#!/bin/sh\nprintf 'Pi CLI 1.0.0\\n'\n");
 
+    let url = gateway::models("{}");
+    env.routes(&format!(
+        "claude:a: {{via: {url}}}, pi:b: {{via: {url}/v1}}, codex:c: {{via: http://127.0.0.1:0}}"
+    ));
     let output = env.run(&["doctor"]);
 
     assert_command_success("doctor agents", &output);
     let stdout = stdout_of(&output);
+    assert_eq!(
+        stdout.matches(&format!("gateway {url}:")).count(),
+        1,
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!("gateway {url}: reachable")));
+    assert!(
+        stdout.contains("gateway http://127.0.0.1:0: unreachable"),
+        "{stdout}"
+    );
     assert!(stdout.contains("tmux: tmux 3.5\n"), "{stdout}");
     assert!(stdout.contains(&format!(
         "agent claude: {} — Claude CLI 1.0.0; tested ",

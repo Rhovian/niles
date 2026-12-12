@@ -81,7 +81,7 @@ pub(super) fn project(
                 prompt_tokens,
                 context_window: match transcript_window {
                     Some(window) => Some(window),
-                    None => match catalogue_window(family, model, models) {
+                    None => match catalogue_window(family, model, open.route.as_ref(), models) {
                         Ok(window) => window,
                         Err(error) => {
                             catalogue_errors.insert(error.to_string());
@@ -142,14 +142,15 @@ fn closed_session(closed: ClosedSession) -> Session {
     }
 }
 
-/// The CLI's window for the model `agent` was launched with; `None` when it names no model.
+/// The catalogue window for the launch model, if the session names one.
 pub(super) fn catalogue_window(
     family: &str,
     model: Option<&str>,
+    route: Option<&crate::agents::gateway::Route>,
     models: &ModelCatalogue,
 ) -> Result<Option<u64>> {
     model
-        .map(|model| models.context_window(family, model))
+        .map(|model| models.context_window(family, model, route))
         .transpose()
         .map(Option::flatten)
 }

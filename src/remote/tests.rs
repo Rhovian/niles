@@ -40,6 +40,7 @@ impl Fixture {
                 setup: None,
                 id: "session".into(),
                 agent: "pi:model:high".into(),
+                route: None,
                 agent_family: None,
                 entry_skill: "solo".parse().unwrap(),
                 model: Some("test-model".into()),

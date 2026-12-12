@@ -116,8 +116,10 @@ fn project_rows_show_tiers_and_standard_primary_is_editable() {
 #[test]
 fn missing_manifest_is_shown_without_hiding_models() {
     let root = project("config-missing", None);
-    let items = items::project(&root, &ModelCatalogue::fixture());
+    let items = items::project(&root, &ModelCatalogue::partial_fixture());
     let rows = table(&items);
+    assert!(rows.iter().any(|row| row.starts_with("pi:plain |")));
+    assert!(rows.iter().any(|row| row.contains("fixture failure")));
     assert_eq!(rows.first().unwrap(), "[manifest]");
     assert_eq!(rows.get(1).unwrap(), "✗ global manifest.yaml");
     assert!(rows.iter().any(|row| row == "[models]"));

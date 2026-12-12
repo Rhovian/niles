@@ -104,7 +104,8 @@ fn menu_uses_catalogue_and_requires_explicit_choices() {
         .iter_mut()
         .find(|family| family.name == "claude")
         .unwrap()
-        .models = Ok(vec![]);
+        .models
+        .clear();
     for value in ["pi:tencent/hy3:low", "claude:sonnet:high"] {
         let mut picker = Columns::new(&families, Some(value)).unwrap();
         assert!(matches!(picker.key(KeyCode::Enter).unwrap(), Pick::Pending));
@@ -117,6 +118,12 @@ fn menu_uses_catalogue_and_requires_explicit_choices() {
         columns: Box::new(Columns::new(&families, Some("pi:tencent/hy3:low")).unwrap()),
     };
     assert!(render(&form).contains("fixture failure"));
+    let catalogue = ModelCatalogue::partial_fixture();
+    let mixed = columns::families(&catalogue);
+    let mut picker = Columns::new(&mixed, Some("pi:plain:off")).unwrap();
+    picker.key(KeyCode::Enter).unwrap();
+    assert_eq!(picker.column, Column::Model);
+    assert_eq!(picker.efforts.unwrap().current().as_deref(), Some("off"));
 }
 
 #[test]

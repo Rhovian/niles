@@ -174,8 +174,9 @@ fn check_lifecycle<F: Fixture>(
 
 fn fixture_spec(family: &str) -> AgentSpec {
     let catalogue = ModelCatalogue::fixture();
-    let (model, efforts) = catalogue.models(family).unwrap().next().unwrap();
-    AgentSpec::from_parts(family, model, efforts.first().map(String::as_str)).unwrap()
+    let profile = crate::agents::profile_for(family).unwrap();
+    let (name, model) = catalogue.models(profile).0.into_iter().next().unwrap();
+    AgentSpec::from_parts(family, &name, model.efforts.first().map(String::as_str)).unwrap()
 }
 
 fn child_command(entry: &str, root: &Utf8Path) -> Command {

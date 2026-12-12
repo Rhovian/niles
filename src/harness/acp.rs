@@ -1,5 +1,6 @@
 use super::operations::{InputDisposition, PermissionAnswer};
 use super::{Adapter, Capabilities, Prompt, SessionId, Turn};
+use crate::agents::gateway::Route;
 use crate::telemetry::transcript::{TextBlock, TextTurn};
 use crate::{agents::SessionConfig, store, util, wake};
 use agent_client_protocol::v1::schema::CreateElicitationResponse;
@@ -23,7 +24,7 @@ pub(crate) use runner::run;
 #[derive(Serialize, Deserialize)]
 enum Billing {
     Subscription,
-    ApiKey,
+    Gateway { agent: String, route: Route },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,13 +41,21 @@ struct State {
     capabilities: Capabilities,
     turn: Turn,
 }
-pub(crate) fn prepare(dir: &Utf8Path, family: &str, mut session: SessionConfig) -> Result<()> {
+pub(crate) fn prepare(
+    dir: &Utf8Path,
+    spec: &crate::agents::AgentSpec,
+    route: Option<Route>,
+    mut session: SessionConfig,
+) -> Result<()> {
     session.prepare(dir)?;
     store::write_json(
         &dir.join("acp.json"),
         &Config {
-            family: family.into(),
-            billing: Billing::Subscription,
+            family: spec.family().into(),
+            billing: route.map_or(Billing::Subscription, |route| Billing::Gateway {
+                agent: spec.canonical(),
+                route,
+            }),
             session,
         },
     )

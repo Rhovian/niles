@@ -127,7 +127,7 @@ pub enum CommandName {
         #[command(subcommand)]
         panel: Panel,
     },
-    /// Report binary identity, tmux, and agent CLI versions
+    /// Report binary identity, tmux, agent CLI versions and gateway reachability
     Doctor,
     /// Configure this project without the interactive wizard (does not overwrite).
     Setup(Box<Options>),
@@ -179,7 +179,7 @@ pub enum CommandName {
     Workers,
     /// Print usage for live start and worker sessions as JSON.
     Usage,
-    /// List models and efforts from installed agent CLIs.
+    /// List models and efforts from configured gateways and installed CLIs.
     Models {
         #[command(subcommand)]
         command: Option<ModelsCommand>,

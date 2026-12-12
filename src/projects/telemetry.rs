@@ -122,13 +122,17 @@ mod tests {
         for started in ["2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"] {
             lead(&root, started, link.clone());
         }
-        archive(
+        let live = state.join("worker/impl/pi");
+        let closed = archive(
             &root,
             "impl",
             "2026-10-01T00:00:00Z",
             "2026-10-03T00:00:00Z",
-            Some(link.clone()),
+            Some(pi_link(&live)),
         );
+        fs::rename(&live, closed.join("pi")).unwrap();
+        write(&live.join("new.jsonl"), &PI.repeat(2));
+        write(&closed.join("usage.json"), "{}"); // Legacy cache may already be wrong.
         archive(
             &root,
             "old",
@@ -146,28 +150,17 @@ mod tests {
                 .count(),
             2
         );
+        let tokens = |s: &Session| s.buckets.iter().map(|(_, n)| n).sum::<u64>();
+        let total = fixtures::pi().total_tokens().unwrap();
         for session in &sessions {
             assert_eq!(session.project, "demo");
             assert_eq!(session.family, "pi");
             assert_eq!(session.model.as_deref(), Some("tencent/hy3"));
-            assert_eq!(
-                session
-                    .buckets
-                    .iter()
-                    .map(|(_, tokens)| tokens)
-                    .sum::<u64>(),
-                fixtures::pi().total_tokens().unwrap()
-            );
+            assert_eq!(tokens(session), total);
         }
+        fs::remove_dir_all(closed.join("pi")).unwrap();
         let clipped = project(&entry, "2026-10-01T12:00:00Z".parse().unwrap()).unwrap();
-        assert!(clipped.iter().all(|session| {
-            session
-                .buckets
-                .iter()
-                .map(|(_, tokens)| tokens)
-                .sum::<u64>()
-                == 140
-        }));
+        assert_eq!(clipped.iter().map(tokens).collect::<Vec<_>>(), [140; 3]);
         let recent = project(&entry, "2026-10-02T12:00:00Z".parse().unwrap()).unwrap();
         assert_eq!(recent.len(), 2);
         assert!(

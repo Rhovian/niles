@@ -105,11 +105,12 @@ pub fn spawn(
     };
     let resolved = super::skills::prepare(&primary_skill, binding, &assignment.with, &project)?;
     invocation.pass_primary(&resolved.prompt)?;
-    launch.qualify(&invocation.spec)?;
+    launch.qualify(&invocation)?;
     if !launch.is_headless() && find_on_path(invocation.binary).is_none() {
         bail!("agent binary {} not found on PATH", invocation.binary);
     }
     let dir = store::workers_dir(&project)?.join(&id);
+    let route = invocation.route.clone();
     let session_link = launch.session_link(&invocation.spec, &dir);
     if let Some(link) = &session_link {
         invocation.args.extend(link.args());
@@ -226,6 +227,7 @@ pub fn spawn(
         brief: brief_path,
         launch: launch_path,
         session_link,
+        route,
     };
     if let Err(err) =
         tag_worker_window(&target, &project, &id).and_then(|()| write_meta(&dir, &meta))

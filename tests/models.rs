@@ -6,6 +6,20 @@ use common::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+const DEPLOYMENTS: (&str, u16, &str) = (
+    "/model/info",
+    200,
+    r#"{"data":[
+    {"model_name":"chat","model_info":{"id":"a","supported_effort_levels":["low","high"],"max_input_tokens":32,"input_cost_per_token":1,"output_cost_per_token":3}},
+    {"model_name":"chat","model_info":{"id":"b","supported_effort_levels":["high","low"],"max_input_tokens":32,"input_cost_per_token":2,"output_cost_per_token":3}},
+    {"model_name":"sibling","model_info":{"context_window":99,"supported_effort_levels":["low"]}},
+    {"model_name":"sibling","model_info":{"context_window":99,"supported_effort_levels":["high"]}},
+    {"model_name":"fixed","model_info":{"reasoning":true,"capabilities":{"effort":{"supported":false}}}},
+    {"model_name":"partial","model_info":{"reasoning":true,"supported_effort_levels":["low","high","xhigh"]}},
+    {"model_name":"partial","model_info":{"reasoning":true,"capabilities":{"effort":{"max":{"supported":false},"xhigh":{"supported":false}}}}}
+]}"#,
+);
+
 #[test]
 fn models_prints_cli_catalogues() {
     let env = TestEnv::new("niles-models-test");
@@ -45,6 +59,52 @@ fn models_prints_cli_catalogues() {
             "pi,provider/plain,off,100",
         ]
     );
+    let url = gateway::models(
+        r#"{"data":[{"id":"haiku","max_input_tokens":12,"max_tokens":7},{"id":"other","context_length":400},{"id":"new","context_window":200}]}"#,
+    );
+    let anthropic = gateway::pages(&[
+        (
+            "/v1/models",
+            200,
+            r#"{"data":[{"id":"skip"}],"last_id":"x/y","has_more":true}"#,
+        ),
+        (
+            "/v1/models?after_id=x%2Fy",
+            200,
+            r#"{"data":[{"id":"new","supported_effort_levels":null,"capabilities":{"effort":{"low":{"supported":true},"high":{"supported":false}}}}]}"#,
+        ),
+    ]);
+    let lite = gateway::pages(&[DEPLOYMENTS]);
+    env.routes(&format!("claude:haiku: {{via: {url}}}, codex:other: {{via: {url}}}, pi:*: {{via: {url}}},
+        pi:new: {{via: {anthropic}, catalogue: anthropic, key_env: NILES_TEST_KEY}}, codex:chat: {{via: {lite}, catalogue: litellm}},
+        codex:sibling: {{via: {lite}, catalogue: litellm}}, pi:partial: {{via: {lite}, catalogue: litellm}}"));
+    let routed = env.run(&["models"]);
+    assert_command_success("routed models", &routed);
+    let listed = stdout_of(&routed);
+    for row in [
+        "claude,haiku,,unknown",
+        "codex,other,,400",
+        "claude,haiku,unknown,12,7,unknown",
+        "pi,new,low,unknown",
+        "pi,new,unknown,unknown,unknown,true,",
+        "pi,partial,,unknown",
+        "codex,chat,unknown,32,unknown,true,unknown,3,",
+        "codex,chat,low,unknown",
+        "codex,chat,high,unknown",
+        "codex,sibling,,99",
+    ] {
+        assert!(listed.contains(row), "missing {row} in {listed}");
+    }
+    for row in [
+        "claude,haiku,high",
+        "claude,other,",
+        "pi,new,high",
+        "codex,chat,minimal",
+        "pi,provider/",
+    ] {
+        assert!(!listed.contains(row), "unexpected {row} in {listed}");
+    }
+    env.routes("");
     fs::remove_file(env.bin.join("codex")).unwrap();
     for (script, cause) in [
         (
@@ -72,6 +132,9 @@ fn models_prints_cli_catalogues() {
 #[test]
 fn check_reports_saved_fields_even_when_startup_or_catalogues_fail() {
     let env = TestEnv::new("niles-model-audit");
+    let via = gateway::pages(&[DEPLOYMENTS; 2]);
+    let r = format!("{{via: {via}, catalogue: litellm}}");
+    env.routes(&format!("pi:partial: {r}, pi:sibling: {r}, pi:fixed: {r}"));
     let body = "entry: lead
 entry_agent: codex
 tiers:
@@ -80,7 +143,7 @@ tiers:
     secondaries: [codex:gpt-6.2-sol, codex:gpt-6.2-sol:low, codex:gone:high, pi:provider/plain:off, claude:haiku:high, codex:gpt-6.1-sol:high]
   economy:
     primary: codex:hidden-model
-    secondaries: []
+    secondaries: [pi:partial:max, pi:partial:high, pi:partial:xhigh, pi:sibling:xhigh, pi:fixed:max]
 ";
     let manifest = state_dir(&env.root).join("manifest.yaml");
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
@@ -152,10 +215,18 @@ tiers:
                 "{prefix} {detail}\n{stdout}"
             );
         }
-        assert!(
-            !stdout.contains("tiers.standard.secondaries[5]"),
-            "{stdout}"
-        );
+        for (model, level) in [("partial", "max"), ("sibling", "xhigh"), ("fixed", "max")] {
+            let rejected = format!(r#""pi:{model}:{level}" — effort "{level}" is not supported"#);
+            let found = stdout.lines().any(|row| row.ends_with(&rejected));
+            assert!(found, "missing {rejected} in {stdout}");
+        }
+        for allowed in [
+            "pi:partial:high",
+            "pi:partial:xhigh",
+            "tiers.standard.secondaries[5]",
+        ] {
+            assert!(!stdout.contains(allowed), "{stdout}");
+        }
         assert_eq!(
             stdout.contains("\"other\" — manifest unknown"),
             args.contains(&"--all")

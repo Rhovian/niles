@@ -14,7 +14,7 @@ exclude = [".github/**", "apps/**", "package.json", "pnpm-lock.yaml", "pnpm-work
 
 [features]
 default = []
-remote = ["dep:axum", "dep:tokio-stream", "dep:tower", "dep:web-push", "dep:openssl", "dep:base64", "dep:url", "dep:isahc", "dep:ece", "dep:jsonwebtoken", "dep:rmcp", "dep:rmcp-macros"]
+remote = ["dep:axum", "dep:tokio-stream", "dep:tower", "dep:web-push", "dep:openssl", "dep:base64", "dep:ece", "dep:jsonwebtoken", "dep:rmcp", "dep:rmcp-macros"]
 
 [lints.clippy]
 unwrap_used = "deny"
@@ -40,7 +40,7 @@ indexing_slicing = "deny"
 [dependencies]
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "sync", "time", "io-util", "process"] }
-agent-client-protocol = { version = "=5.6.1", features = ["process"] }
+agent-client-protocol = { version = "=5.6.1", features = ["process", "unstable_end_turn_token_usage"] }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 blocking = "1"
 tokio-stream = { version = "0.1", optional = true, default-features = false }
@@ -63,9 +63,9 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 web-push = { version = "0.11", optional = true }
 openssl = { version = "0.10", optional = true }
 base64 = { version = "0.23", optional = true }
-url = { version = "2", optional = true }
+url = { version = "2", features = ["serde"] }
 tempfile = "3"
-isahc = { version = "1", optional = true }
+isahc = "1"
 ece = { version = "2", optional = true }
 jsonwebtoken = { version = "=11.1.0", optional = true, default-features = false, features = ["rust_crypto"] }
 rmcp = { version = "=3.12.0", optional = true, default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }

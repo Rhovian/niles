@@ -57,6 +57,46 @@ fn totals(project: &Project) -> Vec<(&str, &str, u64)> {
         .collect()
 }
 
+const ACP_USAGE: &str =
+    "[\"2026-10-01T08:00:00Z\",{\"input\":7,\"output\":2,\"cacheRead\":3,\"cacheWrite\":1},null]\n";
+
+#[test]
+fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
+    use crate::test_support::{assert_err_contains, write_worker_meta};
+    use crate::worker::{usage::collect_snapshots, worker_snapshot};
+    use crate::{store, telemetry::SessionLink};
+    use std::os::unix::fs::symlink;
+    let workspace = temp_test_path("worker-reuse");
+    let dir = store::workers_dir(&workspace).unwrap().join("impl");
+    let spawn = |when, link| write_worker_meta(&workspace, "impl", "demo:impl", utc(when), link);
+    let pi = dir.join("pi");
+    spawn(
+        "2026-10-01T06:00:00Z",
+        crate::agents::session_link("pi", &dir),
+    );
+    fs::create_dir(&pi).unwrap();
+    // A dangling entry reproduces selecting a transcript just before close moves it.
+    symlink("gone", pi.join("session.jsonl")).unwrap();
+    let snapshot = || worker_snapshot(&workspace).unwrap();
+    assert_err_contains(
+        collect_snapshots(snapshot(), None).map(drop),
+        "session.jsonl",
+    );
+    let mut old = snapshot();
+    let acp = Some(SessionLink::Acp { dir: dir.clone() });
+    spawn("2026-10-01T07:00:00Z", acp.clone());
+    old.extend(snapshot());
+    assert_eq!(old.len(), 2);
+    spawn("2026-10-01T08:00:00Z", acp);
+    write(
+        &dir.join("acp-state.json"),
+        r#"{"assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":"Running"}}"#,
+    );
+    write(&dir.join("usage.jsonl"), ACP_USAGE);
+    assert!(collect_snapshots(old, None).unwrap().is_empty());
+    test_support::remove_workspace(&workspace).unwrap();
+}
+
 #[test]
 fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let root = temp_test_path("telemetry-collect");
@@ -70,7 +110,7 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
         "impl",
         "2026-10-01T07:00:00Z",
         "2026-10-01T17:00:00Z",
-        Some(pi_link(&transcripts.join("impl"))),
+        Some(serde_json::json!({"family":"acp","dir":transcripts.join("impl")})),
     );
     let stale = archive(
         &entry.path,
@@ -97,17 +137,20 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let since = utc("2026-09-20T00:00:00Z");
     let pi_total = fixtures::pi().total_tokens().unwrap();
 
-    let first = project(&entry, false, since, &ModelCatalogue::fixture()).unwrap();
-    let latest_id = latest.file_name().unwrap();
-    let superseded_id = superseded.file_name().unwrap();
-    assert_eq!(
-        totals(&first),
+    let expected = |live, worker| {
         [
-            (latest_id, "coordinator", pi_total),
-            ("impl", "worker", pi_total),
-            (superseded_id, "coordinator", pi_total),
+            (latest.file_name().unwrap(), "coordinator", live),
+            ("impl", "worker", worker),
+            (superseded.file_name().unwrap(), "coordinator", pi_total),
         ]
-    );
+    };
+    let journal = closed.join("usage.jsonl");
+    let collect = || project(&entry, false, since, &ModelCatalogue::fixture()).unwrap();
+    write(&journal, "malformed\n");
+    assert_eq!(totals(&collect()), expected(pi_total, 0));
+    write(&journal, ACP_USAGE);
+    let first = collect();
+    assert_eq!(totals(&first), expected(pi_total, 13));
     assert!(first.sessions.iter().all(|session| session.live.is_none()));
     let mut events = first
         .events
@@ -136,16 +179,10 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
         assert_eq!(dir.join("usage.json").exists(), cached, "{dir}");
     }
 
+    fs::remove_file(journal).unwrap();
     fs::remove_dir_all(&transcripts).unwrap();
     let second = project(&entry, true, since, &ModelCatalogue::fixture()).unwrap();
-    assert_eq!(
-        totals(&second),
-        [
-            (latest_id, "coordinator", 0),
-            ("impl", "worker", pi_total),
-            (superseded_id, "coordinator", pi_total),
-        ]
-    );
+    assert_eq!(totals(&second), expected(0, 13));
     let live = second.sessions.first().unwrap().live.as_ref().unwrap();
     assert_eq!(
         (live.prompt_tokens, live.context_window),
@@ -172,7 +209,10 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     write(&transcripts.join("lead2/001.jsonl"), &overflow);
     let projects = [project(&entry, true, since, &ModelCatalogue::fixture()).unwrap()];
     let board = dashboard(&projects, Window::new(Range::Month, local(2, 12)).unwrap()).unwrap();
-    assert_eq!(board.projects, [("demo", pi_total.checked_mul(2).unwrap())]);
+    assert_eq!(
+        board.projects,
+        [("demo", pi_total.checked_add(13).unwrap())]
+    );
     assert!(render::dashboard(&board, &Theme::parse(None).unwrap(), 80).is_ok());
     let path = latest.join("session.json");
     let mut meta: serde_json::Value =
@@ -193,10 +233,15 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
 #[test]
 fn the_catalogue_window_is_for_the_launched_model() {
     let models = ModelCatalogue::fixture();
+    let old = serde_json::from_str(r#"{"via":"http://localhost:3333"}"#).unwrap();
+    assert_eq!(
+        collect::catalogue_window("claude", Some("opus"), Some(&old), &models).unwrap(),
+        None
+    );
     for (agent, window) in [("claude:opus:high", Some(1_000_000)), ("claude", None)] {
         let (family, model) = recorded_model(agent).unwrap();
         assert_eq!(
-            collect::catalogue_window(family, model, &models).unwrap(),
+            collect::catalogue_window(family, model, None, &models).unwrap(),
             window
         );
     }

@@ -14,6 +14,8 @@ mod process;
 pub use process::*;
 mod catalogues;
 pub use catalogues::write_catalogues;
+#[path = "../../src/test_support/gateway.rs"]
+pub mod gateway;
 
 #[path = "../../src/test_support/skills.rs"]
 mod skills;
@@ -143,6 +145,12 @@ impl TestEnv {
             .current_dir(cwd)
             .env("PATH", path_with_bin(&self.bin))
             .env("HOME", &self.home)
+            .env("NILES_TEST_KEY", "fixture")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("NILES_PI_ROUTE")
+            .env_remove("NILES_EXPECT_TOKEN")
+            .env_remove("EXPECT_GATEWAY")
             .env_remove("NILES_SETUP")
             .env_remove("NILES_AGENT_DIR")
             .env("TMUX_LOG", &self.tmux_log)
@@ -152,6 +160,14 @@ impl TestEnv {
 
     pub fn run(&self, args: &[&str]) -> Output {
         self.niles(&self.root, args).output().unwrap()
+    }
+
+    pub fn routes(&self, entries: &str) {
+        atomic_write(
+            self.home.join(".niles/config.yaml"),
+            format!("routes: {{{entries}}}"),
+        )
+        .unwrap();
     }
 
     pub fn spawn_command(&self, skill: &str, args: &[&str]) -> Command {

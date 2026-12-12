@@ -128,6 +128,9 @@ pub(crate) fn cancel(id: String, output: &mut Output<'_>) -> Result<()> {
 pub(crate) fn resume(id: String) -> Result<()> {
     let target = worker_target(id)?;
     let meta = read_meta(&target.dir)?;
+    if let Some(route) = &meta.route {
+        route.authorize(&meta.agent)?;
+    }
     if target.headless
         && matches!(
             super::resolve::window_state(&meta),

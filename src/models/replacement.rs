@@ -1,50 +1,10 @@
 use super::Project;
-use crate::agents::AgentSpec;
+use crate::agents::{AgentSpec, ModelId};
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::workspace_manifest::{self, AgentField, Snapshot, WorkspaceManifest};
 use anyhow::{Context, Result};
 use camino::Utf8PathBuf;
 use std::collections::{BTreeMap, BTreeSet};
-use std::{fmt, str::FromStr};
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ModelId {
-    family: String,
-    model: String,
-}
-
-impl FromStr for ModelId {
-    type Err = anyhow::Error;
-    fn from_str(value: &str) -> Result<Self> {
-        let (family, model) = value.split_once(':').context("expected FAMILY:MODEL")?;
-        Ok(Self::from(&AgentSpec::from_parts(family, model, None)?))
-    }
-}
-
-impl From<&AgentSpec> for ModelId {
-    fn from(spec: &AgentSpec) -> Self {
-        Self {
-            family: spec.family().to_owned(),
-            model: spec.model().to_owned(),
-        }
-    }
-}
-
-impl fmt::Display for ModelId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.family, self.model)
-    }
-}
-
-impl ModelId {
-    fn matches(&self, spec: &AgentSpec) -> bool {
-        self.family == spec.family() && self.model == spec.model()
-    }
-
-    pub fn spec(&self, effort: Option<&str>) -> Result<AgentSpec> {
-        AgentSpec::from_parts(&self.family, &self.model, effort)
-    }
-}
 
 pub(super) struct Batch {
     files: BTreeMap<Utf8PathBuf, SelectedFile>,

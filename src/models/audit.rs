@@ -49,13 +49,10 @@ fn findings(catalogue: &ModelCatalogue, value: &str) -> Vec<String> {
         Err(error) => return vec![format!("malformed spec: {error:#}")],
     };
     let family = spec.family();
-    let models = match catalogue.inventory(family) {
-        Ok(Some(models)) => models,
-        Ok(None) => return vec![format!("{family} catalogue unknown: CLI not installed")],
+    let model = match catalogue.lookup(&spec) {
+        Ok(Some(model)) => model,
+        Ok(None) => return vec!["model ID is unlisted".into()],
         Err(error) => return vec![format!("{family} catalogue unknown: {error:#}")],
-    };
-    let Some(model) = models.get(spec.model()) else {
-        return vec!["model ID is unlisted".into()];
     };
     let mut reasons = Vec::new();
     if model.hidden {
@@ -68,15 +65,13 @@ fn findings(catalogue: &ModelCatalogue, value: &str) -> Vec<String> {
                 model.efforts.join(", ")
             ));
         }
-        Some(effort) if !model.efforts.iter().any(|value| value == effort) => {
-            let available = if model.efforts.is_empty() {
-                "no effort".to_owned()
-            } else {
-                model.efforts.join(", ")
+        Some(effort) if !model.accepts(&spec, effort) => {
+            let choices = match model.efforts.as_slice() {
+                [] if model.route.is_some() => String::new(),
+                [] => " (available: no effort)".to_owned(),
+                levels => format!(" (available: {})", levels.join(", ")),
             };
-            reasons.push(format!(
-                "effort {effort:?} is not supported (available: {available})"
-            ));
+            reasons.push(format!("effort {effort:?} is not supported{choices}"));
         }
         None | Some(_) => {}
     }

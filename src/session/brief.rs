@@ -21,6 +21,8 @@ pub(crate) struct SessionMeta {
     pub setup: Option<Setup>,
     pub id: String,
     pub agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) route: Option<crate::agents::gateway::Route>,
     pub entry_skill: SkillName,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_family: Option<String>,
@@ -61,6 +63,7 @@ pub(super) fn prepare_manager_session(
         setup: source.map(|file| file.setup.clone()),
         id: id.clone(),
         agent: agent.canonical(),
+        route: None,
         entry_skill: skill.clone(),
         agent_family: Some(agent.family().to_owned()),
         model: Some(agent.model().to_owned()),
@@ -181,6 +184,7 @@ mod tests {
             workspace: workspace.to_path_buf(),
             brief: workspace.join("lead.md"),
             lead_pane: Some("%7".to_owned()),
+            route: None,
             session_link: None,
         };
         let file = session_meta_path(&workspace, &meta.id).unwrap();

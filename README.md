@@ -96,6 +96,10 @@ itself. The manifest defines project-wide model tiers usable by every skill. Wri
 Update older entries such as `claude:haiku` to include a listed effort, for example
 `claude:haiku:high`.
 
+You can [route models through a gateway](docs/configuration.md#gateway-routes) in native and
+headless sessions. The gateway supplies the catalogue and handles request failover. Project
+tiers still control which agents can launch.
+
 ## Skills in this repository
 
 The binary embeds no skill text. Setup fetches the entry skill and selected starter skills from

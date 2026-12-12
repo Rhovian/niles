@@ -1,4 +1,4 @@
-use super::{Config, Control, prepare_socket, view::View};
+use super::{Billing, Config, Control, prepare_socket, view::View};
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
 use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
 use crate::wait::cursor::open_lock_file;
@@ -51,18 +51,39 @@ impl Drop for SocketPath {
 pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
     let lock = open_lock_file(&dir.join("acp.lock"))?;
     lock.try_lock().context("ACP runner is already active")?;
-    let config: Config = store::read_optional_json(&dir.join("acp.json"))?
+    let mut config: Config = store::read_optional_json(&dir.join("acp.json"))?
         .context("missing ACP launch configuration")?;
-    let profile = agents::profile_for(&config.family)
+    let mut profile = agents::profile_for(&config.family)
         .and_then(|profile| profile.acp)
         .context("no qualified ACP adapter")?;
-    println!(
-        "Headless ACP · {} · billing: {}",
-        profile.binary, profile.subscription
-    );
-    // SDK 5.3.0 acp_agent.rs exposes env setters, not removals. env -u removes
-    // overrides after those setters, without mutating the CLI process environment.
-    let removals = profile.remove_env.iter().flat_map(|key| ["-u", *key]);
+    let billing = match &config.billing {
+        Billing::Subscription => profile.subscription.to_owned(),
+        Billing::Gateway { agent, route } => {
+            route.authorize(agent)?;
+            profile.auth = agents::AuthSource::Gateway;
+            if let Some((target, key)) = profile.adapter.credential(route) {
+                config
+                    .session
+                    .env
+                    .push((target.into(), agents::gateway::Route::key(key)?));
+            }
+            format!("gateway {:?}", route.billing)
+        }
+    };
+    println!("Headless ACP · {} · billing: {billing}", profile.binary);
+    // SDK 5.6.1 acp_agent.rs exposes env setters, not removals. env -u runs
+    // after those setters, so retain the gateway's explicit launch values.
+    let removals = profile
+        .remove_env
+        .iter()
+        .filter(|key| match &config.billing {
+            Billing::Subscription => true,
+            Billing::Gateway { route, .. } => {
+                route.key_env.as_deref() != Some(**key)
+                    && !config.session.env.iter().any(|(name, _)| name == **key)
+            }
+        })
+        .flat_map(|key| ["-u", *key]);
     let agent = sdk::AcpAgent::new(
         sdk::AcpAgentConfig::new("env")
             .args(removals)
@@ -104,7 +125,7 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
             view: View::open(dir, profile)?,
             connection,
             events: incoming,
-            authenticated: matches!(profile.auth, agents::AuthSource::Command(_)),
+            authenticated: !matches!(profile.auth, agents::AuthSource::Notification(_)),
             profile,
             session: config.session,
             prompt: None,
@@ -116,6 +137,7 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
         result.and(cleanup).map_err(Into::into)
     };
     let result = match profile.auth {
+        agents::AuthSource::Gateway => client.connect_with(agent, run).await,
         agents::AuthSource::Notification(kind) => {
             client
                 .on_receive_notification(

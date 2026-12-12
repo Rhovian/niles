@@ -81,9 +81,9 @@ impl Fixture for Acp {
         let profile = self.spec.profile().acp.unwrap();
         let session = profile
             .adapter
-            .configure(&self.spec, PRIMARY, true)
+            .configure(&self.spec, None, PRIMARY, true)
             .unwrap();
-        headless::prepare(&dir, self.spec.family(), session).unwrap();
+        headless::prepare(&dir, &self.spec, None, session).unwrap();
         self.launch(&dir, first);
         dir
     }
@@ -143,6 +143,7 @@ impl Fixture for Acp {
 
     fn auth_path(&self) -> &str {
         match self.spec.profile().acp.unwrap().auth {
+            AuthSource::Gateway => "gateway",
             AuthSource::Notification(_) => "fixture/auth-status-notification",
             AuthSource::Command(_) => "fixture/pi-auth-check",
         }

@@ -53,11 +53,21 @@ fn launch_script(
         body.push_str(&format!("export {key}={}\n", shell_assignment_value(value)));
     }
     body.push_str("code=0\n");
+    let credential = invocation.credential();
+    if let Some((target, key)) = credential {
+        // A missing key aborts the subshell, leaving the worker's exit reporter alive.
+        body.push_str(&format!(
+            "(export {target}=\"${{{key}:?missing gateway key}}\"\nexec "
+        ));
+    }
     body.push_str(&shell_quote(invocation.binary));
     for arg in &invocation.args {
         body.push_str(&format!(" {}", shell_quote(arg)));
     }
     body.push_str(" \"$(cat \"$BRIEF\")\"");
+    if credential.is_some() {
+        body.push(')');
+    }
     // `|| code=$?` rather than a bare call: `set -e` would otherwise abort the script on a failing
     // agent, which is precisely the case the report below exists for.
     body.push_str(" || code=$?\n");
@@ -100,6 +110,7 @@ mod tests {
             args: vec!["--flag".to_owned()],
             system_prompt: agents::profile_for("codex").unwrap().system_prompt,
             env: Vec::new(),
+            route: None,
             spec: agents::AgentSpec::parse("codex:fixture:high").unwrap(),
         };
         launch_script(

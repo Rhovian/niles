@@ -20,6 +20,7 @@ struct Identity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AuthSource {
+    Gateway,
     Notification(&'static str),
     Command(Readiness),
 }
@@ -71,7 +72,7 @@ impl AcpProfile {
                     .is_some_and(|meta| meta.contains_key("authStatus")),
                 "adapter cannot verify the declared subscription identity"
             ),
-            AuthSource::Command(_) => (),
+            AuthSource::Command(_) | AuthSource::Gateway => (),
         }
         Ok(())
     }
@@ -108,17 +109,21 @@ pub(crate) struct CommandFile {
     pub(crate) flag: &'static str,
     pub(crate) body: &'static str,
 }
+impl CommandFile {
+    pub(super) fn install(self, args: &mut Vec<String>, file: &camino::Utf8Path) -> Result<()> {
+        crate::store::atomic_write(file, self.body)?;
+        args.extend([self.flag.into(), file.to_string()]);
+        Ok(())
+    }
+}
 impl SessionConfig {
     pub(crate) fn prepare(&mut self, dir: &camino::Utf8Path) -> Result<()> {
         use crate::{agent_window::shell_quote, store::atomic_write};
         use std::{fs, os::unix::fs::PermissionsExt};
         if let Some(mut child) = self.child.take() {
-            let file = dir.join("acp-extension.js");
-            atomic_write(&file, child.file.body)?;
             child
-                .invocation
-                .args
-                .extend([child.file.flag.into(), file.into_string()]);
+                .file
+                .install(&mut child.invocation.args, &dir.join("acp-extension.js"))?;
             let command = dir.join("acp-child");
             let args = child
                 .invocation

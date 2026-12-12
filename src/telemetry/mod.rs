@@ -1,5 +1,6 @@
 use crate::harness::acp;
 use crate::util;
+use agent_client_protocol::v1::schema;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
@@ -72,7 +73,7 @@ pub(crate) fn sum(values: impl IntoIterator<Item = u64>) -> Result<u64> {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct TokenCounts {
     #[serde(alias = "input")]
     input_tokens: u64,
@@ -150,16 +151,7 @@ impl SessionLink {
     }
 }
 
-pub(crate) fn read(
-    link: &SessionLink,
-    workspace: &Utf8Path,
-    needle: &Utf8Path,
-    created_at: DateTime<Utc>,
-) -> Result<Option<Usage>> {
-    Ok(read_session(link, workspace, needle, created_at)?.and_then(|record| record.usage))
-}
-
-pub(crate) fn read_session(
+fn read_session(
     link: &SessionLink,
     workspace: &Utf8Path,
     needle: &Utf8Path,
@@ -168,13 +160,69 @@ pub(crate) fn read_session(
     let home = util::home_dir()?;
     match link {
         SessionLink::Claude { session_id } => read_claude(&home, session_id),
-        SessionLink::Acp { dir } => Ok(acp::turn(dir)?.map(|turn| SessionRecord {
-            turn: Some(turn),
-            usage: None,
-        })),
+        SessionLink::Acp { dir } => {
+            let Some(turn) = acp::turn(dir)? else {
+                return Ok(None);
+            };
+            Ok(Some(SessionRecord {
+                turn: Some(turn),
+                // A corrupt counter must not invalidate the independent ACP turn used by wait.
+                usage: match read_acp_usage(dir) {
+                    Ok(usage) => usage,
+                    Err(err) => {
+                        eprintln!("{dir} ACP usage unavailable: {err:#}");
+                        None
+                    }
+                },
+            }))
+        }
         SessionLink::Codex => read_codex(&home, workspace, needle, created_at),
         SessionLink::Pi { session_dir } => read_pi(session_dir),
     }
+}
+
+// codex-acp 2.9.0 TokenCount.ts and claude-agent-acp 0.109.1 session-usage.ts
+// report per-prompt increments, excluding cache reads and writes from input.
+// ACP UsageUpdate.used is context occupancy, not a token increment.
+pub(crate) fn record_acp_usage(dir: &Utf8Path, usage: schema::Usage) -> Result<()> {
+    let counts = TokenCounts {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cached_read_tokens.into_iter().sum(),
+        cache_write_tokens: usage.cached_write_tokens.into_iter().sum(),
+    };
+    util::append_line(
+        &dir.join("usage.jsonl"),
+        &serde_json::to_string(&(Utc::now(), counts, usage.thought_tokens))?,
+    )
+}
+
+fn read_acp_usage(dir: &Utf8Path) -> Result<Option<Usage>> {
+    let Some(body) = util::read_optional_string(&dir.join("usage.jsonl"))? else {
+        return Ok(None);
+    };
+    let mut usage = Usage::default();
+    for (_, line) in crate::wake::complete_lines(body.as_bytes()) {
+        if line.is_empty() {
+            continue;
+        }
+        // Both writers delimit the next record after a torn append. serde_json 1.0.154
+        // Error::is_eof distinguishes an unfinished value from a malformed record.
+        let (at, counts, reasoning) =
+            match serde_json::from_str::<(DateTime<Utc>, TokenCounts, Option<u64>)>(&line) {
+                Ok(row) => row,
+                Err(err) if err.is_eof() => {
+                    eprintln!("{dir} incomplete ACP usage record: {err}");
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
+            };
+        usage.accumulate(at, &counts)?;
+        if let Some(value) = reasoning {
+            usage.reasoning_tokens = Some(sum(usage.reasoning_tokens.into_iter().chain([value]))?);
+        }
+    }
+    Ok(usage.last_turn_at.map(|_| usage))
 }
 
 fn read_transcript(path: &Utf8Path) -> Result<String> {

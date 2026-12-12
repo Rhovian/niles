@@ -202,20 +202,26 @@ fn replace_models() -> Item {
     })
 }
 
-/// Installed CLIs supply the available models and effort levels.
 fn models(catalogue: &ModelCatalogue) -> Vec<Item> {
     let mut items = vec![Item::Section("models".to_owned())];
     for profile in agents::profiles() {
-        match catalogue.models(profile.id) {
-            Ok(models) => items.extend(models.map(|(model, efforts)| {
-                Item::Setting(plain(
-                    &format!("{}:{model}", profile.id),
-                    &efforts.join(" "),
-                    CLI,
-                ))
-            })),
-            Err(error) => items.push(broken(&error)),
-        }
+        let (models, errors) = catalogue.models(profile);
+        items.extend(
+            errors
+                .iter()
+                .map(|error| Item::Broken(clamp(error, REASON_WIDTH))),
+        );
+        items.extend(models.into_iter().map(|(name, model)| {
+            Item::Setting(plain(
+                &format!("{}:{name}", profile.id),
+                &model.efforts.join(" "),
+                if model.route.is_some() {
+                    "gateway"
+                } else {
+                    CLI
+                },
+            ))
+        }));
     }
     if items.len() == 1 {
         items.push(Item::Setting(plain(MISSING, MISSING, BUILTIN)));
