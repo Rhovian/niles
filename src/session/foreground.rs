@@ -44,25 +44,21 @@ pub(super) async fn launch_foreground_agent(
     prepared.write()?;
     launch.configure(&mut invocation, &prepared.dir, &prepared.brief, false)?;
     let ManagerSession { meta, dir, .. } = prepared;
+    if launch.is_headless() {
+        let (_watcher, nudges) = watch::start_headless(&dir, workspace)?;
+        return acp::run(&dir, entry_prompt(&dir), Some(nudges)).await;
+    }
     if let Some(link) = &meta.session_link {
         invocation.args.extend(link.args());
     }
     invocation.args.push(entry_prompt(&dir));
 
-    // The watcher is held for exactly as long as the foreground agent runs, on the failing path
-    // too: dropping it stops and joins the thread.
     let _watcher = watch::start(
         &dir,
         workspace,
         meta.lead_pane.as_deref(),
-        (!launch.is_headless())
-            .then_some(invocation.spec.profile().composer)
-            .flatten(),
+        invocation.spec.profile().composer,
     );
-
-    if launch.is_headless() {
-        return acp::run(&dir, entry_prompt(&dir)).await;
-    }
     let status = run_foreground_process(
         workspace,
         invocation.binary,

@@ -157,19 +157,27 @@ fn busy_send_cursor_is_left_alone_and_other_workers_still_print() {
 
 #[test]
 fn workspace_lock_symlinks_are_refused_and_old_cli_forms_are_rejected() {
-    for name in ["status.cursor", "wait.lock", "wait.running"] {
-        let workspace = temp_workspace("niles-workspace-symlink");
-        fs::create_dir_all(state_dir(&workspace).join("worker")).unwrap();
-        let outside = workspace.join("outside");
+    for name in [
+        "job/status.cursor",
+        "wait.lock",
+        "wait.running",
+        "job/checkin.lock",
+    ] {
+        let env = TestEnv::new("niles-workspace-symlink");
+        let worker = write_worker(&env.root, "job", "niles:niles-job", None, b"done: ready\n");
+        let outside = env.root.join("outside");
         atomic_write(&outside, "untouched").unwrap();
-        let dir = if name == "status.cursor" {
-            worker_with_status(&workspace, "auth-fix", b"done: ready\n")
-        } else {
-            state_dir(&workspace).join("worker")
-        };
-        symlink(&outside, dir.join(name)).unwrap();
-        let output = run_wait(&workspace, &["--timeout", "0"]);
-        assert!(!output.status.success());
+        symlink(&outside, state_dir(&env.root).join("worker").join(name)).unwrap();
+        if name != "job/checkin.lock" {
+            assert_failure_contains("wait", &env.run(&["wait", "--timeout", "0"]), name);
+        }
+        if name.ends_with(".lock") {
+            let send = env.run(&["send", "job", "again"]);
+            assert!(!worker.join("status.cursor").exists());
+            assert_failure_contains("send", &send, name);
+            assert_failure_contains("close", &env.run(&["close", "job"]), name);
+            assert!(worker.exists());
+        }
         assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");
     }
     let workspace = temp_workspace("niles-workspace-cli");

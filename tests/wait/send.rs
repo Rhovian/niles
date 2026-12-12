@@ -1,36 +1,40 @@
 use super::support::*;
+use std::io::{Read, pipe};
 
 #[test]
 fn send_advances_the_cursor_so_a_pre_send_line_cannot_satisfy_the_wait_after_it() {
     let lab = Lab::start("niles-send-cursor");
-    let worker_dir = receiving_worker(&lab, b"working: starting\n");
-
-    // The worker reports done, and the operator sends a follow-up without waiting first.
-    append_status(&worker_dir.join("status.log"), b"done: first pass\n");
-
-    let send = lab
+    // More diagnostics than the stderr pipe can hold. The first byte places
+    // the sender between the log scan and assignment without a timing guess.
+    let backlog = format!("attention: {}\n", "x".repeat(4000)).repeat(128);
+    let log = format!("working: starting\ndone: first pass\n{backlog}");
+    let dir = receiving_worker(&lab, log.as_bytes());
+    atomic_write(dir.join("status.cursor"), "0\n").unwrap();
+    let mut send = lab
         .niles(&["send", "auth-fix", "another", "pass", "please"])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert_command_success("send", &send);
-    // The wake it stepped over is surfaced, not dropped silently.
-    assert!(
-        stderr_of(&send).contains("skipped unconsumed wake: done: first pass"),
-        "stderr: {}",
-        stderr_of(&send)
-    );
-
-    // The pre-send `done:` must not satisfy the wait that follows the send.
-    let waited = lab
-        .niles(&["wait", "--interval", "50ms", "--timeout", "0"])
-        .output()
-        .unwrap();
+    send.stderr.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+    for name in ["checkin.lock", "status.cursor", "../wait.lock"] {
+        let file = fs::File::open(dir.join(name)).unwrap();
+        assert!(file.try_lock().is_ok(), "{name} held during diagnostics");
+    }
     assert_eq!(
-        waited.status.code(),
-        Some(22),
-        "stdout: {}",
-        stdout_of(&waited)
+        wake_batch(&lab.wait_now()).wakes,
+        "auth-fix done: first pass\n"
     );
+    let close = lab.niles(&["close", "auth-fix"]).output().unwrap();
+    assert_failure_contains("close during send diagnostics", &close, "is busy");
+    append_status(&dir.join("status.log"), b"done: late\n");
+    let send = send.wait_with_output().unwrap();
+    assert_command_success("send", &send);
+    let diagnostics = stderr_of(&send);
+    assert_eq!(diagnostics.matches("done: first pass").count(), 1);
+    assert!(diagnostics.ends_with("skipped unconsumed wake: done: late\n"));
+
+    assert_drained(&lab.wait_now());
 }
 
 #[test]
@@ -146,11 +150,14 @@ fn multiline_stdin_is_one_complete_bracketed_paste_for_every_family() {
 #[test]
 fn a_silent_followup_with_checkins_off_still_produces_one_gone_wake() {
     let lab = Lab::start("niles-send-gone-off");
-    let dir = receiving_worker(&lab, b"done: old\n");
-    let output = lab
-        .niles(&["send", "auth-fix", "follow up", "--checkin", "off"])
-        .output()
-        .unwrap();
+    let done = "done: old\n";
+    let dir = receiving_worker(&lab, done.as_bytes());
+    let send = || lab.niles(&["send", "auth-fix", "follow up", "--checkin", "off"]);
+    let (_, writer) = pipe().unwrap();
+    assert!(!send().stderr(writer).status().unwrap().success());
+    assert_eq!(fs::read_to_string(dir.join("status.log")).unwrap(), done);
+    assert_eq!(wake_batch(&lab.wait_now()).wakes, "auth-fix done: old\n");
+    let output = send().output().unwrap();
     assert_command_success("send without checkin", &output);
     assert!(!dir.join("checkin").exists());
     lab.server

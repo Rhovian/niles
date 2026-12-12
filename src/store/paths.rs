@@ -33,6 +33,8 @@ pub(crate) enum Scope<'a> {
     #[serde(rename = "Project")] // Deregistration excludes shared project reservations.
     Deregister(&'a Utf8Path),
     Worker(&'a Utf8Path, &'a str),
+    #[serde(rename = "Worker")] // Native sends share the name until tmux confirms submission.
+    NativeSend(&'a Utf8Path, &'a str),
     Tree(&'a Utf8Path),
     Trash(&'a Utf8Path),
     Pane(&'a str),
@@ -51,7 +53,7 @@ impl Scope<'_> {
         let file = cursor::open_lock_file(&path)?;
         // https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.try_lock
         match self {
-            Self::Project(_) => file.try_lock_shared(),
+            Self::Project(_) | Self::NativeSend(..) => file.try_lock_shared(),
             Self::Pane(_) | Self::Trash(_) | Self::Manifest(_) => {
                 file.lock().map_err(TryLockError::Error)
             }

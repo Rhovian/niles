@@ -183,7 +183,7 @@ fn wait_turn(dir: &Utf8Path, expected: TurnState) {
 #[ignore = "subprocess entry point; acp_families supplies the fake peer and stdin"]
 async fn run_acp_child() {
     let dir = Utf8PathBuf::from(env::var("NILES_CONFORMANCE_DIR").unwrap());
-    headless::run(&dir, env::var("NILES_CONFORMANCE_FIRST").unwrap())
+    headless::run(&dir, env::var("NILES_CONFORMANCE_FIRST").unwrap(), None)
         .await
         .unwrap();
 }
