@@ -47,17 +47,23 @@ fn spawn_window_failure_cleans_partial_worker_and_allows_respawn() {
     assert!(!state_dir(&env.root).join("worker/auth-fix").exists());
     drop(reservation);
     let meta = state_dir(&env.root).join("worker/auth-fix/meta.json");
-    let meta = meta.to_str().unwrap();
-    for (key, value, cause) in [
-        ("TMUX_FAIL_NEW_WINDOW", "1", "create window failed"),
-        ("META_PATH", meta, "cleaned up launched worker"),
+    let tag = "@niles-worker-id";
+    for (key, value, fail_kill, cause) in [
+        ("TMUX_FAIL_NEW_WINDOW", "1", false, "create window failed"),
+        ("TMUX_FAIL_TAG", tag, false, "tag failed"),
+        ("TMUX_FAIL_TAG", tag, true, "kept worker auth-fix"),
     ] {
         let failed = env
             .spawn_command("solo", &["auth-fix", "Fix", "auth"])
             .env(key, value)
+            .env("TMUX_FAIL_KILL_WINDOW", if fail_kill { "1" } else { "0" })
             .output()
             .unwrap();
         assert_failure_contains("failed spawn", &failed, cause);
+        if fail_kill {
+            assert_command_success("close retained worker", &env.run(&["close", "auth-fix"]));
+            continue;
+        }
         assert!(!state_dir(&env.root).join("worker/auth-fix").exists());
         let peek = run_bare(&env.root, &["peek", "auth-fix"]);
         assert_failure_contains("peek failed spawn", &peek, "unknown worker id 'auth-fix'");
@@ -68,7 +74,18 @@ fn spawn_window_failure_cleans_partial_worker_and_allows_respawn() {
     assert!(log.contains(" @niles-worker-id auth-fix"));
     assert!(log.contains("kill-window -t =niles-test-session:=niles-auth-fix"));
 
-    let respawn = env.spawn("solo", &["auth-fix", "Fix", "auth"]);
+    let hook = r#""$NILES_TEST_BIN" wait --timeout 0; echo $? > wait-code"#;
+    let respawn = env
+        .spawn_command("solo", &["auth-fix", "Fix", "auth"])
+        .env("TMUX_NEW_WINDOW_HOOK", hook)
+        .env("NILES_TEST_BIN", env!("CARGO_BIN_EXE_niles"))
+        .output()
+        .unwrap();
     assert_command_success("respawn", &respawn);
-    assert!(Path::new(meta).is_file());
+    assert!(meta.is_file());
+    let code = fs::read_to_string(env.root.join("wait-code")).unwrap();
+    assert_eq!(
+        code, "22\n",
+        "wait must not declare a launching worker gone"
+    );
 }

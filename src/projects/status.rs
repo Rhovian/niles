@@ -1,10 +1,11 @@
 use super::{panels, registry, rows, windows};
 use crate::cli::StatusLine;
+use crate::mux::Highlight;
 #[cfg(feature = "remote")]
 use crate::session::SessionMeta;
-use crate::theme::{self, StyleKey, StyleRender, Theme};
+use crate::theme::{self, StyleKey, Theme};
 use crate::worker::usage::SessionUsage;
-use crate::{telemetry, tmux};
+use crate::{mux, telemetry};
 use anyhow::Result;
 use camino::Utf8PathBuf;
 
@@ -66,10 +67,11 @@ fn home(projects: usize, sessions: &[SessionUsage], theme: &Theme) -> Result<Str
         .try_fold(0, |total, usage| {
             telemetry::sum([total, usage.total_tokens()?])
         })?;
-    let count =
-        |key, count: String, label| format!("{}{count}#[default] {label}", theme.style(key).tmux());
+    let field =
+        |key, text: &str| mux::backend().status_field(text, theme.style(key), Highlight::Always);
+    let count = |key, count: String, label| format!("{} {label}", field(key, &count));
     let mut parts = vec![
-        format!("{}NILES#[default]", theme.style(StyleKey::Accent).tmux()),
+        field(StyleKey::Accent, "NILES"),
         count(StyleKey::Heading, projects.to_string(), "projects"),
         count(StyleKey::Running, live.to_string(), "agents"),
     ];
@@ -89,10 +91,10 @@ fn project_line(theme: &Theme) -> Result<String> {
     for entry in registry::entries()? {
         if entry.path.is_dir() && entry.has_live_session()? {
             let name = entry.name.as_str();
-            labels.push(selected_label(
+            labels.push(mux::backend().status_field(
                 name,
-                &format!("#{{==:#{{session_name}},{name}}}"),
-                theme,
+                theme.style(StyleKey::Pill),
+                Highlight::Project(name),
             ));
         }
     }
@@ -100,28 +102,19 @@ fn project_line(theme: &Theme) -> Result<String> {
 }
 
 fn session_line(name: &str, theme: &Theme) -> Result<String> {
-    let session = tmux::SessionName::new(name)?;
+    let session = mux::SessionName::new(name)?;
     let project = project(session.as_str())?;
     Ok(windows::labels(&session, project.as_deref())?
         .into_iter()
         .map(|(index, label)| {
-            selected_label(
+            mux::backend().status_field(
                 &format!("{index}:{label}"),
-                &format!("#{{==:#{{window_index}},{index}}}"),
-                theme,
+                theme.style(StyleKey::Pill),
+                Highlight::Window(index),
             )
         })
         .collect::<Vec<_>>()
         .join(" │ "))
-}
-
-// tmux 3.8 format.c:457 expands cached job output on every redraw; selection must
-// remain a format, not a value captured by the asynchronous job.
-// https://github.com/tmux/tmux/blob/3.8/format.c#L457
-fn selected_label(label: &str, condition: &str, theme: &Theme) -> String {
-    let pill = theme.style(StyleKey::Pill).tmux().replace(',', "#,");
-    let text = label.replace('#', "##");
-    format!("#{{?{condition},{pill},}}{text}#[default]")
 }
 
 #[cfg(test)]
@@ -129,18 +122,7 @@ mod tests {
     use super::*;
     use crate::telemetry::SessionState;
     use crate::telemetry::Usage;
-
-    #[test]
-    fn selection_is_a_format_and_labels_are_literal() {
-        let theme = Theme::parse(None).unwrap();
-        let pill = theme.style(StyleKey::Pill).tmux().replace(',', "#,");
-        assert_eq!(
-            selected_label("1:w#{pane_id},#[fg=red]", "#{==:#{window_index},1}", &theme),
-            format!(
-                "#{{?#{{==:#{{window_index}},1}},{pill},}}1:w##{{pane_id}},##[fg=red]#[default]"
-            )
-        );
-    }
+    use crate::theme::StyleRender;
 
     #[test]
     fn home_counts_live_and_lost_and_abbreviates_tokens() {

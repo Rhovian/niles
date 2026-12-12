@@ -7,8 +7,8 @@ use super::registry::{self, ProjectName};
 use super::rows::State;
 use super::windows::LEAD_WINDOW;
 use crate::config::user::UserConfig;
+use crate::mux::{self, Target, WindowTarget};
 use crate::theme::{StyleKey, Theme};
-use crate::tmux::{self, TmuxTarget, WindowTarget};
 use crate::util::current_dir_utf8;
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
@@ -41,29 +41,23 @@ pub fn home() -> Result<()> {
     let target = super::onboard::first_run(&cwd)?
         .map(|entry| start_project(&entry, &theme))
         .transpose()?;
-    let home = tmux::open_home(&cwd)?;
-    tmux::configure_home(&home, &theme, REFRESH)?;
-    if config.tmux.bindings {
-        tmux::install_home_bindings()?;
-    }
-    if let Some(target) = target {
-        tmux::show_in_view(&TmuxTarget::pane(&tmux::explorer_pane())?, &target)?;
-    }
-    tmux::switch_or_attach(&TmuxTarget::session(&home))
+    mux::backend().home(&cwd, target.as_ref(), &theme, REFRESH, config.tmux.bindings)
 }
 
 fn start_project(entry: &registry::Entry, theme: &Theme) -> Result<WindowTarget> {
-    super::lifecycle::start_entry(entry, tmux::LeadStart::Attended, theme)?;
+    super::lifecycle::start_entry(entry, mux::LeadStart::Attended, theme)?;
     entry.window(LEAD_WINDOW)
 }
 
 /// `niles explorer`: the tree in the home session's left pane.
 pub fn run() -> Result<()> {
-    let pane = env::var("TMUX_PANE").context("niles explorer runs in a tmux pane; run `niles`")?;
+    let pane = mux::backend()
+        .current_pane()?
+        .context("niles explorer requires a pane; run `niles`")?;
     // Taken now: once the binary is replaced, Linux reports this process's path as "(deleted)".
     let binary = env::current_exe().context("failed to find niles executable")?;
     let mut explorer = Explorer {
-        pane: TmuxTarget::pane(&pane)?,
+        pane: Target::pane(&pane)?,
         cwd: current_dir_utf8()?,
         tree: Tree::default(),
         list_state: ListState::default(),
@@ -131,7 +125,7 @@ impl Closing {
 }
 
 struct Explorer {
-    pane: TmuxTarget,
+    pane: Target,
     cwd: Utf8PathBuf,
     tree: Tree,
     list_state: ListState,
@@ -178,7 +172,7 @@ impl Explorer {
         if code == KeyCode::Enter && self.pick_menu(MenuInput::Enter) {
             return;
         }
-        let view = |target| tmux::show_in_view(&self.pane, &target);
+        let view = |target| mux::backend().show_in_view(&self.pane, &target);
         match (&mut self.mode, code) {
             (Mode::Browse, KeyCode::Up) => self.tree.up(),
             (Mode::Browse, KeyCode::Down) => self.tree.down(),
@@ -276,7 +270,9 @@ impl Explorer {
             }
             Item::Member(_, _, Member::Lost(id)) => return Ok(Some(format!("{id}: window lost"))),
         };
-        tmux::show_in_view(&self.pane, &target).map(|()| None)
+        mux::backend()
+            .show_in_view(&self.pane, &target)
+            .map(|()| None)
     }
 
     fn draw(&mut self, frame: &mut Frame) {
@@ -347,10 +343,10 @@ fn shown(outcome: Result<Option<String>>) -> Option<String> {
     }
 }
 
-fn finish_project_close(name: &ProjectName, explorer: &TmuxTarget) -> Result<String> {
+fn finish_project_close(name: &ProjectName, explorer: &Target) -> Result<String> {
     // Before the session goes, so its client never moves to another session.
-    tmux::close_view(explorer)?;
-    tmux::kill_session(&name.session()?)?;
+    mux::backend().close_view(explorer)?;
+    mux::backend().kill_session(&name.session()?)?;
     Ok(format!("closed {}", name.as_str()))
 }
 

@@ -193,12 +193,10 @@ impl Lab {
     }
 
     pub(crate) fn niles(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_niles"));
+        let mut command = niles_bare(&self.workspace, &niles_home(&self.workspace));
         command
             .args(args)
-            .current_dir(&self.workspace)
             .env("PATH", path_with_bin(&self.bin))
-            .env("HOME", niles_home(&self.workspace))
             .env("TMUX", self.server.tmux_env());
         command
     }

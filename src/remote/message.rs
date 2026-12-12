@@ -1,7 +1,7 @@
 use super::chat::Lookup;
 use super::oidc::Principal;
 use super::{ApiError, blocking, push};
-use crate::tmux::{self, TmuxTarget};
+use crate::mux::{self, Target};
 use anyhow::{Result, ensure};
 use axum::Json;
 use axum::http::StatusCode;
@@ -57,10 +57,14 @@ pub(super) async fn send(
         let Some(session) = lookup()? else {
             return Ok(StatusCode::NOT_FOUND);
         };
-        Ok(match deliver(session, message, sender, tmux::send_line)? {
-            Delivery::Sent => StatusCode::OK,
-            Delivery::PaneUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-        })
+        Ok(
+            match deliver(session, message, sender, |target, text| {
+                mux::backend().send_line(target, text)
+            })? {
+                Delivery::Sent => StatusCode::OK,
+                Delivery::PaneUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            },
+        )
     })
     .await?)
 }
@@ -75,7 +79,7 @@ pub(super) fn deliver(
     session: super::chat::Chat,
     message: Message,
     sender: Option<Sender>,
-    paste: impl FnOnce(&TmuxTarget, &str) -> Result<()>,
+    paste: impl FnOnce(&Target, &str) -> Result<()>,
 ) -> Result<Delivery> {
     let origin = match (sender, message.sender_device) {
         (Some(sender), Some(device)) => Some((
@@ -97,7 +101,7 @@ pub(super) fn deliver(
         )),
         None => None,
     };
-    // Publish the receipt before pasting, and release the observer lock during tmux I/O.
+    // Publish the receipt before pasting, and release the observer lock during pane I/O.
     let result = paste(&pane, &message.text.0);
     if result.is_err()
         && let Some((id, observer)) = receipt

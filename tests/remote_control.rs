@@ -152,7 +152,7 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
     assert!(
         server
             .status("PUT", "/api/projects/api/session", "", 409)
-            .contains("Tmux session name held by a foreign session")
+            .contains("Project session belongs to another directory")
     );
     server.status("DELETE", "/api/projects/api/session", "", 404);
     assert!(!env.tmux_log().contains("kill-session"));

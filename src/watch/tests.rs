@@ -2,12 +2,12 @@ use super::cadence::{Cadence, Delay, Recheck};
 use super::checkin::Checkin;
 use super::trust::claude_prompt;
 use super::{Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins, tick};
+use crate::mux::Target;
 use crate::store::{self, atomic_write};
 use crate::telemetry::{ResolvedSession, SessionState};
 use crate::test_support::{
     self, TempDir, assert_err_contains, at, temp_dir, temp_test_path, write_worker_meta,
 };
-use crate::tmux::TmuxTarget;
 use crate::wait::cursor;
 use crate::worker::{self, WorkerSnapshot, worker_snapshot};
 use anyhow::{Result, bail};
@@ -15,6 +15,7 @@ use camino::Utf8PathBuf;
 use chrono::{DateTime, Utc};
 use std::fs;
 use std::sync::atomic::AtomicBool;
+use std::thread;
 use std::time::Duration;
 
 mod batch;
@@ -55,8 +56,8 @@ impl Sink for RecordingSink {
             None => worker::worker_session(worker, now),
         }
     }
-    fn has_draft(&mut self) -> bool {
-        self.typed
+    fn has_draft(&mut self) -> Result<bool> {
+        Ok(self.typed)
     }
     fn nudge(&mut self, text: &str) -> Result<()> {
         self.attempts.push(text.to_owned());
@@ -67,8 +68,8 @@ impl Sink for RecordingSink {
         Ok(())
     }
 
-    fn capture_visible(&mut self, target: &TmuxTarget) -> Result<String> {
-        self.captures.push(target.as_str().to_owned());
+    fn capture_visible(&mut self, target: &Target) -> Result<String> {
+        self.captures.push(target.to_string());
         if self.capture_failure {
             bail!("stub worker pane vanished");
         }
@@ -135,6 +136,19 @@ fn status(workspace: &camino::Utf8Path, id: &str) -> String {
     fs::read_to_string(worker_dir(workspace, id).join("status.log")).unwrap()
 }
 
+// Hold the log as close does. A watcher write must wait for the release.
+fn during_close(dir: &camino::Utf8Path, write: impl FnOnce() + Send) {
+    let log = fs::File::open(dir.join("status.log")).unwrap();
+    log.lock().unwrap();
+    let len = log.metadata().unwrap().len();
+    thread::scope(|scope| {
+        scope.spawn(write);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(log.metadata().unwrap().len(), len, "write bypassed the lock");
+        drop(log);
+    });
+}
+
 const WINDOW: &str = "working: launch\n";
 const DONE: &str = "done: shipped\n";
 
@@ -163,7 +177,9 @@ fn workspace_trust_follows_the_worker_and_checkin_lifecycle() {
         screen: claude_prompt(&root),
         ..RecordingSink::default()
     };
-    tick(&root, now, &mut memory, &mut sink, &running()).unwrap();
+    during_close(&armed_dir, || {
+        tick(&root, now, &mut memory, &mut sink, &running()).unwrap();
+    });
     let blocked = |id| {
         format!(
             "blocked: workspace trust confirmation needs operator action in worker pane \
@@ -450,7 +466,7 @@ fn a_checkin_rearmed_during_delivery_is_left_alone() {
         // A new dispatch lands while the old tick is delivering.
         let fresh = armed_checkin(300, fresh_len as u64, at(plan_at));
         fresh.write(&dir).unwrap();
-        apply(&plan, &mut memory, &mut sink, &running());
+        apply(&plan, &mut memory, &mut sink, at(plan_at), &running()).unwrap();
         assert_eq!(Checkin::read(&dir).unwrap(), Some(fresh), "{sink:?}");
         if !report.is_empty() {
             assert!(

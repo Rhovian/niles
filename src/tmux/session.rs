@@ -1,7 +1,10 @@
-use super::{SessionName, TmuxTarget, WindowPresence, run, session_output, target};
+use super::{
+    LeadStart, SessionName, TmuxTarget, Window, WindowPresence, run, session_output, target,
+};
 use crate::{
     agent_window::shell_quote,
     theme::{StyleKey, StyleRender, Theme},
+    util::executable,
 };
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
@@ -19,12 +22,11 @@ pub(crate) fn project_session(session: &SessionName) -> Result<Option<String>> {
     if !has_session(session)? {
         return Ok(None);
     }
-    let name = target::exact(session.as_str());
     let Some(tag) = session_output(&[
         "display",
         "-p",
         "-t",
-        &format!("{name}:"),
+        TmuxTarget::session(session).as_str(),
         "#{@niles-project}",
     ])?
     else {
@@ -39,17 +41,12 @@ pub(crate) fn lead_running(session: &SessionName) -> Result<bool> {
     Ok(super::window_presence_in(session, "niles")? == WindowPresence::Live)
 }
 
-pub(crate) struct Window {
-    pub index: u32,
-    pub name: String,
-}
-
 pub(crate) fn windows(session: &SessionName) -> Result<Option<Vec<Window>>> {
-    let target = format!("{}:", target::exact(session.as_str()));
+    let target = TmuxTarget::session(session);
     let Some(output) = session_output(&[
         "list-windows",
         "-t",
-        &target,
+        target.as_str(),
         "-F",
         "#{window_index}\t#{window_name}",
     ])?
@@ -99,24 +96,18 @@ pub(crate) fn configure_status(session: &SessionName, theme: &Theme) -> Result<(
 
 /// A status-format job that runs `niles status <line>`.
 pub(super) fn status_command(line: &str) -> Result<String> {
-    let quoted = shell_quote(&executable()?).replace('#', "##");
+    let quoted = shell_quote(executable()?.as_str()).replace('#', "##");
     Ok(format!("#({quoted} status {line})"))
 }
 
 pub(super) fn set_options(session: &SessionName, options: &[(&str, &str)]) -> Result<()> {
-    let target = format!("{}:", target::exact(session.as_str()));
+    let target = TmuxTarget::session(session);
     let args = options
         .iter()
         .flat_map(|&(option, value)| [";", "set-option", "-t", target.as_str(), option, value])
         .skip(1)
         .collect::<Vec<_>>();
     run(&args)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum LeadStart {
-    Attended,
-    Unattended,
 }
 
 pub(crate) fn open_session(session: &SessionName, path: &Utf8Path, start: LeadStart) -> Result<()> {
@@ -152,7 +143,7 @@ pub(crate) fn open_session(session: &SessionName, path: &Utf8Path, start: LeadSt
                     "new-window",
                     "-d",
                     "-t",
-                    &format!("{}:", target::exact(name)),
+                    TmuxTarget::session(session).as_str(),
                     "-n",
                     "niles",
                     "-c",
@@ -184,7 +175,7 @@ pub(crate) fn open_session(session: &SessionName, path: &Utf8Path, start: LeadSt
                 ";",
                 "set-option",
                 "-t",
-                &format!("{}:", target::exact(name)),
+                TmuxTarget::session(session).as_str(),
                 "@niles-project",
                 path.as_str(),
                 ";",
@@ -198,14 +189,6 @@ pub(crate) fn open_session(session: &SessionName, path: &Utf8Path, start: LeadSt
         )?,
     }
     Ok(())
-}
-
-pub(super) fn executable() -> Result<String> {
-    Ok(env::current_exe()
-        .context("failed to find niles executable")?
-        .to_str()
-        .context("niles executable path is not UTF-8")?
-        .to_owned())
 }
 
 /// Takes the client this process runs in, or the terminal it runs on, to `target`.

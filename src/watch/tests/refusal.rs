@@ -49,7 +49,9 @@ fn terminal_normal_and_stale_completions_disarm_and_nudge_once() {
         let project = setup(label, failure, timestamp);
         let mut memory = WatchMemory::at_start(&worker_snapshot(&project).unwrap());
         let mut sink = RecordingSink::default();
-        tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();
+        during_close(&worker_dir(&project, "impl"), || {
+            tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();
+        });
         assert_eq!(status(&project, "impl"), status_line, "{label}");
         assert_eq!(sink.sent, [nudge], "{label}");
         assert_eq!(

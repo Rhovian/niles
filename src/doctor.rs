@@ -32,9 +32,10 @@ pub(crate) fn doctor(selection: Option<&SetupSelection>) -> Result<()> {
 }
 
 fn print_setup(workspace: &Utf8Path, selection: Option<&SetupSelection>) -> Result<()> {
-    match find_on_path("tmux") {
-        Some(path) => println!("tmux: {}", version_line(&path, "-V")),
-        None => println!("tmux: not found on PATH"),
+    let binary = crate::mux::backend().binary();
+    match find_on_path(binary) {
+        Some(path) => println!("{binary}: {}", version_line(&path, "-V")),
+        None => println!("{binary}: not found on PATH"),
     }
 
     let Some(manifest) = workspace_manifest::load(workspace, selection)? else {

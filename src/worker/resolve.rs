@@ -1,17 +1,16 @@
 use super::meta::{WorkerMeta, read_meta_if_exists};
 use super::validation::validate_id;
-use crate::tmux::{self, TargetState, WindowTarget};
+use crate::mux::{self, TargetState, WindowTarget};
 use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::Utf8PathBuf;
 
 pub(super) fn window_state(meta: &WorkerMeta) -> TargetState {
-    match WindowTarget::parse(&meta.window) {
-        Ok(target) => tmux::target_state(&target, &meta.project, &meta.id),
-        Err(err) => TargetState::Unknown {
+    WindowTarget::parse(&meta.window)
+        .and_then(|target| mux::backend().target_state(&target, &meta.project, &meta.id))
+        .unwrap_or_else(|err| TargetState::Unknown {
             error: format!("{err:#}"),
-        },
-    }
+        })
 }
 
 pub(crate) fn resolve_worker(id: &str) -> Result<Utf8PathBuf> {

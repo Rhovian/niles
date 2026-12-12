@@ -13,7 +13,9 @@ mod config;
 mod doctor;
 mod duration;
 mod harness;
+mod herdr;
 mod models;
+mod mux;
 mod projects;
 #[cfg(feature = "remote")]
 mod remote;
@@ -56,6 +58,10 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
+    mux::select(matches!(
+        cli.command,
+        None | Some(CommandName::Setup(_) | CommandName::Remote { .. } | CommandName::Doctor)
+    ))?;
     let selection = || {
         cli.setup
             .as_deref()
@@ -69,6 +75,7 @@ async fn run() -> Result<ExitCode> {
     };
     match cli.command {
         Some(CommandName::Agent { command }) => worker::agent_status::run(command, &mut output)?,
+        Some(CommandName::AgentExit { code }) => agent_window::report_exit(code)?,
         None => projects::explorer::home()?,
         Some(CommandName::Acp { dir, prompt }) => harness::acp::run(&dir, prompt).await?,
         Some(CommandName::Cancel(args)) => worker::pane::cancel(args.id, &mut output)?,
@@ -83,9 +90,9 @@ async fn run() -> Result<ExitCode> {
         }) => {
             session::run(
                 if keep_skills {
-                    tmux::LeadStart::Unattended
+                    mux::LeadStart::Unattended
                 } else {
-                    tmux::LeadStart::Attended
+                    mux::LeadStart::Attended
                 },
                 agent.as_deref(),
                 launch,

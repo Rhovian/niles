@@ -69,8 +69,8 @@ case "$1" in
       printf 'create window failed: index 1 in use\n' >&2
       exit 1
     fi
-    if [ -n "${META_PATH:-}" ]; then mkdir -p "$META_PATH"; fi
     exit 0 ;;
+  set-option) if [ "${TMUX_FAIL_TAG:-}" = "$5" ]; then echo 'tag failed' >&2; exit 1; fi ;;
   capture-pane)
     if [ "${TMUX_CAPTURE_EMPTY:-}" = 1 ]; then
       exit 0
@@ -137,14 +137,11 @@ impl TestEnv {
     }
 
     pub fn niles(&self, cwd: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_niles"));
+        let mut command = niles_bare(cwd, &self.home);
         command
             .args(args)
-            .current_dir(cwd)
             .env("PATH", path_with_bin(&self.bin))
-            .env("HOME", &self.home)
             .env_remove("NILES_SETUP")
-            .env_remove("NILES_AGENT_DIR")
             .env("TMUX_LOG", &self.tmux_log)
             .env("TMUX", "/tmp/niles-test-tmux,0,0");
         command
@@ -183,6 +180,12 @@ pub fn niles_bare(cwd: &Path, home: &Path) -> Command {
         .current_dir(cwd)
         .env("HOME", home)
         .env_remove("NILES_AGENT_DIR")
+        .env_remove("NILES_BACKEND")
+        .env_remove("HERDR_SOCKET_PATH")
+        .env_remove("HERDR_PANE_ID")
+        .env_remove("HERDR_SESSION")
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("TMUX_PANE")
         .env_remove("TMUX");
     command
 }

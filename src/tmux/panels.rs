@@ -21,14 +21,14 @@ pub(crate) fn open_panel(name: &str, flags: &[&str]) -> Result<WindowTarget> {
         }
     }
     let window = WindowTarget::new(session, name)?;
-    let executable = session::executable()?;
+    let executable = crate::util::executable()?;
     let target = window.target_arg();
     let mut command = vec![
         "respawn-window",
         "-k",
         "-t",
         &target,
-        &executable,
+        executable.as_str(),
         "panel",
         name,
     ];

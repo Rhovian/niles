@@ -10,10 +10,7 @@ use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::{env, fs};
-
-/// The environment variable tmux sets for the pane a process runs in.
-const LEAD_PANE_ENV: &str = "TMUX_PANE";
+use std::fs;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionMeta {
@@ -31,7 +28,7 @@ pub(crate) struct SessionMeta {
     pub created_at: chrono::DateTime<Utc>,
     pub workspace: Utf8PathBuf,
     pub brief: Utf8PathBuf,
-    /// The pane the lead is running in, recorded once from `$TMUX_PANE` at session start.
+    /// The pane the lead is running in, recorded once at session start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_pane: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,7 +65,7 @@ pub(super) fn prepare_manager_session(
         created_at: now,
         workspace: workspace.to_path_buf(),
         brief: path,
-        lead_pane: recorded_lead_pane(),
+        lead_pane: crate::mux::backend().current_pane()?,
         session_link: agents::session_link(agent.family(), &dir),
     };
     Ok(ManagerSession {
@@ -120,7 +117,7 @@ fn session_meta_path(workspace: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
 }
 
 pub(crate) fn live_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
-    let Some(pane) = recorded_lead_pane() else {
+    let Some(pane) = crate::mux::backend().current_pane()? else {
         return Ok(None);
     };
     Ok(latest_lead(workspace)?.filter(|meta| meta.lead_pane.as_deref() == Some(&pane)))
@@ -149,16 +146,6 @@ pub(crate) fn read_session_meta(dir: &Utf8Path) -> Result<Option<SessionMeta>> {
         );
     }
     Ok(meta)
-}
-
-/// `$TMUX_PANE` as tmux set it for the pane this process is running in: a `%N` pane id, which is a
-/// complete tmux target on its own. Absent or empty outside tmux, which is how a session with no
-/// pane of its own is written.
-fn recorded_lead_pane() -> Option<String> {
-    match env::var(LEAD_PANE_ENV) {
-        Ok(pane) if !pane.trim().is_empty() => Some(pane),
-        Ok(_) | Err(_) => None,
-    }
 }
 
 #[cfg(test)]

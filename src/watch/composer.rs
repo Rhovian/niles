@@ -1,6 +1,6 @@
 //! Reads a draft from the cursor's position in the visible pane.
 
-use crate::tmux::CursorPosition;
+use crate::mux::CursorPosition;
 
 pub(crate) fn recognize(screen: &str, cursor: CursorPosition, markers: &[&str]) -> bool {
     if !cursor.visible {

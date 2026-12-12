@@ -1,4 +1,4 @@
-use crate::tmux::{self, TmuxTarget};
+use crate::mux::{self, Target};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::HashMap;
@@ -7,14 +7,14 @@ use std::process::{self, Command, Stdio};
 const START_TIME_TOLERANCE: TimeDelta = TimeDelta::seconds(1);
 
 pub(crate) fn process_activity(
-    target: &TmuxTarget,
+    target: &Target,
     since: Option<DateTime<Utc>>,
 ) -> Result<Option<bool>> {
-    let alive = tmux::pane_alive(target.as_str())?;
+    let alive = mux::backend().pane_alive(target)?;
     let Some(since) = since.filter(|_| alive == Some(true)) else {
         return Ok(alive);
     };
-    let root = tmux::pane_pid(target)?;
+    let root = mux::backend().pane_pid(target)?;
     // etime rounds to seconds; the tolerance favors counting work near a turn boundary.
     // POSIX ps supplies PPIDs and elapsed times, not a descendant query; std::process
     // tracks only our children. https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ps.html

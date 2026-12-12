@@ -61,6 +61,8 @@ fn worker_close_tears_down_worker() {
     assert!(log.contains("kill-window -t =niles:=niles-auth-fix"));
     assert!(!worker_dir.exists());
     let archive_dir = latest_archive_dir(&env.root, "auth-fix");
+    let status = fs::read_to_string(archive_dir.join("status.log")).unwrap();
+    assert_eq!(status, "status\nclosed: auth-fix\n");
     assert_eq!(
         fs::read_to_string(archive_dir.join("final-pane.txt")).unwrap(),
         "final pane\n"

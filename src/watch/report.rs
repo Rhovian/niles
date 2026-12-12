@@ -58,11 +58,10 @@ pub(super) fn report(
         .append(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(wake::status_log_path(&worker.worker_dir))?;
+    status.lock()?;
     if status.metadata()?.len() != worker.log_len {
         return Ok(false);
     }
-    // Worker echo does not take this lock: the length check is optimistic.
-    // https://doc.rust-lang.org/1.89.0/std/io/trait.Write.html#method.write_all
     status.write_all(line.as_bytes())?;
     worker.refresh_log()?;
     Ok(true)

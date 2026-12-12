@@ -25,7 +25,7 @@ pub(crate) fn focus_explorer() -> Result<()> {
 }
 
 pub(crate) fn install_home_bindings() -> Result<()> {
-    let popup = shell_quote(&session::executable()?);
+    let popup = shell_quote(crate::util::executable()?.as_str());
     let condition = format!("#{{==:#{{session_name}},{HOME_SESSION}}}");
     let mut args = vec![
         "bind-key".to_owned(),
@@ -83,7 +83,7 @@ pub(crate) fn open_home(cwd: &Utf8Path) -> Result<SessionName> {
         HOME_SESSION,
         "-c",
         cwd.as_str(),
-        &session::executable()?,
+        crate::util::executable()?.as_str(),
         "explorer",
         ";",
         "set-option",

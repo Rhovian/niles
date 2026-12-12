@@ -6,8 +6,8 @@ use super::{Snapshot, WorkspaceManifest, check, edit, manifest_path, repair};
 use super::{load, save};
 use crate::agents::ModelCatalogue;
 use crate::agents::picker::{self, Choice};
+use crate::mux::LeadStart;
 use crate::projects::onboard;
-use crate::tmux::LeadStart;
 use anyhow::{Context, Result, ensure as require};
 use camino::Utf8Path;
 use std::io::{self, IsTerminal, Write};
@@ -84,7 +84,7 @@ fn ensure(
 fn repair_hint(path: &Utf8Path, source: Option<&SetupFile>) -> String {
     match source {
         Some(file) => format!(
-            "invalid manifest {path}. To repair its model selections, run `niles start --setup {}:{}` from the project in a tmux terminal.",
+            "invalid manifest {path}. To repair its model selections, run `niles start --setup {}:{}` in the project session.",
             file.setup.origin, file.setup.name
         ),
         None => format!(

@@ -70,7 +70,7 @@ fn spawn_in_another_tree_keeps_worker_state_in_workspace() {
 }
 
 #[test]
-fn spawn_outside_tmux_fails_with_guidance_instead_of_inventing_a_session() {
+fn spawn_requires_a_reachable_session_on_the_selected_backend() {
     let env = TestEnv::with_manifest("niles-worker-no-tmux", "claude");
 
     let spawn = env
@@ -82,6 +82,14 @@ fn spawn_outside_tmux_fails_with_guidance_instead_of_inventing_a_session() {
     assert_failure_contains("spawn outside tmux", &spawn, "must run inside tmux");
     let stderr = stderr_of(&spawn);
     assert!(stderr.contains("bare `niles`"), "{stderr}");
+    let disconnected = env
+        .spawn_command("solo", &["auth-fix", "Fix"])
+        .env("NILES_BACKEND", "herdr")
+        .env("HERDR_SOCKET_PATH", env.root.join("missing.sock"))
+        .env("HERDR_PANE_ID", "w1:p1")
+        .output()
+        .unwrap();
+    assert_failure_contains("disconnected Herdr", &disconnected, "missing.sock");
     // Refusing is the point: no window, no session, no worker directory left behind.
     assert!(!state_dir(&env.root).join("worker/auth-fix").exists());
     assert!(!env.tmux_log.exists());

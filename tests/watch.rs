@@ -12,12 +12,14 @@ use std::{fs, path::PathBuf, process::Output};
 ///
 /// The chatter is the point: niles runs tmux from inside the lead's own process, so a call that
 /// inherits stdout would put a line about windows and panes in the middle of the lead's screen.
-/// `capture-pane` and `display-message` are answered silently because their output *is* read.
+/// `capture-pane`, `display` and `display-message` return the values Niles reads.
 const STUB_TMUX: &str = r#"#!/bin/sh
 [ "$1" != -u ] || shift
 printf '%s\n' "$*" >> "$TMUX_LOG"
 case "$1" in
   display-message) printf 'niles-test-session\n'; exit 0 ;;
+  display)
+    if [ "$2" = "-pt" ]; then printf '/tmp/test-socket:%%9\n'; else printf '0 0 1\n'; fi ;;
   list-windows)
     if [ "$2" = "-a" ]; then
       exit 0

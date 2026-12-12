@@ -3,9 +3,9 @@ use super::list::print_json;
 use super::meta::{WorkerMeta, meta_path, report_path};
 use super::resolve::window_state;
 use super::snapshot::worker_snapshot;
+use crate::mux::{Target, TargetState, WindowTarget};
 use crate::skills::SkillName;
 use crate::telemetry::{self, Buckets, SessionState};
-use crate::tmux::{TargetState, TmuxTarget, WindowTarget};
 use crate::util::{current_dir_utf8, parse_timestamp_id};
 use crate::{session, store};
 use anyhow::{Context, Result, bail};
@@ -113,7 +113,7 @@ pub(crate) fn lead_session(
         telemetry::initial_deadline(meta.created_at, None)?,
         now,
         |since| match &meta.lead_pane {
-            Some(pane) => telemetry::process_activity(&TmuxTarget::pane(pane)?, since),
+            Some(pane) => telemetry::process_activity(&Target::pane(pane)?, since),
             None => Ok(Some(false)),
         },
     )
@@ -240,12 +240,13 @@ pub(crate) fn meta_session(
             let target = match &state {
                 TargetState::Live => WindowTarget::parse(&meta.window)?,
                 TargetState::OrphanRecovered { actual } => actual.clone(),
-                TargetState::PaneExited
+                TargetState::LaunchPending { .. }
+                | TargetState::PaneExited
                 | TargetState::WindowDead
                 | TargetState::OrphanGone
                 | TargetState::Unknown { .. } => return Ok(state.liveness()),
             };
-            telemetry::process_activity(&TmuxTarget::window(&target), since)
+            telemetry::process_activity(&Target::window(&target), since)
         },
     )
 }

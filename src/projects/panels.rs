@@ -1,7 +1,7 @@
 use super::registry::{self, ProjectName};
 use crate::theme::{StyleRender, Theme};
 use crate::worker::usage::{self, SessionUsage};
-use crate::{session, tmux};
+use crate::{mux, session};
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use ratatui::style::Style;
@@ -38,19 +38,19 @@ impl Panel {
 }
 
 /// Shows `panel` in its window, replacing whatever that window showed.
-pub(crate) fn open(panel: Panel) -> Result<tmux::WindowTarget> {
+pub(crate) fn open(panel: Panel) -> Result<mux::WindowTarget> {
     match &panel {
         Panel::Telemetry { range } => {
             let range = range
                 .to_possible_value()
                 .context("every range has a --range value")?;
-            tmux::open_panel(panel.name(), &["--range", range.get_name()])
+            mux::backend().open_panel(panel.name(), &["--range", range.get_name()])
         }
-        Panel::Config { project: None } => tmux::open_panel(panel.name(), &[]),
+        Panel::Config { project: None } => mux::backend().open_panel(panel.name(), &[]),
         Panel::Config {
             project: Some(name),
-        } => tmux::open_panel(panel.name(), &["--project", name.as_str()]),
-        Panel::Help => tmux::open_panel(panel.name(), &[]),
+        } => mux::backend().open_panel(panel.name(), &["--project", name.as_str()]),
+        Panel::Help => mux::backend().open_panel(panel.name(), &[]),
     }
 }
 
@@ -68,20 +68,12 @@ pub(crate) fn render(panel: Panel) -> Result<()> {
 
 /// The project's workers, and its lead while it runs.
 pub(super) fn open_sessions(entry: &registry::Entry) -> Result<Vec<SessionUsage>> {
-    let lead = if lead_running(entry)? {
+    let lead = if entry.has_live_session()? {
         session::latest_lead(&entry.path)?
     } else {
         None
     };
     usage::collect(&entry.path, lead)
-}
-
-fn lead_running(entry: &registry::Entry) -> Result<bool> {
-    let session = entry.name.session()?;
-    Ok(
-        tmux::project_session(&session)?.as_deref() == Some(entry.path.as_str())
-            && tmux::lead_running(&session)?,
-    )
 }
 
 struct Cell {

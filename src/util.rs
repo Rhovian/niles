@@ -11,6 +11,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::{env, fs};
 
+pub(crate) fn executable() -> Result<Utf8PathBuf> {
+    utf8_path(env::current_exe()?, "niles executable")
+}
+
 /// Clears repository-routing environment variables while retaining operator credential config.
 pub(crate) fn git_command() -> Command {
     let mut command = Command::new("git");
@@ -144,19 +148,50 @@ pub(crate) fn dated_directories(
     Ok(directories)
 }
 
-pub fn append_line(path: &Utf8Path, line: &str) -> Result<()> {
-    let context = || format!("failed to append to {path}");
+fn append_record(path: &Utf8Path, line: &str) -> Result<(fs::File, String)> {
     let mut file = fs::OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .with_context(context)?;
-    if needs_leading_newline(&mut file).with_context(context)? {
-        file.write_all(b"\n").with_context(context)?;
+        .open(path)?;
+    // O_APPEND chooses the end at write time. Keep it stable from the
+    // newline and capacity checks through the write, including teardown.
+    // https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.lock
+    file.lock()?;
+    let mut record = format!("{line}\n");
+    if needs_leading_newline(&mut file)? {
+        record.insert(0, '\n');
     }
-    writeln!(file, "{line}").with_context(context)
+    Ok((file, record))
+}
+
+pub fn append_line(path: &Utf8Path, line: &str) -> Result<()> {
+    let context = || format!("failed to append to {path}");
+    let (mut file, record) = append_record(path, line).with_context(context)?;
+    file.write_all(record.as_bytes()).with_context(context)
+}
+
+// A live log is append-only. Even temporary padding changes the offsets
+// used by wait and the watcher. Probe growth at the same offset on the
+// same volume without copying the log or touching its readers and writers.
+// https://docs.rs/tempfile/3.27.0/tempfile/fn.tempfile_in.html
+pub(crate) fn append_on_success<T>(
+    path: &Utf8Path,
+    line: &str,
+    action: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let context = || format!("failed to append to {path}");
+    let (mut file, record) = append_record(path, line).with_context(context)?;
+    let dir = path.parent().context("log has no parent directory")?;
+    let mut probe = tempfile::tempfile_in(dir).with_context(context)?;
+    probe.seek(SeekFrom::Start(file.metadata()?.len()))?;
+    probe.write_all(record.as_bytes()).with_context(context)?;
+    probe.sync_data().with_context(context)?;
+    let value = action()?;
+    drop(probe);
+    file.write_all(record.as_bytes()).with_context(context)?;
+    Ok(value)
 }
 
 pub fn render_template(template: &str, replacements: &[(&str, &str)]) -> String {

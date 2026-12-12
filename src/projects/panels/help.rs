@@ -1,5 +1,5 @@
+use crate::mux;
 use crate::theme::{State, StyleKey, Theme};
-use crate::tmux;
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -12,14 +12,13 @@ mod splash;
 
 const FIRST_RUN: &str = "niles
 
-Coordinates coding agents from different model families in tmux.
+Coordinates coding agents from different model families.
 
 Get started
   r    register a project directory, in the explorer on the left
   ↵    show the selected project’s actions
 
-With tmux.bindings enabled, M-\\ toggles explorer/view focus.
-Detach home from the explorer with prefix d (Ctrl-b d by default).
+{navigation}
 
 Key bindings for the home view: https://github.com/Rhovian/niles/blob/main/docs/setup.md
 ";
@@ -35,8 +34,7 @@ const KEYS: &str = "Click a project or worker for its actions. In the menu,
 
   {running} running   {waiting} waiting
 
-With tmux.bindings enabled, M-[ M-] M-; M-' cycle from any pane.
-M-\\ toggles explorer/view focus; detach home from the explorer with prefix d.
+{navigation}
 ";
 
 pub(super) fn run(first_run: bool, theme: &Theme) -> Result<()> {
@@ -50,7 +48,7 @@ pub(super) fn run(first_run: bool, theme: &Theme) -> Result<()> {
                 && key.kind == KeyEventKind::Press
                 && key.code == KeyCode::Esc
             {
-                tmux::focus_explorer()?;
+                mux::backend().focus_explorer()?;
             }
         }
     })();
@@ -63,6 +61,14 @@ fn help_text(first_run: bool, theme: &Theme) -> Text<'static> {
     Text::from(
         source
             .lines()
+            .flat_map(|line| {
+                let text = if line == "{navigation}" {
+                    mux::backend().help(first_run)
+                } else {
+                    line
+                };
+                text.split('\n')
+            })
             .map(|line| match line {
                 "niles" | "Get started" => Line::styled(line, theme.style(StyleKey::Heading)),
                 "  {running} running   {waiting} waiting" => {
