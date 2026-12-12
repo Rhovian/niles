@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "eventsource": "4.1.0",
     "marked": "18.1.1",
     "oauth4webapi": "3.8.6",
