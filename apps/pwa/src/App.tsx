@@ -38,22 +38,26 @@ export function App({ signInError }: { signInError?: string }) {
   const onStatus = useCallback((status: Session) => {
     if (currentHostId !== undefined) hostStatus(currentHostId, status);
   }, [currentHostId, hostStatus]);
-  useEffect(() => {
-    const match = items.find(({ host, session }) => qualified(host, session.id) === selected);
-    const project = match && qualified(match.host, match.session.project);
-    if (project) {
-      setActive(project); localStorage.setItem('niles.activeProject', project);
-      setSelected(undefined); window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    }
-  }, [hosts, selected]);
-  const openProject = (host: Host, project: string) => {
+  const openProject = (host: Host, project: string, id?: string) => {
     setTelemetry(false);
     const name = qualified(host, project);
-    setWorker(undefined);
+    setWorker(id ? { host, project, id } : undefined);
     setActive(name); localStorage.setItem('niles.activeProject', name);
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     setSelected(undefined); setMenu(false); setHelp(false);
   };
+  useEffect(() => {
+    if (!selected) return;
+    if (current) return openProject(current.host, current.session.project);
+    for (const host of hosts) {
+      if (host.state !== 'ready') continue;
+      for (const project of host.projects) {
+        const member = project.workers.filter(isReadableWorker).find(item =>
+          qualified(host, `${project.name}/${item.id}`) === selected);
+        if (member) return openProject(host, project.name, member.id);
+      }
+    }
+  }, [hosts, selected]);
   const workerHost = hosts.find(host => host.id === worker?.host.id);
   const member = workerHost?.state === 'ready' ? workerHost.projects.find(project => project.name === worker?.project)?.workers.filter(isReadableWorker).find(item => item.id === worker?.id) : undefined;
   const compatible = hosts.some(host => host.state === 'ready');
@@ -71,7 +75,7 @@ export function App({ signInError }: { signInError?: string }) {
         {host.state === 'ready' ? <Navigation prefix={hostPrefix(host)} projects={host.projects}
           selected={host.projects.find(project => qualified(host, project.name) === active)?.name}
           refresh={refresh} openProject={name => openProject(host, name)}
-          openWorker={(project, id) => { openProject(host, project); setWorker({ host, project, id }); }} /> :
+          openWorker={(project, id) => openProject(host, project, id)} /> :
           host.state === 'loading' ? <p>Connecting…</p> : null}
         {host.state === 'ready' && host.projects.length === 0 && <p class="empty">No registered projects.</p>}
       </section>)}

@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-mod acp;
+pub(super) mod acp;
 mod native;
 
 trait Fixture {

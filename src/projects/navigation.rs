@@ -5,6 +5,7 @@ use crate::telemetry::SessionState;
 use crate::worker::usage::SessionUsage;
 use crate::{session, tmux, worker};
 use anyhow::Result;
+use camino::Utf8PathBuf;
 use serde::{Serialize, Serializer};
 
 #[derive(Serialize)]
@@ -46,24 +47,37 @@ enum AgentState {
 }
 
 pub(crate) fn collect_for(allows: impl Fn(&str) -> bool) -> Result<Vec<Project>> {
-    Ok(records(allows)?
+    Ok(records(allows, |_| {})?
         .into_iter()
         .map(|(project, _)| project)
         .collect())
 }
 
 pub(crate) fn sessions_for(allows: impl Fn(&str) -> bool) -> Result<Vec<ForegroundSession>> {
-    records(allows)?
+    records(allows, |_| {})?
         .into_iter()
         .filter_map(|(_, session)| session.transpose())
         .collect()
 }
 
-pub(crate) fn push_sessions() -> Result<Vec<ForegroundSession>> {
-    Ok(records(|_| true)?
-        .into_iter()
-        .flat_map(|(_, session)| session.into_iter().flatten())
-        .collect())
+pub(crate) struct WorkerAttention {
+    pub project: String,
+    pub id: String,
+    pub dir: Utf8PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct PushSessions {
+    pub leads: Vec<ForegroundSession>,
+    pub workers: Vec<WorkerAttention>,
+}
+
+pub(crate) fn push_sessions() -> Result<PushSessions> {
+    let mut sessions = PushSessions::default();
+    for (_, lead) in records(|_| true, |worker| sessions.workers.push(worker))? {
+        sessions.leads.extend(lead.into_iter().flatten());
+    }
+    Ok(sessions)
 }
 
 pub(crate) fn usage(
@@ -79,7 +93,10 @@ pub(crate) fn usage(
 }
 
 type Record = (Project, Result<Option<ForegroundSession>>);
-fn records(allows: impl Fn(&str) -> bool) -> Result<Vec<Record>> {
+fn records(
+    allows: impl Fn(&str) -> bool,
+    mut attention: impl FnMut(WorkerAttention),
+) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for entry in registry::entries()?
         .into_iter()
@@ -116,6 +133,13 @@ fn records(allows: impl Fn(&str) -> bool) -> Result<Vec<Record>> {
             if let Some(windows) = &windows {
                 let record = worker::usage::meta_session(&meta, chrono::Utc::now())?;
                 working |= record.state == SessionState::Working;
+                if record.state == SessionState::NeedsAttention {
+                    attention(WorkerAttention {
+                        project: entry.name.as_str().to_owned(),
+                        id: snapshot.id.clone(),
+                        dir: snapshot.worker_dir,
+                    });
+                }
                 let lost = !windows.iter().any(|window| {
                     meta.window == format!("{}:{}", entry.name.as_str(), window.name)
                 });

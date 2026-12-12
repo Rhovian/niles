@@ -1,7 +1,7 @@
 use crate::config::user::Access::{self, Operate, Read};
 use crate::projects::lifecycle::{self, Closed, Start, Stop};
 use crate::projects::{navigation, status};
-use crate::remote::chat::{Chat, find_worker};
+use crate::remote::chat::{Chat, find_worker, with_worker_input};
 use crate::remote::message::Delivery;
 use crate::remote::oidc::Grants;
 use crate::remote::{Session, blocking, feed, message};
@@ -161,7 +161,12 @@ impl LeadTools {
         Parameters(input): Parameters<Worker>,
     ) -> ToolResult {
         for_project(&context, input.project, Read, move |project| {
-            with_worker_chat(project, &input.worker_id, snapshot)
+            with_chat(
+                project,
+                find_worker(project, &input.worker_id)?,
+                "Unknown worker",
+                snapshot,
+            )
         })
         .await
     }
@@ -185,7 +190,11 @@ impl LeadTools {
         Parameters(input): Parameters<WorkerMessage>,
     ) -> ToolResult {
         for_project(&context, input.project, Operate, move |project| {
-            with_worker_chat(project, &input.worker_id, |chat| send(chat, input.text))
+            with_worker_input(project, &input.worker_id, |chat| {
+                with_chat(project, chat, "Unknown worker", |chat| {
+                    send(chat, input.text)
+                })
+            })
         })
         .await
     }
@@ -251,19 +260,6 @@ fn with_lead_chat(
         .map(Chat::lead)
         .transpose()?;
     with_chat(project, chat, "No running lead session", operation)
-}
-
-fn with_worker_chat(
-    project: &str,
-    id: &str,
-    operation: impl FnOnce(Chat) -> Result<CallToolResult>,
-) -> Result<CallToolResult> {
-    with_chat(
-        project,
-        find_worker(project, id)?,
-        "Unknown worker",
-        operation,
-    )
 }
 
 fn with_chat(

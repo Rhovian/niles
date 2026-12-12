@@ -72,6 +72,13 @@ the client percent-encodes session IDs in URL path segments.
   replaces selected-session metadata and must match the stream's session ID.
   EventSource owns reconnection; bounded snapshots avoid a cursor retention and
   restart protocol. Unchanged Markdown bubbles are memoized by text.
+- For operators, snapshots include an optional `permissions` array. Each `permissions`
+  event replaces the whole array. Each entry has an opaque `instance`, a `title` and
+  ordered `options` with `name` and `kind`. All fields except the arrays are strings.
+  Preserve option order and clear missing permissions on reconnect.
+- `POST /api/sessions/:id/permission` takes the displayed `instance` and an `answer`.
+  Send the zero-based option position as in `{"Selected":0}`, or `"Cancelled"`. The API returns
+  200 on success, 409 for stale requests and 422 for unknown options.
 - `POST /api/sessions/:id/message`, JSON `{text: string}` → **200** when accepted
   (body ignored; mock returns `{}`). Text must be nonempty. Optimistic bubbles
   enter one displayed timeline in send order. HTTP 200 changes their status to
@@ -93,8 +100,9 @@ the client percent-encodes session IDs in URL path segments.
   new windows use that URL. Invalid payloads still show a generic visible notification.
 
 
-- `GET /api/projects/:project/workers/:id/events` and `POST .../message` use the
-  session chat schemas and limits; worker SSE emits snapshot/turn, without status.
+- `GET /api/projects/:project/workers/:id/events`, `POST .../message` and `POST .../permission`
+  use the session chat schemas and limits. Worker SSE omits status. Worker notification
+  links use `project/worker-id` as the session ID.
   Lost workers have readable transcripts; sending returns 503. Unknown IDs return 404.
 - `PUT /api/projects/:project/session` starts the saved manifest's entry skill,
   bypassing the skill picker. Already running returns 200. Start returns 409 with one

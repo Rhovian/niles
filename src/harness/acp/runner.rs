@@ -1,15 +1,16 @@
-use super::{Config, Control, prepare_socket, view::View};
+use super::{Config, Control, DecisionResult, Permission, prepare_socket, view::View};
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
 use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
 use crate::wait::cursor::open_lock_file;
 use crate::{agents, store, util};
 use agent_client_protocol as sdk;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use blocking::Unblock;
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::{AsyncBufReadExt, StreamExt, future, io::BufReader};
 use sdk::schema::ProtocolVersion;
 use sdk::v1::{ConnectionTo, Responder, schema as acp};
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs;
 use std::future::Future;
@@ -25,6 +26,7 @@ use tokio::time::timeout;
 type PromptFuture = Pin<Box<dyn Future<Output = sdk::Result<acp::PromptResponse>> + Send>>;
 enum Event {
     Update(acp::SessionNotification),
+    Withdraw(acp::CancelRequestNotification),
     Auth(Result<()>),
     Elicitation(
         acp::CreateElicitationRequest,
@@ -35,6 +37,14 @@ enum Event {
         Responder<acp::RequestPermissionResponse>,
     ),
 }
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply<'a> {
+    Input(InputDisposition),
+    Permissions(Vec<&'a Permission>),
+    Decision(DecisionResult),
+}
+
 struct SocketPath(Utf8PathBuf);
 impl Drop for SocketPath {
     fn drop(&mut self) {
@@ -71,6 +81,7 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
     );
     let (events, incoming) = mpsc::unbounded_channel();
     let updates = events.clone();
+    let withdrawals = events.clone();
     let auth = events.clone();
     let questions = events.clone();
     let client = sdk::Client
@@ -79,6 +90,14 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
             async move |message: acp::SessionNotification, _| {
                 updates
                     .send(Event::Update(message))
+                    .map_err(sdk::Error::into_internal_error)
+            },
+            sdk::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |message: acp::CancelRequestNotification, _| {
+                withdrawals
+                    .send(Event::Withdraw(message))
                     .map_err(sdk::Error::into_internal_error)
             },
             sdk::on_receive_notification!(),
@@ -156,6 +175,10 @@ impl Runner {
                     .elicitation(request, responder, self.prompt.is_some())
             }
             Event::Update(update) => self.view.notification(update),
+            Event::Withdraw(cancel) => self
+                .view
+                .answer(serde_json::to_string(&cancel.request_id)?, None)
+                .map(drop),
             Event::Auth(auth) => {
                 auth?;
                 self.authenticated = true;
@@ -283,7 +306,7 @@ impl Runner {
                     let (control, reply) = command?;
                     match control {
                         Ok(control) => self.control(control, Some(reply)).await?,
-                        Err(err) => send_reply(Some(reply), Err(err)).await?,
+                        Err(err) => send_reply(Some(reply), Err(err))?,
                     }
                 }
                 line = input.next() => match line {
@@ -381,7 +404,7 @@ impl Runner {
                 Control::Prompt(text) => {
                     if self.prompt.is_some() {
                         self.queue.push_back(text);
-                        return Ok(InputDisposition::Queued);
+                        return Ok(Reply::Input(InputDisposition::Queued));
                     }
                     self.start(text)?;
                 }
@@ -397,7 +420,15 @@ impl Runner {
                     println!("Cancel requested; waiting for cancellation confirmation.");
                 }
                 Control::Answer { id, answer } => self.view.answer_question(&id, answer)?,
-                Control::Permission { id, answer } => self.view.answer(&id, answer)?,
+                Control::Permissions => return Ok(Reply::Permissions(self.view.permissions())),
+                Control::Decide(decision) => {
+                    return Ok(Reply::Decision(self.view.decide(decision)?));
+                }
+                Control::Permission { id, answer } => match self.view.answer(id, Some(answer))? {
+                    DecisionResult::Answered => (),
+                    DecisionResult::Stale => bail!("permission is no longer pending"),
+                    DecisionResult::UnknownOption => bail!("unknown permission option"),
+                },
                 Control::Resume(session) => {
                     ensure!(
                         self.prompt.is_none(),
@@ -410,10 +441,10 @@ impl Runner {
                     self.load().await?;
                 }
             }
-            Ok(InputDisposition::Unconfirmed)
+            Ok(Reply::Input(InputDisposition::Unconfirmed))
         }
         .await;
-        send_reply(reply, result).await
+        send_reply(reply, result)
     }
 }
 async fn read_control(stream: UnixStream) -> (Result<Control>, OwnedWriteHalf) {
@@ -426,12 +457,19 @@ async fn read_control(stream: UnixStream) -> (Result<Control>, OwnedWriteHalf) {
     .await;
     (result, output)
 }
-async fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<InputDisposition>) -> Result<()> {
+fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<Reply<'_>>) -> Result<()> {
     if let Some(mut reply) = reply {
-        let result: Result<InputDisposition, String> = result.map_err(|err| format!("{err:#}"));
-        if let Err(err) = reply.write_all(&serde_json::to_vec(&result)?).await {
-            eprintln!("ACP command reply: {err}");
-        }
+        let result: Result<Reply<'_>, String> = result.map_err(|err| format!("{err:#}"));
+        // Snapshot while the responder is borrowed. A stalled reader must not
+        // block another client's answer or cancellation in the window.
+        let bytes = serde_json::to_vec(&result)?;
+        drop(tokio::spawn(async move {
+            match timeout(Duration::from_secs(10), reply.write_all(&bytes)).await {
+                Ok(Ok(())) => (),
+                Ok(Err(err)) => eprintln!("ACP command reply: {err}"),
+                Err(_) => eprintln!("ACP command reply timed out"),
+            }
+        }));
     } else if let Err(err) = result {
         eprintln!("ACP command: {err:#}");
     }

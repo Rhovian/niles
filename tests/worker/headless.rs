@@ -1,7 +1,8 @@
 use super::support::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::process::{Child, Stdio};
 use std::thread;
@@ -45,7 +46,7 @@ for line in sys.stdin:
             update('AUTH_PARTIAL')
             send(dict(method='_auth/status_update',params=dict(authStatus=dict(kind='api_key'))))
         elif text=='approval':
-            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='Owned test command'),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
+            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='x'*1048576),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
         elif text=='request-scoped':
             send(dict(id=105,method='elicitation/create',params=dict(mode='form',requestId=prompt,message='Configure',requestedSchema=dict(type='object',properties={}))))
         elif text=='question':
@@ -219,6 +220,13 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         1
     );
     let _partial_client = UnixStream::connect(socket_dir.join("rpc")).unwrap();
+    let mut stalled = UnixStream::connect(socket_dir.join("rpc")).unwrap();
+    stalled.write_all(br#"{"method":"permissions"}"#).unwrap();
+    stalled.shutdown(Shutdown::Write).unwrap();
+    stalled
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stalled.read_exact(&mut [0]).unwrap();
     let approval_started = Instant::now();
     assert_command_success("approval", &env.run(&["approve", "job", "100", "yes"]));
     observed(&dir, |state| {
@@ -236,6 +244,7 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         approval_started.elapsed() < Duration::from_secs(5),
         "a partial socket client stalled approval"
     );
+    drop(stalled);
     let turns: Vec<Value> = fs::read_to_string(dir.join("transcript.jsonl"))
         .unwrap()
         .lines()

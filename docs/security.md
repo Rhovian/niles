@@ -228,7 +228,8 @@ host in same-origin local storage and discards it after sign-in.
 An offline host’s snapshot stays available across launches until the app can reach
 it. The cutover moves legacy push subscription files aside.
 Devices register again with an issuer identity. The push watcher delivers only for projects with a current read or operate
-grant for the stored issuer and subject. Push continues when the browser token expires.
+grant for the stored issuer and subject. Permission notifications require an operate grant.
+Push continues when the browser token expires.
 
 The [remote-setup skill](../skills/remote-setup/SKILL.md) coordinates network grants
 and invokes release deployment as the service user. The helper trusts the chosen
@@ -240,12 +241,23 @@ The relay publishes only the built shell, public release metadata and host manif
 Diagnostics use unauthenticated probes unless an operator provides a short-lived token
 at a hidden prompt for a two-host test. That token goes only to the planned HTTPS
 origin and probes do not follow redirects.
-An operator can instruct the entry agent and
-workers in their granted projects, and so can run commands as the host user.
-It can start a registered project only with its saved manifest, stop it, and close workers. No
-request names a command, argument, skill or path. Message bodies are capped at 16 KiB and can't
-contain ESC or NUL. The API grants no CORS access, and mutations use methods that force a
-preflight. See the [deployment guide](remote.md).
+
+An operator can instruct the entry agent and workers in their granted projects, and so can
+run commands as the host user. They can start a registered project only with its saved
+manifest, stop it, and close workers. Message and permission bodies are capped at 16 KiB.
+Messages cannot contain ESC or NUL. The API grants no CORS access, and mutations use
+methods that force a preflight. See the [deployment guide](remote.md).
+
+A web `operate` grant also lets the holder inspect and answer live headless ACP permission
+requests. A stolen token, a compromised relay or a tricked operator can approve tool execution,
+including choices the adapter remembers for future calls. The host resolves the agent from
+the granted project and chat on each request. The runner binds a fresh random identifier
+to each live responder and its ordered choices. It resolves that identifier and the chosen
+position back to the original ACP request and option IDs, then consumes the responder once.
+Cancellation answers only that request. Withdrawal or ID reuse invalidates the old answer.
+The runner receives chat text as prompt data through its private socket. Web and MCP worker
+messages reserve the worker ID through delivery so a replacement runner cannot interpret a
+paste meant for a native window as a command such as `:approve`. MCP has no permission controls.
 
 ### Remote MCP
 
@@ -286,6 +298,10 @@ without the tailnet. API and relay-host paths, including navigations with query 
 the shell cache; service-worker caches contain no API responses or outgoing messages.
 A meta CSP can't set `frame-ancestors`, and Tailscale
 Serve can't add the header, so this deployment has no clickjacking protection.
+Permission titles and option labels come from the adapter and can contain secrets or
+misrepresent a tool's effects. The app renders them as plain text outside the transcript.
+The prompt excludes raw tool input, output and adapter metadata. Check unclear requests at
+the desk before approving them.
 
 Push payloads carry a session ID, project name, generic reason and the host ID/name supplied
 by the authenticated browser at registration. The browser qualifies session links and notification
@@ -293,14 +309,17 @@ tags with that host ID. All hosts share one private VAPID key and receive the sa
 subscription; compromising any host exposes that shared signing identity. Payloads are encrypted
 for the subscription and signed with VAPID. Waiting transitions and new operator messages
 observed in live lead/solo transcripts notify subscribed devices. Terminal input notifies all devices with a current grant for the project.
+New pending ACP permissions notify operators for entry agents and workers. The notification
+opens the chat and carries no permission text, option or request identifier. A worker link
+uses its project and worker ID, which can name a newer worker by the time it opens.
 The PWA identifies its browser subscription by a SHA-256 endpoint fingerprint, not by sending push
 registration metadata with messages. The host compares that typed fingerprint and the authenticated
 issuer and subject with each stored device when selecting recipients. It excludes that device
 only. An unregistered browser can send messages with an operate grant. Malformed fingerprints
 are request errors; there is no fallback from invalid subscription metadata.
-In-memory receipts correlate pasted text with transcript echoes after trimming surrounding whitespace
-and normalizing CRLF. They are recorded before paste, without holding the observer lock during tmux
-I/O, and removed on a failed send, a matching echo or session exit. No receipt text is sent to devices.
+In-memory receipts correlate sent text with transcript echoes after trimming surrounding whitespace
+and normalizing CRLF. They are recorded before delivery, without holding the observer lock during
+tmux or socket I/O, and removed on a failed send, a matching echo or session exit. No receipt text is sent to devices.
 Niles watcher nudges and known provider-generated user-role envelopes (including interruptions,
 command output, hook metadata and environment context) remain visible in chat but do not count as
 operator messages. These reserved envelope forms are not authenticated operator input. A malformed
@@ -310,7 +329,7 @@ parser positions and OS error codes, never session identifiers, paths or malform
 Delivery failures log the operation and device fingerprint and leave other deliveries
 and the API running; only dead endpoints are pruned.
 Operator pushes contain only a generic reason, never message text.
-Historical messages are skipped when a transcript first becomes readable, including late discovery. Both reasons use the same
+Historical messages are skipped when a transcript first becomes readable, including late discovery. All reasons use the same
 host/session topic and browser tag, replacing queued and displayed notifications for that session.
 Push services see delivery metadata, and a locked phone can show the project and reason.
 Subscriptions are accepted only for Google, Mozilla and Apple push endpoints, so registration

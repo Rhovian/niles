@@ -60,6 +60,10 @@ text is returned. Run matching web/backend releases on every host.
   resending.
 - Phone transcripts hide tool calls and code blocks, including diffs and file contents; the full
   transcript stays at the desk. This is a display filter, not secret redaction.
+- With an `operate` grant, open a headless agent's chat to answer a permission request.
+  Choose an offered option or tap **Cancel** to cancel just that request. A permission
+  notification opens the chat. The title may omit important details, so check at the desk
+  if the action is unclear. Native menus and ACP forms still need the terminal.
 - Tap a worker to read its transcript and message it directly. The entry agent isn't told.
 - Start runs a stopped project with its saved manifest, skipping the skill picker; start it once
   at the desk first to save one. Stop and Close ask for confirmation. Stopping a project with many
