@@ -352,6 +352,14 @@ fn worktree_setup_uses_eof_stdin_and_keeps_spawn_stdout_clean() {
     repo.configure(
         "  setup: 'if read value; then exit 99; fi; echo setup-out; echo setup-err >&2'",
     );
+    let command = repo.spawn_command(
+        "worker",
+        &["--worktree", "fix/x", "--base", "origin/main", "-"],
+    );
+    let rejected = output_with_stdin(command, &vec![b'x'; 131_071]);
+    assert_failure_contains("oversized brief", &rejected, "argument");
+    assert!(!stderr_of(&rejected).contains("setup-err") && !repo.tree.exists());
+    assert!(git(&repo.workspace, &["branch", "--list", "fix/x"]).is_empty());
     let input = repo.env.root.join("input");
     atomic_write(&input, "unexpected input\n").unwrap();
     let output = repo

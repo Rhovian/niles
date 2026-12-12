@@ -370,6 +370,17 @@ fn mobile_text_omits_tools_and_assistant_code_blocks() {
             content: TextBlock::Text { text: text.into() },
         })
     };
+    let brief = "# Niles worker brief\nproject: a\n## Task\n\nb\n\n## Handoff from old (pi)\nL2 command failed \"secret\"\n\n## Task\n\nContinue";
+    assert_eq!(
+        mobile(TextRole::User, brief).as_deref(),
+        Some("# Niles worker brief\nproject: a\n## Task\n\nb\n\n## Task\n\nContinue")
+    );
+    for suffix in ["", "\n## Task\n\nStill part of the task"] {
+        let text = format!(
+            "# Niles worker brief\nreport_file: /w/report.md\n\n## Task\n\nContinue\n## Handoff from QA{suffix}"
+        );
+        assert_eq!(mobile(TextRole::User, &text), Some(text));
+    }
     for code in [
         "```diff\n-secret\n```",
         "~~~~rust\nsecret\n~~~~",

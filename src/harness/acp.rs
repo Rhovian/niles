@@ -19,6 +19,7 @@ use std::time::Duration;
 mod runner;
 mod view;
 pub(crate) use runner::run;
+pub(crate) use view::clean;
 
 #[derive(Serialize, Deserialize)]
 enum Billing {
@@ -160,6 +161,10 @@ pub(crate) fn peek(dir: &Utf8Path, count: usize, output: &mut dyn Write) -> Resu
             Ok(match turn.content {
                 TextBlock::Text { text } => text,
                 TextBlock::ToolUse { name, input } => format!("[tool] {name}: {input}"),
+                TextBlock::CommandOutcome { title, failed } => {
+                    let status = if failed { "failed" } else { "completed" };
+                    format!("[command {status}] {title}")
+                }
             })
         })
         .collect::<Result<Vec<_>>>()?

@@ -22,6 +22,7 @@ impl TryFrom<String> for Message {
 
     fn try_from(text: String) -> Result<Self> {
         ensure!(!text.trim().is_empty(), "a message is required");
+        ensure!(!text.contains('\0'), "message contains NUL");
         Ok(Self(text))
     }
 }
@@ -47,6 +48,10 @@ pub(crate) struct SpawnArgs {
     /// Agent id to launch; defaults to this skill's workspace manifest binding.
     #[arg(short, long)]
     agent: Option<String>,
+    /// Quote up to 16,000 bytes of history from an unclosed worker of another family
+    /// in this workspace. Messages and command lines may contain secrets.
+    #[arg(long, value_name = "ID")]
+    handoff_from: Option<String>,
     /// Run the agent in this directory while Niles tracks it from this workspace.
     #[arg(long, value_name = "PATH", conflicts_with = "worktree")]
     tree: Option<Utf8PathBuf>,
@@ -188,6 +193,7 @@ impl SpawnArgs {
             worker::SpawnTask {
                 label: self.task_label,
                 text: message.0,
+                handoff_from: self.handoff_from,
                 checkin: self.checkin,
             },
             tree,

@@ -63,8 +63,17 @@ for line in sys.stdin:
         else:
             assert m['result']['outcome']==dict(outcome='selected',optionId='yes')
             send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='agent_thought_chunk',content=dict(type='text',text='PRIVATE_THOUGHT')))))
-            send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='tool_call',toolCallId='tool-533',title='Owned tool',rawInput={}))))
-            update('APP');update('ROVED');reply(prompt,dict(stopReason='end_turn'))
+            tool=lambda id,event='tool_call_update',**kw:send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate=event,toolCallId=id,**kw))))
+            tool('a','tool_call',kind='execute',title='Shell')
+            tool('b','tool_call',title='make')
+            tool('c','tool_call',kind='execute',title='lint')
+            tool('a',title='cargo test')
+            tool('b',kind='execute')
+            update('~~~\n')
+            tool('b',status='completed')
+            tool('a',status='failed',rawOutput='private')
+            tool('c',status='completed')
+            update('hidden\n~~~\nAPP');update('ROVED');reply(prompt,dict(stopReason='end_turn'))
             send(dict(id=102,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='idle-tool',title='Idle approval'),options=[])))
     elif m.get('id')==103:
         if m['result']['action']=='accept':
@@ -236,26 +245,25 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         approval_started.elapsed() < Duration::from_secs(5),
         "a partial socket client stalled approval"
     );
-    let turns: Vec<Value> = fs::read_to_string(dir.join("transcript.jsonl"))
+    let turns: Vec<_> = fs::read_to_string(dir.join("transcript.jsonl"))
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let text: Vec<_> = turns
-        .iter()
-        .filter(|turn| turn.pointer("/content/type") == Some(&json!("text")))
-        .map(|turn| {
-            (
-                turn.get("role").unwrap(),
-                turn.pointer("/content/text").unwrap(),
-            )
+        .map(|line| {
+            let turn: Value = serde_json::from_str(line).unwrap();
+            json!([json_field(&turn, "/role"), json_field(&turn, "/content")])
         })
         .collect();
     assert_eq!(
-        text,
-        vec![
-            (&json!("user"), &json!("approval")),
-            (&json!("assistant"), &json!("APPROVED"))
+        turns,
+        [
+            json!(["user",{"type":"text","text":"approval"}]),
+            json!(["assistant",{"type":"tool_use","name":"Shell","input":null}]),
+            json!(["assistant",{"type":"tool_use","name":"make","input":null}]),
+            json!(["assistant",{"type":"tool_use","name":"lint","input":null}]),
+            json!(["assistant",{"type":"command_outcome","title":"make","failed":false}]),
+            json!(["assistant",{"type":"command_outcome","title":"cargo test","failed":true}]),
+            json!(["assistant",{"type":"command_outcome","title":"lint","failed":false}]),
+            json!(["assistant",{"type":"text","text":"~~~\nhidden\n~~~\nAPPROVED"}]),
         ]
     );
     for answer in [true, false] {

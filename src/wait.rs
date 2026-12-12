@@ -205,25 +205,14 @@ impl Target {
 /// Escapes control characters so a status line cannot rewrite the manager's terminal, and caps
 /// the length so it cannot flood it.
 fn render(line: &str) -> String {
-    let mut rendered = String::with_capacity(line.len());
-    for character in line.chars() {
-        if character.is_control() {
-            rendered.extend(character.escape_debug());
-        } else {
-            rendered.push(character);
-        }
-    }
-
+    let mut rendered = crate::util::escape_controls(line);
     if rendered.len() < MAX_LINE_BYTES {
         return rendered;
     }
-    let mut cut = MAX_LINE_BYTES
+    let cut = MAX_LINE_BYTES
         .saturating_sub(1)
         .saturating_sub("... (truncated)".len());
-    while cut > 0 && !rendered.is_char_boundary(cut) {
-        cut = cut.saturating_sub(1);
-    }
-    rendered.truncate(cut);
+    crate::util::truncate_utf8(&mut rendered, cut);
     rendered.push_str("... (truncated)");
     rendered
 }

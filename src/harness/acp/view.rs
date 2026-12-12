@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
 use sdk::v1::{Responder, schema as acp};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::io::{self, Write};
 use std::mem;
 
@@ -21,6 +21,7 @@ pub(super) struct View {
     pub(super) cancelling: bool,
     permissions: BTreeMap<String, (Vec<acp::PermissionOption>, PermissionResponder)>,
     questions: BTreeMap<String, Responder<acp::CreateElicitationResponse>>,
+    tools: HashMap<acp::ToolCallId, acp::ToolCall>,
     // Schema 1.18.0 v1/client.rs ContentChunk is a delta. The shared transcript
     // needs a complete message block, while the window streams each delta.
     reply: String,
@@ -47,6 +48,7 @@ impl View {
             cancelling: false,
             permissions: BTreeMap::new(),
             questions: BTreeMap::new(),
+            tools: HashMap::new(),
             reply: String::new(),
         })
     }
@@ -282,6 +284,32 @@ impl View {
         Ok(())
     }
     fn tool(&mut self, update: acp::ToolCallUpdate) -> Result<()> {
+        // ToolCall::update merges sparse fields. Keep only identity through completion
+        // and leave interleaved assistant chunks together for Markdown filtering.
+        // https://docs.rs/agent-client-protocol-schema/1.22.0/agent_client_protocol_schema/struct.ToolCall.html#method.update
+        let id = &update.tool_call_id;
+        let fields = &update.fields;
+        self.tools
+            .entry(id.clone())
+            .or_insert_with(|| acp::ToolCall::new(id.clone(), ""))
+            .update(
+                acp::ToolCallUpdateFields::new()
+                    .kind(fields.kind)
+                    .title(fields.title.clone()),
+            );
+        if let Some(status @ (acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)) =
+            fields.status
+            && let Some(call) = self.tools.remove(id)
+            && call.kind == acp::ToolKind::Execute
+        {
+            self.record(
+                TextRole::Assistant,
+                TextBlock::CommandOutcome {
+                    title: clean(&call.title),
+                    failed: status == acp::ToolCallStatus::Failed,
+                },
+            )?;
+        }
         let output = self.profile.terminal_output(&update).map(str::to_owned);
         let title = match update.fields.title {
             Some(title) => title,
@@ -349,7 +377,7 @@ impl View {
     }
 }
 
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()

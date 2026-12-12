@@ -2,12 +2,14 @@ use super::support::*;
 
 #[test]
 fn respawn_after_successful_close_from_same_cwd_gets_fresh_worker_dir() {
-    let env = TestEnv::with_manifest("niles-worker-respawn-same-cwd", "claude");
+    let env = TestEnv::with_manifest("niles-worker-respawn-same-cwd", "codex");
 
     let first = env.spawn("solo", &["reviewer", "FIRST"]);
     assert_command_success("first spawn", &first);
 
     let worker_dir = state_dir(&env.root).join("worker/reviewer");
+    let brief = || fs::read_to_string(worker_dir.join("brief.md")).unwrap();
+    let first_brief = brief();
     atomic_write(worker_dir.join("report.md"), "first report\n").unwrap();
     atomic_write(worker_dir.join("status.log"), "done: first\n").unwrap();
 
@@ -25,7 +27,7 @@ fn respawn_after_successful_close_from_same_cwd_gets_fresh_worker_dir() {
         "first report\n"
     );
 
-    let second = env.spawn("solo", &["reviewer", "SECOND"]);
+    let second = env.spawn("solo", &["reviewer", "FIRST"]);
     assert_command_success("respawn after close", &second);
     assert_eq!(
         fs::read_to_string(worker_dir.join("status.log")).unwrap(),
@@ -33,10 +35,11 @@ fn respawn_after_successful_close_from_same_cwd_gets_fresh_worker_dir() {
     );
     assert!(!worker_dir.join("report.md").exists());
     assert!(!worker_dir.join("final-pane.txt").exists());
-    assert!(
-        fs::read_to_string(worker_dir.join("brief.md"))
-            .unwrap()
-            .contains("SECOND")
+    assert!(brief().contains("FIRST"));
+    assert_ne!(
+        brief(),
+        first_brief,
+        "identical tasks must distinguish launches"
     );
 }
 
