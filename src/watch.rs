@@ -1,25 +1,13 @@
-//! The workspace watcher.
-//!
-//! Development must not stall waiting for the operator to nudge the lead. The lead idles by
-//! design while workers run, and an idle agent TUI only moves when something types into it — so
-//! niles is that something. The thread lives in the foreground `niles` process, which runs for
-//! exactly as long as the lead, already owns the lead's pane, and is the only writer to it.
-//!
-//! Two triggers type one line into the lead's pane: a worker's status log grew with an actionable
-//! line, or a check-in came due with no report. Both are STATE, not events — the nudge says where
-//! things stand, carries no status-line content, and consumes nothing. `niles wait` stays the only
-//! consumer of the wake cursor, so a nudge that is lost, doubled or read twice costs a look. The
-//! watcher reads that cursor, the latest published batch, and whether a wait is running.
-//!
-//! The lead's stdout and stderr are its TUI, so nothing here writes to them: diagnostics go to
-//! `watch.log` in the session directory, and the only thing that leaves the process is the nudge
-//! itself, through the same `send_line` that `niles send` uses.
+//! The foreground process watches for actionable reports and overdue check-ins.
+//! One digest goes to the native pane or the headless runner. It carries no status
+//! text and consumes nothing. Only `niles wait` delivers and acknowledges wakes.
+//! Diagnostics go to the session's `watch.log`.
 
 use crate::tmux::TmuxTarget;
 use crate::wake::WakeKind;
 use crate::worker::{self, worker_snapshot};
 use crate::workspace_manifest::setup::SetupSelection;
-use crate::{util, workspace_manifest};
+use crate::{util, wait, workspace_manifest};
 use anyhow::{Context, Result};
 use cadence::Cadence;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -27,13 +15,14 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use decide::{Plan, WatchMemory};
 use digest::Item;
 use due::read_checkins;
-use sink::{Sink, WatchSink};
+use sink::{Delivery, Lead, Nudge, Sink, WatchSink};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, mpsc as sync_mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{fs, panic};
+use tokio::sync::mpsc;
 
 mod cadence;
 pub(crate) use cadence::resolve_cadence;
@@ -68,22 +57,10 @@ const EXIT_JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 const WATCH_LOG: &str = "watch.log";
 const WATCH_THREAD_NAME: &str = "niles-watch";
 
-/// A running watcher. Dropping it stops and joins the thread, which is what ties the thread's
-/// lifetime to the lead's: `launch_foreground_agent` holds one for as long as the foreground agent
-/// runs, on the normal path and on the failing one.
+/// Dropping the watcher stops and joins the thread on every lead exit path.
 pub(crate) struct Watcher {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
-}
-
-impl Watcher {
-    /// No pane to type into, so no thread: niles outside tmux stays fully usable.
-    fn idle() -> Self {
-        Self {
-            stop: Arc::new(AtomicBool::new(false)),
-            handle: None,
-        }
-    }
 }
 
 impl Drop for Watcher {
@@ -100,7 +77,7 @@ impl Drop for Watcher {
     reason = "the hook records thread panics; shutdown is bounded even if the watcher stalls or disconnects"
 )]
 fn join_watcher(handle: JoinHandle<()>) {
-    let (joined, waiter) = mpsc::channel();
+    let (joined, waiter) = sync_mpsc::channel();
     thread::spawn(move || {
         let _ = handle.join();
         let _ = joined.send(());
@@ -152,65 +129,74 @@ mod panic_tests {
     }
 }
 
-/// Starts the watcher for the lead's lifetime.
-///
-/// The pane is the one the session recorded at startup — a `%N` pane id, which tmux accepts as a
-/// complete target. A session that recorded none (niles was run outside tmux) has no pane to type
-/// into, and says so in one line rather than starting a thread that cannot nudge anybody.
+/// Native leads need a recorded pane for delivery.
 pub(crate) fn start(
     session_dir: &Utf8Path,
     workspace: &Utf8Path,
     lead_pane: Option<&str>,
     composer: Option<&'static [&'static str]>,
-) -> Watcher {
+) -> Option<Watcher> {
     let log = WatchLog {
         path: session_dir.join(WATCH_LOG),
     };
     let Some(pane) = lead_pane else {
-        log.note(
-            "watcher not started: this session recorded no lead pane, so there is nothing to type \
-             into; niles works without it",
-        );
-        return Watcher::idle();
+        log.note("watcher not started: this session recorded no lead pane");
+        return None;
     };
-    let target = match TmuxTarget::pane(pane) {
-        Ok(target) => target,
+    let started = TmuxTarget::pane(pane)
+        .and_then(|target| spawn(workspace, &log, Lead::Pane { target, composer }));
+    match started {
+        Ok(watcher) => Some(watcher),
         Err(err) => {
             log.note(&format!("watcher not started: {err:#}"));
-            return Watcher::idle();
+            None
         }
-    };
+    }
+}
 
-    let sink = WatchSink {
-        target,
-        log: log.clone(),
-        composer,
+pub(crate) type Nudges = mpsc::Receiver<Nudge>;
+
+pub(crate) fn start_headless(
+    session_dir: &Utf8Path,
+    workspace: &Utf8Path,
+) -> Result<(Watcher, Nudges)> {
+    let log = WatchLog {
+        path: session_dir.join(WATCH_LOG),
+    };
+    let (send, nudges) = mpsc::channel(1);
+    let watcher = spawn(workspace, &log, Lead::Headless(send))?;
+    Ok((watcher, nudges))
+}
+
+fn spawn(workspace: &Utf8Path, log: &WatchLog, lead: Lead) -> Result<Watcher> {
+    // Establish the history boundary before the lead can dispatch its first worker.
+    let memory = match worker_snapshot(workspace) {
+        Ok(snapshot) => WatchMemory::at_start(&snapshot),
+        Err(err) => {
+            log.note(&format!(
+                "the first worker snapshot failed ({err:#}); workers appearing from now on are \
+                 read from the start of their log"
+            ));
+            WatchMemory::default()
+        }
     };
     let stop = Arc::new(AtomicBool::new(false));
     let workspace = workspace.to_path_buf();
-    let spawned = thread::Builder::new()
+    let handle = thread::Builder::new()
         .name(WATCH_THREAD_NAME.to_owned())
         .spawn({
             let stop = Arc::clone(&stop);
             let log = log.clone();
             move || {
                 install_panic_hook(log.clone());
-                watch(workspace, sink, stop);
+                watch(workspace, lead, log, memory, stop);
             }
-        });
-
-    match spawned {
-        Ok(handle) => Watcher {
-            stop,
-            handle: Some(handle),
-        },
-        Err(err) => {
-            log.note(&format!(
-                "watcher not started: failed to spawn the thread: {err}"
-            ));
-            Watcher::idle()
-        }
-    }
+        })
+        .context("failed to spawn the watcher thread")?;
+    Ok(Watcher {
+        stop,
+        handle: Some(handle),
+    })
 }
 
 /// The check-in a dispatch arms, resolved from the `--checkin` flag and the workspace manifest.
@@ -239,11 +225,13 @@ pub(crate) fn checkin_cadence(
 /// Returns the delay armed, or `None` when the cadence asked for no check-in at all.
 pub(crate) fn arm_checkin(
     worker_dir: &Utf8Path,
+    created_at: DateTime<Utc>,
     cadence: Cadence,
     armed_len: u64,
     now: DateTime<Utc>,
 ) -> Result<Option<Duration>> {
-    let _lock = Checkin::lock(worker_dir)?;
+    let _lock = Checkin::lock_current(worker_dir, Some(created_at))?
+        .with_context(|| format!("worker at {worker_dir} changed during dispatch"))?;
     let Some(delay) = cadence.delay else {
         // `off`/`0` asks for no check-in and has to mean it: leaving the previous one armed would
         // make the `checkin: off` the lead was just printed a lie.
@@ -262,29 +250,35 @@ pub(crate) fn quiet(id: &str) -> Result<bool> {
     Checkin::disarm(&worker_dir)
 }
 
-fn watch(workspace: Utf8PathBuf, mut sink: WatchSink, stop: Arc<AtomicBool>) {
-    let pane = sink.target.as_str().to_owned();
-    let mut memory = match worker_snapshot(&workspace) {
-        Ok(snapshot) => WatchMemory::at_start(&snapshot),
-        Err(err) => {
-            sink.note(&format!(
-                "the first worker snapshot failed ({err:#}); workers appearing from now on are \
-                 read from the start of their log"
-            ));
-            WatchMemory::default()
-        }
+fn watch(
+    workspace: Utf8PathBuf,
+    lead: Lead,
+    log: WatchLog,
+    mut memory: WatchMemory,
+    stop: Arc<AtomicBool>,
+) {
+    memory.reports_only = matches!(lead, Lead::Headless(_));
+    let destination = match &lead {
+        Lead::Pane { target, .. } => format!("pane={}", target.as_str()),
+        Lead::Headless(_) => "headless".to_owned(),
     };
-    sink.note(&format!(
-        "watcher started: pane={pane} workspace={workspace}"
+    log.note(&format!(
+        "watcher started: {destination} workspace={workspace}"
     ));
 
     while !stop.load(Ordering::Relaxed) {
+        let mut sink = WatchSink {
+            lead: &lead,
+            workspace: &workspace,
+            log: &log,
+            tick_started: Instant::now(),
+        };
         if let Err(error) = tick(&workspace, Utc::now(), &mut memory, &mut sink, &stop) {
-            sink.note(&format!("watcher tick failed: {error:#}"));
+            log.note(&format!("watcher tick failed: {error:#}"));
         }
         sleep_until_next_tick(&stop);
     }
-    sink.note("watcher stopped: the foreground agent exited");
+    log.note("watcher stopped: the foreground agent exited");
 }
 
 fn sleep_until_next_tick(stop: &AtomicBool) {
@@ -306,12 +300,14 @@ fn tick(
     stop: &AtomicBool,
 ) -> Result<()> {
     let mut snapshot = worker_snapshot(workspace).context("failed to read the workspace")?;
-    for worker in &snapshot {
+    for worker in &mut snapshot {
         if let Some(error) = &worker.read_error {
             sink.note(&format!(
                 "worker {} metadata is unreadable: {error}",
                 worker.id
             ));
+        } else if memory.reports_only {
+            wait::check_exit(workspace, worker)?;
         }
     }
     trust::inspect_starting_workers(&snapshot, now, sink);
@@ -353,10 +349,10 @@ fn apply(plan: &Plan, memory: &mut WatchMemory, sink: &mut dyn Sink, stop: &Atom
     if plan.nudges.is_empty() || stop.load(Ordering::Relaxed) {
         return;
     }
-    let text = digest::text(&plan.nudges);
     let ids: Vec<_> = plan.nudges.iter().map(Item::id).collect();
-    match sink.nudge(&text) {
-        Ok(()) => {
+    match sink.nudge(&plan.nudges) {
+        Ok(Delivery::Deferred) => {}
+        Ok(Delivery::Sent(text)) => {
             for item in &plan.nudges {
                 memory.commit(item);
                 if let Item::Checkin {
@@ -395,17 +391,19 @@ fn apply(plan: &Plan, memory: &mut WatchMemory, sink: &mut dyn Sink, stop: &Atom
 fn with_planned_checkin(
     id: &str,
     worker_dir: &Utf8Path,
-    planned: &Checkin,
+    planned: &checkin::PlannedCheckin,
     sink: &mut dyn Sink,
     action: impl FnOnce(&Utf8Path, &mut dyn Sink),
 ) {
-    let _lock = match Checkin::lock(worker_dir) {
-        Ok(lock) => lock,
+    let _lock = match Checkin::lock_current(worker_dir, planned.generation) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return,
         Err(err) => {
             sink.note(&format!("failed to lock the check-in for {id}: {err:#}"));
             return;
         }
     };
+    let planned = &planned.checkin;
     match Checkin::read(worker_dir) {
         Ok(Some(current)) if current == *planned => action(worker_dir, sink),
         // Nothing armed: `niles quiet` got there first, or the worker reported twice.

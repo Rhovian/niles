@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use socket2::{Domain, SockAddr, Socket, Type};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::net::Shutdown;
@@ -100,18 +101,27 @@ enum Control {
         answer: PermissionAnswer,
     },
 }
-pub(crate) struct Headless<'a> {
-    dir: &'a Utf8Path,
+pub(crate) struct Headless {
+    capabilities: Capabilities,
     connection: UnixStream,
 }
-impl Headless<'_> {
-    pub(crate) fn connect(dir: &Utf8Path) -> Result<Headless<'_>> {
+impl Headless {
+    pub(crate) fn connect(dir: &Utf8Path) -> Result<Self> {
         let path = checked_socket(socket_dir(dir))
             .context("headless runner is not reachable; use niles resume")?;
-        Ok(Headless {
-            dir,
-            connection: UnixStream::connect(path)
-                .context("headless runner is not reachable; use niles resume")?,
+        let capabilities = capabilities(dir)?;
+        // Never block on the listener: refuse a full backlog, then use the normal
+        // timeouts for the request. std has no nonblocking connect:
+        // https://doc.rust-lang.org/1.89.0/std/os/unix/net/struct.UnixStream.html
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket
+            .connect(&SockAddr::unix(path)?)
+            .context("headless runner is not reachable; use niles resume")?;
+        socket.set_nonblocking(false)?;
+        Ok(Self {
+            capabilities,
+            connection: socket.into(),
         })
     }
     fn request(&mut self, command: Control) -> Result<InputDisposition> {
@@ -126,9 +136,9 @@ impl Headless<'_> {
         reply.map_err(anyhow::Error::msg)
     }
 }
-impl Adapter for Headless<'_> {
+impl Adapter for Headless {
     fn negotiate(&mut self) -> Result<Capabilities> {
-        Ok(state(self.dir)?.capabilities)
+        Ok(self.capabilities)
     }
     fn prompt(&mut self, prompt: Prompt) -> Result<InputDisposition> {
         self.request(Control::Prompt(prompt.0))

@@ -2,6 +2,7 @@ use super::*;
 use crate::store::atomic_write;
 use crate::telemetry::SessionLink;
 use crate::test_support::{self, TempDir, remove_workspace, write_worker_meta};
+use crate::wait;
 use std::io::Write;
 
 struct Fixture {
@@ -230,29 +231,36 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
     ] {
         let mut f = fixture("wait-receipt", "done: original\nblocked: another\n");
         let mut batch = poll_workers(&f.workspace, &mut f.targets).unwrap();
+        let (_, receipt) = batch.pop().unwrap();
+        let created = receipt.created_at;
+        let path = f.dir.join("status.cursor");
         match change {
             Change::AdvanceCursor => {
-                Target::new("worker".into(), f.dir.clone())
-                    .skip_to_end()
-                    .unwrap();
+                let connect = || {
+                    for lock in ["checkin.lock", "status.cursor", "../wait.lock"] {
+                        assert!(locked(&f.dir.join(lock))?, "connect before {lock}");
+                    }
+                    Ok(())
+                };
+                wait::prepare_send("worker", &f.dir, created, |_| Ok(()), connect).unwrap();
             }
             Change::ReplaceLog => {
                 atomic_write(f.dir.join("status.log"), "done: replacement\n").unwrap();
             }
             Change::ReplaceWorker => {
                 // Keep the log inode to model inode reuse by the replacement worker.
-                write_worker_meta(
-                    &f.workspace,
-                    "worker",
-                    "unresolved",
-                    "2026-01-02T03:04:06Z".parse().unwrap(),
-                    None,
-                );
+                let replace = |_: &str| {
+                    let later = "2026-01-02T03:04:06Z".parse().unwrap();
+                    write_worker_meta(&f.workspace, "worker", "unresolved", later, None);
+                    Ok(())
+                };
+                let sent = wait::prepare_send("worker", &f.dir, created, replace, || Ok(()));
+                test_support::assert_err_contains(sent, "changed before send");
+                assert_eq!(fs::read_to_string(&path).unwrap(), "");
             }
         }
-        let path = f.dir.join("status.cursor");
         let expected = fs::read_to_string(&path).unwrap();
-        batch.pop().unwrap().1.acknowledge(&f.workspace).unwrap();
+        receipt.acknowledge(&f.workspace).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
     }
 }

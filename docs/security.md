@@ -57,7 +57,14 @@ The latest batch is saved in workspace state, so a later CLI process can acknowl
 Unacknowledged wakes remain eligible for replay. Acknowledgements apply to matching worker
 generations and status logs and preserve later valid cursor advances.
 The watcher uses published receipts for the matching worker generation to suppress duplicate
-nudges.
+nudges. For a headless lead, the watcher uses the same liveness check as wait to record `gone`
+after an unreported exit. The workspace lock excludes new cursor claims and archives from the
+final check through ACP submission. The watcher defers reports owned by active senders and
+checks the worker generation under the check-in lock before updating an assignment. The
+prompt includes only worker IDs and report kinds. While `send` prints skipped reports, they
+remain readable by `wait`. Before advancing the cursor, `send` checks the worker generation
+and any new reports again. Native sends share a worker reservation through submission so
+close and respawn cannot redirect a paste to a reused window name.
 
 Headless adapter configuration is generated in agent state, leaving user/project configuration
 files untouched. Codex ACP clears API-key and alternate-provider environment overrides and

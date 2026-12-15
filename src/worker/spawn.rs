@@ -241,7 +241,7 @@ pub fn spawn(
     // The lead arms the check-in and is the only one who does: a worker can disarm it by
     // reporting, never by staying quiet about it. The cadence was resolved before the launch —
     // this only writes it.
-    let armed = watch::arm_checkin(&dir, cadence, armed_len, created_at)?;
+    let armed = watch::arm_checkin(&dir, created_at, cadence, armed_len, created_at)?;
 
     writeln!(output.out, "spawned: {id}")?;
     writeln!(output.out, "window: {window_name}")?;

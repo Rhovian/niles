@@ -3,18 +3,8 @@ use common::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 mod common;
-
-fn status(env: &TestEnv, dir: &Path, kind: &str, detail: &[&str]) -> Output {
-    let mut command = env.niles(&env.root, &["agent", "status", kind]);
-    command
-        .env("NILES_AGENT_DIR", dir)
-        .args(detail)
-        .output()
-        .unwrap()
-}
 
 #[test]
 fn kinds_details_reports_and_partial_lines() {
