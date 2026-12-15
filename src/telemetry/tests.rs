@@ -101,19 +101,19 @@ fn codex_first_user_and_last_total() {
     let injected = user.replace("# Niles worker brief", "# AGENTS.md instructions");
     let other = user.replace("report.md", "other.md");
     let workspace = Utf8Path::new("/w");
-    let needle = Utf8Path::new("/w/report.md");
+    let needle = transcript::Opening::Path(Utf8Path::new("/w/report.md"));
     let count = |n, write| {
         format!(
             r#"{{"type":"event_msg","timestamp":"2026-10-01T00:00:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{n},"output_tokens":2,"cached_input_tokens":3,"cache_write_input_tokens":{write},"reasoning_output_tokens":4}}}}}}}}"#
         )
     };
-    let lines = parse_lines::<CodexLine>(&format!(
+    let body = format!(
         "{meta}\n{injected}\n{user}\n{}\n{}\n",
         count(4, 0),
         count(9, 0)
-    ))
-    .unwrap();
-    assert!(codex_matches(&lines, workspace, needle));
+    );
+    let lines = parse_lines::<CodexLine>(&body).unwrap();
+    assert!(codex_matches(body.as_bytes(), workspace, needle, None).unwrap());
     assert_eq!(codex_usage(&lines).unwrap().unwrap().input_tokens, 6);
     for body in [
         count(2, 0),
@@ -124,9 +124,8 @@ fn codex_first_user_and_last_total() {
         let parsed = parse_lines::<CodexLine>(&format!("{body}\n")).unwrap();
         assert!(codex_usage(&parsed).is_err(), "{body}");
     }
-    let lines =
-        parse_lines::<CodexLine>(&format!("{meta}\n{injected}\n{other}\n{user}\n")).unwrap();
-    assert!(!codex_matches(&lines, workspace, needle));
+    let other = format!("{meta}\n{injected}\n{other}\n{user}\n");
+    assert!(!codex_matches(other.as_bytes(), workspace, needle, None).unwrap());
 }
 
 #[test]

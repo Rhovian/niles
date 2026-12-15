@@ -1,9 +1,14 @@
-use super::{Buckets, StopReason, Turn, TurnState, Usage, parse_lines, read_transcript};
-use crate::util::read_dir_utf8_paths;
+use super::transcript::Opening;
+use super::{
+    Buckets, StopReason, Turn, TurnState, Usage, finish_transcript, parse_lines, transcript_stream,
+};
+use crate::util::{escape_controls, open_regular_file, read_dir_utf8_paths};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Duration, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
+use std::fs::File;
+use std::io::{BufRead, Error, ErrorKind};
 
 #[expect(
     clippy::disallowed_methods,
@@ -32,6 +37,45 @@ pub(super) fn read_codex_source(
     needle: &Utf8Path,
     created_at: DateTime<Utc>,
 ) -> Result<Option<(Utf8PathBuf, Vec<CodexLine>)>> {
+    let opening = Opening::Path(needle);
+    find_rollout(home, created_at, |path| {
+        // Stop at an unrelated opening. Keep the matched prefix and consume
+        // the same stream even if the provider replaces the path.
+        let (path, file) = open_rollout(path)?;
+        let mut stream = transcript_stream(path, &file)?;
+        let mut prefix = Vec::new();
+        let context = || format!("read {path}");
+        if !codex_matches(&mut stream, workspace, opening, Some(&mut prefix))
+            .with_context(context)?
+        {
+            return Ok(None);
+        }
+        let body = finish_transcript(stream, prefix).with_context(context)?;
+        Ok(parse_lines(&body).map(|lines| (path.to_owned(), lines)))
+    })
+}
+
+// Codex can publish the plain rollout and unlink .zst after the directory listing.
+// https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/rollout/src/compression.rs
+pub(super) fn open_rollout(path: &Utf8Path) -> Result<(&Utf8Path, File)> {
+    let file = open_regular_file(path);
+    if let Err(error) = &file
+        && let Some(plain) = path.as_str().strip_suffix(".zst")
+        && error
+            .downcast_ref::<Error>()
+            .is_some_and(|e| e.kind() == ErrorKind::NotFound)
+    {
+        let plain = Utf8Path::new(plain);
+        return Ok((plain, open_regular_file(plain)?));
+    }
+    Ok((path, file?))
+}
+
+pub(super) fn find_rollout<T>(
+    home: &Utf8Path,
+    created_at: DateTime<Utc>,
+    mut select: impl FnMut(&Utf8Path) -> Result<Option<T>>,
+) -> Result<Option<T>> {
     let start = created_at.with_timezone(&Local);
     let deadline = start
         .checked_add_signed(Duration::minutes(2))
@@ -47,14 +91,9 @@ pub(super) fn read_codex_source(
         let dir = home.join(format!(".codex/sessions/{}", day.format("%Y/%m/%d")));
         let paths = read_dir_utf8_paths(&dir)?;
         for path in &paths {
-            // Directory entries are sorted paths, not logical rollouts. Prefer the live
-            // plain representation, as Codex does when materializing for append:
-            // https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/rollout/src/compression.rs
-            if let Some(plain) = path.as_str().strip_suffix(".jsonl.zst") {
-                if paths
-                    .binary_search(&Utf8PathBuf::from(format!("{plain}.jsonl")))
-                    .is_ok()
-                {
+            // Prefer the live plain representation when both were already listed.
+            if path.as_str().ends_with(".jsonl.zst") {
+                if paths.binary_search(&path.with_extension("")).is_ok() {
                     continue;
                 }
             } else if path.extension() != Some("jsonl") {
@@ -66,11 +105,8 @@ pub(super) fn read_codex_source(
             if !rollout_in_window(Local.from_local_datetime(&stamp), start) {
                 continue;
             }
-            let body = read_transcript(path)?;
-            if let Some(lines) = parse_lines::<CodexLine>(&body)
-                && codex_matches(&lines, workspace, needle)
-            {
-                return Ok(Some((path.clone(), lines)));
+            if let Some(found) = select(path)? {
+                return Ok(Some(found));
             }
         }
     }
@@ -175,29 +211,48 @@ impl CodexCounters {
     }
 }
 
-pub(super) fn codex_matches(lines: &[CodexLine], workspace: &Utf8Path, needle: &Utf8Path) -> bool {
+pub(super) fn codex_matches(
+    mut file: impl BufRead,
+    workspace: &Utf8Path,
+    needle: Opening<'_>,
+    mut prefix: Option<&mut Vec<u8>>,
+) -> Result<bool> {
     let mut cwd_matches = false;
-    for line in lines {
+    let mut bytes = Vec::new();
+    while super::transcript::next_record(&mut file, &mut bytes)? {
+        if let Some(prefix) = &mut prefix {
+            prefix.extend_from_slice(&bytes);
+        }
+        // As in parse_lines, malformed candidates are not session matches.
+        let Ok(line) = serde_json::from_slice::<CodexLine>(&bytes) else {
+            return Ok(false);
+        };
         match line {
             CodexLine::SessionMeta { payload } => cwd_matches = payload.cwd == workspace,
             CodexLine::ResponseItem { payload }
                 if payload.kind == "message" && payload.role.as_deref() == Some("user") =>
             {
-                let Some(items) = payload.content.as_ref() else {
-                    continue;
-                };
-                for item in items {
-                    if let Some(text) = item.text.as_deref()
-                        && text.starts_with("# Niles ")
-                    {
-                        return cwd_matches && text.contains(needle.as_str());
-                    }
+                if let Some(text) = payload
+                    .content
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.text)
+                    .find(|text| text.starts_with("# Niles "))
+                {
+                    return Ok(cwd_matches
+                        && match needle {
+                            Opening::Brief(brief) => text.trim_end_matches('\n') == brief,
+                            Opening::Path(path) => {
+                                text.contains(path.as_str())
+                                    || text.contains(&escape_controls(path.as_str()))
+                            }
+                        });
                 }
             }
             CodexLine::ResponseItem { .. } | CodexLine::EventMsg { .. } | CodexLine::Other => {}
         }
     }
-    false
+    Ok(false)
 }
 
 pub(super) fn codex_usage(lines: &[CodexLine]) -> Result<Option<Usage>> {
