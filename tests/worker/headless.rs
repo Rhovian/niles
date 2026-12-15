@@ -1,15 +1,17 @@
 use super::support::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::{Read, Write, pipe};
 use std::net::Shutdown;
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod lead;
+
 const PEER: &str = r#"#!/usr/bin/env python3
-import sys,json,os,time
+import sys,json,os,time,subprocess
 sid='conversation-533';prompt=None;cancelling=False;mode=None
 claude='claude-agent-acp' in sys.argv[0];pi='pi-acp' in sys.argv[0]
 send=lambda v: print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
@@ -40,13 +42,20 @@ for line in sys.stdin:
         while os.path.exists('hold-load') and not os.path.exists('release-load'):time.sleep(.01)
         update('APPROVED');reply(m['id'],{})
     elif method=='session/prompt':
+        assert p['sessionId']==sid
         if claude:assert mode=='bypassPermissions'
         prompt=m['id'];text=p['prompt'][0]['text'];cancelling=False
         if os.environ.get('PEER_AUTH')=='account_then_api':
             update('AUTH_PARTIAL')
             send(dict(method='_auth/status_update',params=dict(authStatus=dict(kind='api_key'))))
-        elif text=='approval':
-            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='x'*1048576),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
+        elif text.startswith('# Niles start session'):
+            for worker in ('job','read','a','b','late','next','lost','probe'):
+                subprocess.run([os.environ['NILES_TEST_BINARY'],'spawn',worker,'--skill','solo','task'],stdout=subprocess.DEVNULL,check=True)
+            reply(prompt,dict(stopReason='end_turn'))
+        elif text=='approval' or text.startswith('niles: job reported'):
+            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='x'*1048576 if text=='approval' else 'Owned test command'),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
+        elif text=='ordinary':reply(prompt,dict(stopReason='max_tokens'))
+        elif text.startswith('niles: '):reply(prompt,dict(stopReason='max_turn_requests'))
         elif text=='request-scoped':
             send(dict(id=105,method='elicitation/create',params=dict(mode='form',requestId=prompt,message='Configure',requestedSchema=dict(type='object',properties={}))))
         elif text=='question':
@@ -64,8 +73,17 @@ for line in sys.stdin:
         else:
             assert m['result']['outcome']==dict(outcome='selected',optionId='yes')
             send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='agent_thought_chunk',content=dict(type='text',text='PRIVATE_THOUGHT')))))
-            send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='tool_call',toolCallId='tool-533',title='Owned tool',rawInput={}))))
-            update('APP');update('ROVED');reply(prompt,dict(stopReason='end_turn'))
+            tool=lambda id,event='tool_call_update',**kw:send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate=event,toolCallId=id,**kw))))
+            tool('a','tool_call',kind='execute',title='Shell')
+            tool('b','tool_call',title='make')
+            tool('c','tool_call',kind='execute',title='lint')
+            tool('a',title='cargo test')
+            tool('b',kind='execute')
+            update('~~~\n')
+            tool('b',status='completed')
+            tool('a',status='failed',rawOutput='private')
+            tool('c',status='completed')
+            update('hidden\n~~~\nAPP');update('ROVED');reply(prompt,dict(stopReason='end_turn'))
             send(dict(id=102,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='idle-tool',title='Idle approval'),options=[])))
     elif m.get('id')==103:
         if m['result']['action']=='accept':
@@ -77,24 +95,36 @@ for line in sys.stdin:
     elif m.get('id')==102:assert m['result']['outcome']==dict(outcome='cancelled')
 "#;
 struct Running(Child);
+impl Running {
+    fn spawn(command: &mut Command) -> Self {
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        Self(command.spawn().unwrap())
+    }
+}
 impl Drop for Running {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
         self.0.wait().unwrap();
     }
 }
-fn observed(dir: &Path, predicate: impl Fn(&Value) -> bool) -> Value {
+fn wait_until<T>(path: &Path, ready: impl Fn() -> Option<T>) -> T {
     let until = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
     loop {
-        if let Ok(bytes) = fs::read(dir.join("acp-state.json")) {
-            let state: Value = serde_json::from_slice(&bytes).unwrap();
-            if predicate(&state) {
-                return state;
-            }
+        if let Some(result) = ready() {
+            return result;
         }
-        assert!(Instant::now() < until, "runner state timed out at {dir:?}");
+        assert!(Instant::now() < until, "timed out at {path:?}");
         thread::sleep(Duration::from_millis(10));
     }
+}
+fn observed(dir: &Path, predicate: impl Fn(&Value) -> bool) {
+    let path = dir.join("acp-state.json");
+    wait_until(&path, || {
+        (path.exists() && predicate(&read_json(&path))).then_some(())
+    });
+}
+fn wait_for_turn(dir: &Path, expected: Value) {
+    observed(dir, |s| s.pointer("/turn/state") == Some(&expected));
 }
 fn fixture(label: &str, family: &str) -> (TestEnv, PathBuf) {
     let spec = if family == "pi" {
@@ -192,18 +222,11 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
     )
     .unwrap();
 
-    let mut child = Running(
+    let mut child = Running::spawn(
         env.niles(&env.root, &["acp", dir.to_str().unwrap(), "approval"])
-            .env("ANTHROPIC_API_KEY", "must-not-reach-adapter")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap(),
+            .env("ANTHROPIC_API_KEY", "must-not-reach-adapter"),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state") == Some(&json!("RequiresAction"))
-    });
+    wait_for_turn(&dir, json!("RequiresAction"));
     // The state is visible before the wake is appended. An answer from the runner
     // confirms it finished handling the request, and a bad option leaves it pending.
     assert_failure_contains(
@@ -245,26 +268,25 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         "a partial socket client stalled approval"
     );
     drop(stalled);
-    let turns: Vec<Value> = fs::read_to_string(dir.join("transcript.jsonl"))
+    let turns: Vec<_> = fs::read_to_string(dir.join("transcript.jsonl"))
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let text: Vec<_> = turns
-        .iter()
-        .filter(|turn| turn.pointer("/content/type") == Some(&json!("text")))
-        .map(|turn| {
-            (
-                turn.get("role").unwrap(),
-                turn.pointer("/content/text").unwrap(),
-            )
+        .map(|line| {
+            let turn: Value = serde_json::from_str(line).unwrap();
+            json!([json_field(&turn, "/role"), json_field(&turn, "/content")])
         })
         .collect();
     assert_eq!(
-        text,
-        vec![
-            (&json!("user"), &json!("approval")),
-            (&json!("assistant"), &json!("APPROVED"))
+        turns,
+        [
+            json!(["user",{"type":"text","text":"approval"}]),
+            json!(["assistant",{"type":"tool_use","name":"Shell","input":null}]),
+            json!(["assistant",{"type":"tool_use","name":"make","input":null}]),
+            json!(["assistant",{"type":"tool_use","name":"lint","input":null}]),
+            json!(["assistant",{"type":"command_outcome","title":"make","failed":false}]),
+            json!(["assistant",{"type":"command_outcome","title":"cargo test","failed":true}]),
+            json!(["assistant",{"type":"command_outcome","title":"lint","failed":false}]),
+            json!(["assistant",{"type":"text","text":"~~~\nhidden\n~~~\nAPPROVED"}]),
         ]
     );
     for answer in [true, false] {
@@ -272,51 +294,42 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
             "question",
             &env.run(&["send", "job", "--checkin", "off", "question"]),
         );
-        observed(&dir, |s| {
-            s.pointer("/turn/state") == Some(&json!("RequiresAction"))
-        });
+        wait_for_turn(&dir, json!("RequiresAction"));
         if answer {
             writeln!(
                 child.0.stdin.as_mut().unwrap(),
                 ":answer 103 {{\"action\":\"accept\",\"content\":{{\"color\":\"Blue\"}}}}"
             )
             .unwrap();
-            observed(&dir, |s| {
-                s.pointer("/turn/state/Idle") == Some(&json!("EndTurn"))
-            });
+            wait_for_turn(&dir, json!({"Idle": "EndTurn"}));
             assert!(stdout_of(&env.run(&["peek", "job"])).contains("BLUE"));
         } else {
             assert_command_success("cancel question", &env.run(&["cancel", "job"]));
-            observed(&dir, |s| {
-                s.pointer("/turn/state/Idle") == Some(&json!("Cancelled"))
-            });
+            wait_for_turn(&dir, json!({"Idle": "Cancelled"}));
         }
     }
     assert_command_success(
         "pending turn",
         &env.run(&["send", "job", "--checkin", "off", "approval"]),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state") == Some(&json!("RequiresAction"))
-    });
+    wait_for_turn(&dir, json!("RequiresAction"));
     assert_command_success("cancel permission", &env.run(&["cancel", "job"]));
-    observed(&dir, |s| {
-        s.pointer("/turn/state/Idle") == Some(&json!("Cancelled"))
-    });
+    wait_for_turn(&dir, json!({"Idle": "Cancelled"}));
     assert_command_success(
         "send",
         &env.run(&["send", "job", "--checkin", "off", "hold"]),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state") == Some(&json!("Running"))
-    });
+    wait_for_turn(&dir, json!("Running"));
     let queued = env.run(&["send", "job", "--checkin", "off", "queued"]);
     assert_command_success("queue", &queued);
     assert!(stderr_of(&queued).contains("queued:"));
+    // Once queued, the check-in must survive failure to print the confirmation.
+    let (_, writer) = pipe().unwrap();
+    let mut send = env.niles(&env.root, &["send", "job", "queued"]);
+    assert!(!send.stderr(writer).status().unwrap().success());
+    assert!(dir.join("checkin").exists());
     assert_command_success("cancel", &env.run(&["cancel", "job"]));
-    observed(&dir, |s| {
-        s.pointer("/turn/state/Idle") == Some(&json!("Cancelled"))
-    });
+    wait_for_turn(&dir, json!({"Idle": "Cancelled"}));
     assert_command_success("resume", &env.run(&["resume", "job"]));
     let peek = env.run(&["peek", "job", "--lines", "0"]);
     assert_command_success("peek", &peek);
@@ -335,20 +348,11 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
             .is_some_and(|message| message.contains("peer failed"))
     });
     drop(child);
-    let _resumed = Running(
-        env.niles(
-            &env.root,
-            &["acp", dir.to_str().unwrap(), "must-not-repeat-original"],
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap(),
-    );
-    observed(&dir, |s| {
-        s.pointer("/turn/state/Idle") == Some(&json!("EndTurn"))
-    });
+    let _resumed = Running::spawn(&mut env.niles(
+        &env.root,
+        &["acp", dir.to_str().unwrap(), "must-not-repeat-original"],
+    ));
+    wait_for_turn(&dir, json!({"Idle": "EndTurn"}));
     let calls = fs::read_to_string(env.root.join("peer.log")).unwrap();
     assert_eq!(calls.matches("session/new").count(), 1);
     assert_eq!(calls.matches("session/load").count(), 2);

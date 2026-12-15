@@ -1,7 +1,86 @@
 use super::*;
 use crate::store::{self, atomic_write};
 use crate::test_support;
+use crate::wait::{self, Outcome};
 use crate::wake::WakeKind;
+
+#[test]
+fn reports_disarm_and_partial_wait_leaves_the_next_wake_pending() {
+    let (root, mut memory) = one_worker("partial-wait", Some(due_checkin()));
+    memory.reports_only = true;
+    let mut sink = RecordingSink::default();
+    append_log(
+        &root,
+        "impl",
+        &format!("attention: approve\n{DONE}closed: exited\n"),
+    );
+    let mut check = |memory: &mut WatchMemory, expected: &[String]| {
+        sink.sent.clear();
+        tick(&root, at(1060), memory, &mut sink, &running()).unwrap();
+        assert_eq!(sink.sent, expected);
+    };
+    let done = [reported("impl", "done")];
+    let mut pane = WatchMemory::default();
+    check(&mut memory, &done);
+    assert!(!worker_dir(&root, "impl").join("checkin").exists());
+    check(&mut memory, &[]);
+    check(&mut pane, &[reported("impl", "closed")]);
+    let wait = |ack| wait::wait(&root, Duration::ZERO, Duration::ZERO, ack).unwrap();
+    let batch = |ack, line: &str| {
+        match wait(ack) {
+            Outcome::Wake { wakes, ack } => {
+                assert_eq!(wakes, [line]);
+                Some(ack)
+            }
+            Outcome::Superseded | Outcome::Timeout { .. } => None,
+        }
+        .expect("expected a wake")
+    };
+    let ack = batch(None, "impl attention: approve");
+    check(&mut memory, &done);
+    check(&mut pane, &done);
+    let ack = batch(Some(ack), "impl done: shipped");
+    assert!(matches!(wait(Some(ack)), Outcome::Timeout { .. }));
+    check(&mut memory, &[]);
+    check(&mut pane, &[]);
+    append_log(&root, "impl", DONE);
+    check(&mut memory, &done);
+    test_support::remove_workspace(&root).unwrap();
+}
+
+#[test]
+fn a_replacement_worker_is_new_even_without_an_empty_tick() {
+    let (root, mut memory) = one_worker("replaced", None);
+    memory.reports_only = true;
+    let mut sink = RecordingSink::default();
+    append_log(&root, "impl", DONE);
+    tick(&root, at(1000), &mut memory, &mut sink, &running()).unwrap();
+    let dir = worker_dir(&root, "impl");
+    atomic_write(dir.join("status.log"), "closed: agent exited (status 1)\n").unwrap();
+    let mut exiting = worker_snapshot(&root).unwrap();
+    let fresh = armed_checkin(300, 0, at(1001));
+    for gap in [false, true] {
+        fs::remove_dir_all(&dir).unwrap();
+        if gap {
+            tick(&root, at(1001), &mut memory, &mut sink, &running()).unwrap();
+        }
+        write_starting_worker(&root, "impl", WINDOW, at(1001));
+        if !gap {
+            fresh.write(&dir).unwrap();
+            wait::check_exit(&root, exiting.first_mut().unwrap()).unwrap();
+            assert!(!dir.join("status.cursor").exists());
+            let checkins = read_checkins(&exiting, &mut sink);
+            let plan = memory.plan(&exiting, &checkins, at(1001)).unwrap();
+            apply(&plan, &mut memory, &mut sink, &running());
+            assert_eq!(Checkin::read(&dir).unwrap(), Some(fresh));
+        }
+        append_log(&root, "impl", DONE);
+        sink.sent.clear();
+        tick(&root, at(1002), &mut memory, &mut sink, &running()).unwrap();
+        assert_eq!(sink.sent, [reported("impl", "done")], "gap={gap}");
+    }
+    test_support::remove_workspace(&root).unwrap();
+}
 
 #[test]
 fn mixed_batch_commits_all_items_only_after_one_successful_send() {

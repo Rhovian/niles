@@ -32,7 +32,7 @@ impl From<&Session> for Destination {
 }
 
 pub(super) enum Input<'a> {
-    Runner(Headless<'a>),
+    Runner(Headless),
     Pane(&'a TmuxTarget),
 }
 

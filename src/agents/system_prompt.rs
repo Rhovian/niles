@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use super::{AgentInvocation, SystemPromptArg};
 
 const MAX_PRIMARY_BYTES: usize = 65_536;
-const MAX_EXEC_BYTES: usize = 131_072;
+pub(crate) const MAX_EXEC_BYTES: usize = 131_072;
 
 impl AgentInvocation {
     pub fn pass_primary(&mut self, text: &str) -> Result<()> {

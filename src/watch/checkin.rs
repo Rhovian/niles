@@ -8,8 +8,8 @@ use super::cadence::{Delay, Recheck, parse_delay, parse_recheck};
 #[cfg(test)]
 use crate::store::atomic_write;
 use crate::telemetry::SessionState;
-use crate::wait::cursor::open_lock_file;
-use crate::worker::ActionableWake;
+use crate::wait::cursor::lock_exclusive;
+use crate::worker::{self, ActionableWake, WorkerSnapshot};
 use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
@@ -21,6 +21,14 @@ use std::result;
 
 const CHECKIN_FILE: &str = "checkin";
 const LOCK_FILE: &str = "checkin.lock";
+
+/// An identical arm (including the second-resolution deadline) can belong
+/// to a different worker after close and respawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedCheckin {
+    pub(super) generation: Option<DateTime<Utc>>,
+    pub(super) checkin: Checkin,
+}
 
 /// One worker's check-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +45,13 @@ pub(crate) struct Checkin {
 }
 
 impl Checkin {
+    pub(super) fn planned_for(self, worker: &WorkerSnapshot) -> PlannedCheckin {
+        PlannedCheckin {
+            generation: worker.generation(),
+            checkin: self,
+        }
+    }
+
     pub(crate) fn armed(
         delay: Delay,
         recheck: Recheck,
@@ -80,11 +95,17 @@ impl Checkin {
     /// re-read and the write or removal that follows one step, so a check-in `send` arms cannot
     /// land between them and be removed or overwritten.
     pub(crate) fn lock(worker_dir: &Utf8Path) -> Result<File> {
-        let path = worker_dir.join(LOCK_FILE);
-        let file = open_lock_file(&path)?;
-        file.lock()
-            .with_context(|| format!("failed to lock {path}"))?;
-        Ok(file)
+        lock_exclusive(&worker_dir.join(LOCK_FILE))
+    }
+
+    /// Archive takes this lock across the move. Validate after locking in
+    /// case this path already points to a replacement.
+    pub(crate) fn lock_current(
+        dir: &Utf8Path,
+        generation: Option<DateTime<Utc>>,
+    ) -> Result<Option<File>> {
+        let lock = Self::lock(dir)?;
+        Ok(worker::meta::is_current(dir, generation)?.then_some(lock))
     }
 
     pub(crate) fn read(worker_dir: &Utf8Path) -> Result<Option<Self>> {

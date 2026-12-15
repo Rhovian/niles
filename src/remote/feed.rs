@@ -3,6 +3,7 @@ use crate::harness::acp::{self, Permission};
 use crate::telemetry::transcript::{
     TextBlock, TextRole, TextTurn, TranscriptReader, TranscriptSource,
 };
+use crate::util;
 use anyhow::Result;
 use axum::response::sse::Event;
 use serde::Serialize;
@@ -36,10 +37,7 @@ impl Snapshot {
                 self.truncated = true;
                 if kept == 0 {
                     // Include the start of the newest turn even when it alone exceeds the budget.
-                    while !turn.text.is_char_boundary(bytes) {
-                        bytes = bytes.saturating_sub(1);
-                    }
-                    turn.text.truncate(bytes);
+                    util::truncate_utf8(&mut turn.text, bytes);
                     kept = 1;
                 }
                 break;
@@ -177,8 +175,20 @@ impl Follower {
 pub(super) fn mobile_text(turn: TextTurn) -> Option<String> {
     let mut text = match turn.content {
         TextBlock::Text { text } => text,
-        TextBlock::ToolUse { .. } => return None,
+        TextBlock::ToolUse { .. } | TextBlock::CommandOutcome { .. } => return None,
     };
+    // A worker's opening user message can quote otherwise hidden command and code blocks.
+    if matches!(turn.role, TextRole::User | TextRole::Injected)
+        && text.starts_with("# Niles ")
+        && let Some((prefix, history)) = text.split_once("\n## Handoff from ")
+        && !prefix
+            .split_once("\nreport_file: ")
+            .map_or(prefix, |(_, rest)| rest)
+            .contains("\n\n## Task\n")
+    {
+        let (_, task) = history.split_once("\n## Task\n\n")?;
+        return Some(format!("{prefix}\n## Task\n\n{task}"));
+    }
     if matches!(turn.role, TextRole::Assistant) {
         // pulldown-cmark supplies complete code-block source ranges; remove them without
         // reserializing prose or implementing Markdown fence/indentation parsing ourselves.

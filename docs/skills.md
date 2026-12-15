@@ -20,8 +20,7 @@ and fail when one is missing. A skill directory holds exactly one of `SKILL.md` 
 
 The skill's body reaches the agent as system instructions: `--append-system-prompt` for Claude
 and pi, `--config developer_instructions` for Codex. The opening user turn carries the task and
-paths. Niles supplies the text at launch and never resumes a worker, so it doesn't restore it
-from saved history.
+paths. A new worker gets its skills from the current launch, including on a handoff.
 
 ## Entry sessions
 
@@ -47,6 +46,39 @@ unknown placeholders stay literal. Startup context is fixed for the session.
 `niles spawn <id> --skill <name>` launches an installed skill on the project tier list.
 Pass any supporting report paths in the task text. How the shipped `lead` skill decides what to
 spawn is in its [`SKILL.md`](../skills/lead/SKILL.md).
+
+### Hand off to another family
+
+From the same workspace, start a new worker while the source worker is still open.
+For example, if `parser` uses Codex and the project lists this Claude agent, run
+
+```sh
+niles spawn parser-next --skill worker --agent claude:sonnet:high --handoff-from parser \
+  "Continue the parser fix. Keep the public API unchanged."
+```
+
+Choose the destination as for any spawn. To share uncommitted edits, pass the same
+`--worktree` or `--tree` and make sure the source has stopped editing. It keeps its own
+window, report and check-in. Niles never initiates a handoff automatically.
+
+The brief quotes up to 16,000 UTF-8 bytes before your full task. The allowance shrinks to
+keep the launch argument within 131,071 bytes. Niles refuses a task containing NUL or a
+brief that cannot fit. The selection prioritizes the original request, latest user and
+assistant text and latest recorded command outcome. Other recent records fill the remaining
+space. Long records can be clipped, so restate critical constraints in your new task.
+
+Line numbers point into the named source transcript. On a second handoff, earlier records
+point to the opening line that contains them. Keep the source open while using the pointers.
+Niles reserves it through launch, but closing it afterwards can move its files. Handoffs
+require a matching opening brief. Native Codex sources also need the launch ID in that
+brief, so start those workers with a version that supports handoffs. For compressed Codex
+rollouts the brief also names the plain file. If Codex unpacks the rollout, check that
+the opening generation matches before following the same line numbers there.
+
+Only hand off [history you can share with the destination](security.md#boundaries).
+Messages, the first line of a shell command and headless command titles can contain secrets.
+Niles skips raw tool output, attachments, reasoning and known injected messages. Older
+headless sessions may lack command outcomes.
 
 ## Orchestration contract
 

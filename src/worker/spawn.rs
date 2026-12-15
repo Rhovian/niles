@@ -8,29 +8,17 @@ use crate::commands::Output;
 use crate::harness::{Launch, LaunchArgs};
 use crate::skills::{self, SkillName};
 use crate::store::{self, Scope, atomic_write};
+use crate::telemetry::transcript::History;
 use crate::tmux::{self, WindowTarget};
-use crate::util::{current_dir_utf8, find_on_path, remove_dir_all_if_exists, render_template};
+use crate::util::{current_dir_utf8, escape_controls, find_on_path, remove_dir_all_if_exists};
 use crate::workspace_manifest::{Tier, setup::SetupSelection};
 use crate::{agent_window, agents, telemetry, wake, watch, workspace_manifest};
 use anyhow::{Context, Result, bail};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use chrono::Utc;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
-
-const BOOTSTRAP: &str = r#"# Niles {skill} brief
-You are niles worker `{id}`. Read the reporting contract in `niles agent status --help`.
-{skill_commands}
-
-id: {id}
-task_label: {task_label}
-project: {project}
-report_file: {report_path}
-
-## Task
-
-{task}
-"#;
+use uuid::Uuid;
 
 const UNLABELED_TASK_LABEL: &str = "-";
 
@@ -44,6 +32,7 @@ pub struct Assignment {
 pub struct SpawnTask {
     pub label: Option<String>,
     pub text: String,
+    pub handoff_from: Option<String>,
     pub checkin: Option<String>,
 }
 
@@ -58,19 +47,14 @@ pub fn spawn(
     assignment: Assignment,
     agent: Option<String>,
     task: SpawnTask,
-    tree: Option<SpawnTree>,
+    target_tree: Option<SpawnTree>,
     selection: Option<&SetupSelection>,
     output: &mut Output<'_>,
 ) -> Result<Spawned> {
-    let SpawnTask {
-        label: task_label,
-        text: task,
-        checkin,
-    } = task;
     let skill = assignment.skill.clone();
     let tier = assignment.tier;
     validate_id(&id)?;
-    if let Some(label) = &task_label {
+    if let Some(label) = &task.label {
         validate_task_label(label)?;
     }
     let project = current_dir_utf8()?;
@@ -95,7 +79,7 @@ pub fn spawn(
     let agent = resolve_agent(&manifest_path, &manifest, &skill, tier, agent)?;
     // Resolved with the agent, before any worker state is written: a typo in `--checkin` or in the
     // manifest's check-in keys is the lead's, and it must not leave a launched worker behind it.
-    let cadence = watch::resolve_cadence(checkin.as_deref(), Some(&manifest), &manifest_path)?;
+    let cadence = watch::resolve_cadence(task.checkin.as_deref(), Some(&manifest), &manifest_path)?;
     let mut invocation = agents::invocation(&agent, agents::InvocationDefaults::Worker)?;
     let primary_skill = skills::resolve(&skill, &project, &skills::global_dir()?)?;
     let empty_composition = workspace_manifest::Binding::default();
@@ -117,45 +101,49 @@ pub fn spawn(
     if resolve_live_worker_if_exists(&id)?.is_some() {
         bail!("worker id '{id}' already exists");
     }
+    // Hold the source against close and ID reuse through window and metadata publication.
+    let (_source_lock, history) = task
+        .handoff_from
+        .as_deref()
+        .map(|source| {
+            super::handoff::prepare(&project, source, invocation.spec.family())
+                .with_context(|| format!("cannot hand off from worker {source:?}"))
+        })
+        .transpose()?
+        .unzip();
     // Resolved before any worker state is written: a spawn that cannot place a window should
     // leave no half-built worker directory behind.
     let session = tmux::current_session()?;
 
-    let mut _tree_lock = None;
-    let tree = match tree {
-        None => None,
-        Some(SpawnTree::Path(path)) => {
-            let canonical = path
-                .canonicalize_utf8()
-                .with_context(|| format!("failed to resolve tree {path}"))?;
-            _tree_lock = Some(Scope::Tree(&canonical).reserve()?);
-            if !canonical.is_dir() {
-                bail!("tree is not a directory: {canonical}");
-            }
-            Some(canonical)
+    let tree = target_tree
+        .as_ref()
+        .map(|tree| tree.path(&project))
+        .transpose()?;
+    #[expect(clippy::disallowed_methods, reason = "launch cwd")]
+    let agent_dir = tree.as_deref().unwrap_or(project.as_path());
+    let brief_path = dir.join("brief.md");
+    let brief = worker_brief(&dir, &id, &skill, agent_dir, history, &task)?;
+    let _tree_lock = tree
+        .as_deref()
+        .map(|path| Scope::Tree(path).reserve())
+        .transpose()?;
+    if let Some(SpawnTree::Worktree { branch, base }) = target_tree {
+        let config = manifest.worktree.as_ref();
+        worktree::create_or_join(&project, agent_dir, &branch, base.as_deref(), config)?;
+        if let Some(config) = config {
+            invocation.env.extend(
+                config
+                    .env
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
         }
-        Some(SpawnTree::Worktree { branch, base }) => {
-            let config = manifest.worktree.as_ref();
-            let (path, lock) =
-                worktree::create_or_join(&project, &branch, base.as_deref(), config)?;
-            _tree_lock = Some(lock);
-            if let Some(config) = config {
-                invocation.env.extend(
-                    config
-                        .env
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone())),
-                );
-            }
-            Some(path)
-        }
-    };
+    } else if !agent_dir.is_dir() {
+        bail!("tree is not a directory: {agent_dir}");
+    }
     invocation
         .env
         .push(("NILES_AGENT_DIR".to_owned(), dir.to_string()));
-    #[expect(clippy::disallowed_methods, reason = "launch cwd")]
-    let agent_dir = tree.as_deref().unwrap_or(project.as_path());
-
     let setup = manifest.source.as_ref();
     if let Some(setup) = setup {
         writeln!(output.out, "setup: {setup}")?;
@@ -165,7 +153,7 @@ pub fn spawn(
     archive_worker_dir(&project, &id, &dir, Utc::now())?;
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {dir}"))?;
 
-    let brief_path = write_brief(&dir, &id, &skill, task_label.as_deref(), agent_dir, &task)?;
+    atomic_write(&brief_path, brief)?;
 
     launch
         .configure(&mut invocation, &dir, &resolved.prompt, true)
@@ -217,7 +205,7 @@ pub fn spawn(
         agent_family: Some(agent_spec.family().to_owned()),
         model: Some(agent_spec.model().to_owned()),
         effort: agent_spec.effort().map(str::to_owned),
-        task_label,
+        task_label: task.label,
         created_at,
         starting_until: Some(telemetry::initial_deadline(created_at, cadence.delay)?),
         project: project.clone(),
@@ -241,7 +229,7 @@ pub fn spawn(
     // The lead arms the check-in and is the only one who does: a worker can disarm it by
     // reporting, never by staying quiet about it. The cadence was resolved before the launch —
     // this only writes it.
-    let armed = watch::arm_checkin(&dir, cadence, armed_len, created_at)?;
+    let armed = watch::arm_checkin(&dir, created_at, cadence, armed_len, created_at)?;
 
     writeln!(output.out, "spawned: {id}")?;
     writeln!(output.out, "window: {window_name}")?;
@@ -310,34 +298,42 @@ fn print_worker_tier(meta: &WorkerMeta, output: &mut Output<'_>) -> Result<()> {
     Ok(())
 }
 
-fn write_brief(
+fn worker_brief(
     dir: &Utf8Path,
     id: &str,
     skill: &SkillName,
-    task_label: Option<&str>,
     project: &Utf8Path,
-    task: &str,
-) -> Result<Utf8PathBuf> {
-    let path = dir.join("brief.md");
-    let report_file = report_path(dir);
-    let task_label = match task_label {
-        Some(task_label) => task_label,
+    history: Option<History>,
+    task: &SpawnTask,
+) -> Result<String> {
+    let report = report_path(dir);
+    let label = match task.label.as_deref() {
+        Some(label) => label,
         None => UNLABELED_TASK_LABEL,
     };
-    let body = render_template(
-        BOOTSTRAP,
-        &[
-            ("{id}", id),
-            ("{skill}", skill.as_str()),
-            ("{task_label}", task_label),
-            ("{project}", project.as_str()),
-            ("{report_path}", report_file.as_str()),
-            ("{task}", task),
-            ("{skill_commands}", skills::COMMANDS),
-        ],
+    let mut brief = format!(
+        "# Niles {skill} brief\nYou are niles worker `{id}`. Read the reporting contract in `niles agent status --help`.\n{}\n\n\
+         id: {id}\ngeneration: {}\ntask_label: {label}\nproject: {}\nreport_file: {}\n\n",
+        skills::COMMANDS,
+        Uuid::new_v4(),
+        escape_controls(project.as_str()),
+        escape_controls(report.as_str())
     );
-    atomic_write(&path, body)?;
-    Ok(path)
+    // launch.sh supplies one argument via command substitution, stripping final newlines.
+    const TASK: &str = "## Task\n\n";
+    let room = agents::MAX_EXEC_BYTES
+        .checked_sub(1)
+        .and_then(|n| n.checked_sub(brief.len()))
+        .and_then(|n| n.checked_sub(TASK.len()))
+        .and_then(|n| n.checked_sub(task.text.trim_end_matches('\n').len()))
+        .context("worker brief exceeds maximum argument of 131071 bytes")?;
+    if let Some(history) = history {
+        brief.push_str(&history.render(room)?);
+    }
+    brief.push_str(TASK);
+    brief.push_str(&task.text);
+    brief.push('\n');
+    Ok(brief)
 }
 
 fn abandon_spawn(

@@ -11,6 +11,7 @@ pub(crate) mod agent_status;
 mod archive;
 mod close;
 mod gates;
+mod handoff;
 mod list;
 pub(crate) mod meta;
 pub(crate) mod pane;

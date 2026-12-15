@@ -70,6 +70,10 @@ pub(crate) fn read_meta_if_exists(worker_dir: &Utf8Path) -> Result<Option<Worker
     store::read_optional_json(&path)
 }
 
+pub(crate) fn is_current(dir: &Utf8Path, generation: Option<DateTime<Utc>>) -> Result<bool> {
+    Ok(read_meta_if_exists(dir)?.is_some_and(|meta| Some(meta.created_at) == generation))
+}
+
 pub(super) fn meta_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
     worker_dir.join("meta.json")
 }

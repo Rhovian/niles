@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use socket2::{Domain, SockAddr, Socket, Type};
 use std::fs;
 #[cfg(feature = "remote")]
 use std::io::Error;
@@ -21,6 +22,7 @@ use std::time::Duration;
 mod runner;
 mod view;
 pub(crate) use runner::run;
+pub(crate) use view::clean;
 
 #[derive(Serialize, Deserialize)]
 enum Billing {
@@ -141,22 +143,31 @@ enum Control {
         answer: PermissionAnswer,
     },
 }
-pub(crate) struct Headless<'a> {
-    dir: &'a Utf8Path,
+pub(crate) struct Headless {
+    capabilities: Capabilities,
     connection: UnixStream,
 }
-impl Headless<'_> {
-    pub(crate) fn connect(dir: &Utf8Path) -> Result<Headless<'_>> {
+impl Headless {
+    pub(crate) fn connect(dir: &Utf8Path) -> Result<Self> {
         let path = checked_socket(socket_dir(dir))
             .context("headless runner is not reachable; use niles resume")?;
-        Ok(Headless {
-            dir,
-            connection: UnixStream::connect(path)
-                .context("headless runner is not reachable; use niles resume")?,
+        let capabilities = capabilities(dir)?;
+        // Never block on the listener: refuse a full backlog, then use the normal
+        // timeouts for the request. std has no nonblocking connect:
+        // https://doc.rust-lang.org/1.89.0/std/os/unix/net/struct.UnixStream.html
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket
+            .connect(&SockAddr::unix(path)?)
+            .context("headless runner is not reachable; use niles resume")?;
+        socket.set_nonblocking(false)?;
+        Ok(Self {
+            capabilities,
+            connection: socket.into(),
         })
     }
     #[cfg(feature = "remote")]
-    pub(crate) fn live(dir: &Utf8Path) -> Result<Option<Headless<'_>>> {
+    pub(crate) fn live(dir: &Utf8Path) -> Result<Option<Self>> {
         // A killed runner can leave RequiresAction and a stale socket behind.
         match Self::connect(dir) {
             Ok(runner) => Ok(Some(runner)),
@@ -196,9 +207,9 @@ pub(crate) fn permissions(dir: &Utf8Path) -> Result<Vec<Permission>> {
     Ok(Vec::new())
 }
 
-impl Adapter for Headless<'_> {
+impl Adapter for Headless {
     fn negotiate(&mut self) -> Result<Capabilities> {
-        Ok(state(self.dir)?.capabilities)
+        Ok(self.capabilities)
     }
     fn prompt(&mut self, prompt: Prompt) -> Result<InputDisposition> {
         self.request(Control::Prompt(prompt.0))
@@ -231,6 +242,10 @@ pub(crate) fn peek(dir: &Utf8Path, count: usize, output: &mut dyn Write) -> Resu
             Ok(match turn.content {
                 TextBlock::Text { text } => text,
                 TextBlock::ToolUse { name, input } => format!("[tool] {name}: {input}"),
+                TextBlock::CommandOutcome { title, failed } => {
+                    let status = if failed { "failed" } else { "completed" };
+                    format!("[command {status}] {title}")
+                }
             })
         })
         .collect::<Result<Vec<_>>>()?
