@@ -2,6 +2,7 @@ use super::chat::{Chat, Lookup};
 use crate::telemetry::transcript::{
     TextBlock, TextRole, TextTurn, TranscriptReader, TranscriptSource,
 };
+use crate::util;
 use anyhow::Result;
 use axum::response::sse::Event;
 use serde::Serialize;
@@ -33,7 +34,7 @@ impl Snapshot {
                 self.truncated = true;
                 if kept == 0 {
                     // Include the start of the newest turn even when it alone exceeds the budget.
-                    crate::util::truncate_utf8(&mut turn.text, bytes);
+                    util::truncate_utf8(&mut turn.text, bytes);
                     kept = 1;
                 }
                 break;

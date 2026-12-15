@@ -3,6 +3,7 @@
 //! Worker cursor locks serialize acknowledgement with `send`.
 
 use crate::duration::parse_duration;
+use crate::util;
 use crate::wake::{self, WakeKind};
 use crate::worker;
 use anyhow::{Context, Result};
@@ -205,14 +206,14 @@ impl Target {
 /// Escapes control characters so a status line cannot rewrite the manager's terminal, and caps
 /// the length so it cannot flood it.
 fn render(line: &str) -> String {
-    let mut rendered = crate::util::escape_controls(line);
+    let mut rendered = util::escape_controls(line);
     if rendered.len() < MAX_LINE_BYTES {
         return rendered;
     }
     let cut = MAX_LINE_BYTES
         .saturating_sub(1)
         .saturating_sub("... (truncated)".len());
-    crate::util::truncate_utf8(&mut rendered, cut);
+    util::truncate_utf8(&mut rendered, cut);
     rendered.push_str("... (truncated)");
     rendered
 }
