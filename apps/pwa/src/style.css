@@ -84,3 +84,10 @@ textarea { flex: 1; width: 0; resize: vertical; color: inherit; background: #122
 .telemetry select { margin: .5rem; font: inherit; }
 @media (max-width: 700px) { .bubble { max-width: 100%; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } .reply-wait span { animation: none; } }
+.permissions { overflow-y: auto; max-height: 45dvh; padding: .5rem 1rem 1rem; }
+.permissions fieldset { margin: .4rem 0 0; min-width: 0; border: 1px solid var(--warning); border-radius: .8rem; overflow-wrap: anywhere; }
+.permissions legend, .permissions [role=alert] { color: var(--warning); }
+.permissions p { white-space: pre-wrap; }
+.choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.choices button { min-width: 0; flex: auto; }
+.choices small { display: block; }

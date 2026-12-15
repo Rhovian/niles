@@ -105,15 +105,19 @@ pub(super) struct Grants {
     grants: Vec<FileGrant>,
 }
 
+fn permits(project: &str, access: Access) -> impl Fn(&FileGrant) -> bool {
+    move |grant| {
+        grant.project == project && (grant.access == Access::Operate || grant.access == access)
+    }
+}
+
 impl Grants {
     pub(super) fn is_empty(&self) -> bool {
         self.grants.is_empty()
     }
 
     pub(super) fn allows(&self, project: &str, access: Access) -> bool {
-        self.grants.iter().any(|grant| {
-            grant.project == project && (grant.access == Access::Operate || grant.access == access)
-        })
+        self.grants.iter().any(permits(project, access))
     }
 }
 
@@ -162,8 +166,8 @@ impl Verifier {
         self.issuers.contains_key(issuer)
     }
 
-    pub(super) fn can_read(&self, principal: &Principal, project: &str) -> bool {
-        self.grants(principal).any(|grant| grant.project == project)
+    pub(super) fn allows(&self, principal: &Principal, project: &str, access: Access) -> bool {
+        self.grants(principal).any(permits(project, access))
     }
 
     fn grants<'a>(&'a self, principal: &'a Principal) -> impl Iterator<Item = &'a FileGrant> {

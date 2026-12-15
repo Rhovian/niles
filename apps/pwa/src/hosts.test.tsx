@@ -236,6 +236,9 @@ it('opens a qualified session link on the correct host', async () => {
   render(<App />);
   await waitFor(() => expect(Stream.opened.at(-1)?.url).toBe('/h/laptop/api/sessions/same%2Fid/events'));
   expect(localStorage.getItem('niles.activeProject')).toBe(qualified(hosts[1], project.name));
+  const worker = qualified(hosts[0], `${project.name}/${project.workers[0].id}`);
+  window.location.hash = `#/sessions/${encodeURIComponent(worker)}`;
+  await waitFor(() => expect(Stream.latest.url).toBe('/h/desk/api/projects/same%20project/workers/same%2Fworker/events'));
 });
 it('times out a hung host as asleep while keeping other hosts usable', async () => {
   const timer = vi.spyOn(globalThis, 'setTimeout');

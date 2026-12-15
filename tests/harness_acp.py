@@ -51,6 +51,7 @@ def peer(binary):
     history_file = Path("peer-history.json")
     history = json.loads(history_file.read_text(encoding="utf-8")) if history_file.exists() else []
     pending = None
+    long_id = "x" * 16384
 
     def update(text):
         send(method="session/update", params=dict(sessionId=sid, update=dict(
@@ -113,15 +114,36 @@ def peer(binary):
             if text == "history probe":
                 assert resumed and history[0] == "peer opening reply"
                 complete("loaded opening history")
-            elif text == "approval":
+            elif text in ("approval", ":approve 100 yes"):
+                if text != "approval":
+                    send(id=long_id, method="session/request_permission", params=dict(
+                        sessionId=sid, toolCall=dict(toolCallId="large", title="Other tool"),
+                        options=[dict(optionId="no", name="Deny", kind="reject_once"),
+                                 dict(optionId=long_id, name="Accept", kind="allow_once"),
+                                 dict(optionId="all", name="Always", kind="allow_always")]))
+                    send(id=102, method="session/request_permission", params=dict(
+                        sessionId=sid, toolCall=dict(toolCallId="sibling", title="Sibling"), options=[]))
                 send(id=100, method="session/request_permission", params=dict(
                     sessionId=sid, toolCall=dict(toolCallId="approval", title="Allow fixture"),
                     options=[dict(optionId="yes", name="Allow once", kind="allow_once")]))
             elif text != "hold for cancel":
                 complete("peer opening reply" if not history else "peer reply")
+        elif request_id == 102:
+            assert message["result"]["outcome"] == dict(outcome="cancelled")
+        elif request_id == long_id:
+            assert message["result"]["outcome"] == dict(outcome="selected", optionId=long_id)
         elif request_id == 100:
-            assert message["result"]["outcome"] == dict(outcome="selected", optionId="yes")
-            complete("peer approved", reason="end_turn")
+            if text == "approval":
+                assert message["result"]["outcome"] == dict(outcome="selected", optionId="yes")
+                complete("peer approved", reason="end_turn")
+            else:
+                assert message["result"]["outcome"] == dict(outcome="cancelled")
+                send(id="withdrawn", method="session/request_permission", params=dict(
+                    sessionId=sid, toolCall=dict(toolCallId="withdrawn"), options=[]))
+                send(method="$/cancel_request", params=dict(requestId="withdrawn"))
+        elif request_id == "withdrawn":
+            assert message["result"]["outcome"] == dict(outcome="cancelled")
+            complete("peer declined", reason="end_turn")
         elif method == "session/cancel":
             assert params["sessionId"] == sid
             if cancel_requested:

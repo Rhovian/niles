@@ -1,7 +1,8 @@
 use super::support::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{Write, pipe};
+use std::io::{Read, Write, pipe};
+use std::net::Shutdown;
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -52,7 +53,7 @@ for line in sys.stdin:
                 subprocess.run([os.environ['NILES_TEST_BINARY'],'spawn',worker,'--skill','solo','task'],stdout=subprocess.DEVNULL,check=True)
             reply(prompt,dict(stopReason='end_turn'))
         elif text=='approval' or text.startswith('niles: job reported'):
-            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='Owned test command'),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
+            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='x'*1048576 if text=='approval' else 'Owned test command'),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
         elif text=='ordinary':reply(prompt,dict(stopReason='max_tokens'))
         elif text.startswith('niles: '):reply(prompt,dict(stopReason='max_turn_requests'))
         elif text=='request-scoped':
@@ -242,6 +243,13 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         1
     );
     let _partial_client = UnixStream::connect(socket_dir.join("rpc")).unwrap();
+    let mut stalled = UnixStream::connect(socket_dir.join("rpc")).unwrap();
+    stalled.write_all(br#"{"method":"permissions"}"#).unwrap();
+    stalled.shutdown(Shutdown::Write).unwrap();
+    stalled
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stalled.read_exact(&mut [0]).unwrap();
     let approval_started = Instant::now();
     assert_command_success("approval", &env.run(&["approve", "job", "100", "yes"]));
     observed(&dir, |state| {
@@ -259,6 +267,7 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         approval_started.elapsed() < Duration::from_secs(5),
         "a partial socket client stalled approval"
     );
+    drop(stalled);
     let turns: Vec<_> = fs::read_to_string(dir.join("transcript.jsonl"))
         .unwrap()
         .lines()

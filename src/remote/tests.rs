@@ -6,7 +6,6 @@ use crate::telemetry::SessionLink;
 use crate::telemetry::transcript::TranscriptSource;
 use crate::test_support::{TempDir, json_field, only_mut, temp_dir};
 use axum::body::{Body, BodyDataStream, to_bytes};
-use axum::http::request::Builder;
 use axum::http::{Request as HttpRequest, header};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -15,6 +14,8 @@ use std::{fs, str};
 use tokio::time;
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
+
+const LEAD: &str = "/api/sessions/project:session";
 
 pub(super) struct Fixture {
     pub(super) root: TempDir,
@@ -77,13 +78,22 @@ impl Fixture {
         self.app().oneshot(request(path)).await.unwrap()
     }
 
-    async fn events(&self) -> BodyDataStream {
-        self.get("/api/sessions/project:session/events")
+    async fn events(&self, subject: &str, base: &str) -> BodyDataStream {
+        let request = json_request("GET", &format!("{base}/events"), subject, "");
+        self.app()
+            .oneshot(request)
             .await
+            .unwrap()
             .into_body()
             .into_data_stream()
     }
 
+    pub(super) fn push_sessions(&self) -> navigation::PushSessions {
+        navigation::PushSessions {
+            leads: self.records.lock().unwrap().clone(),
+            workers: vec![],
+        }
+    }
     pub(super) fn append(&self, text: &str) {
         fs::OpenOptions::new()
             .append(true)
@@ -100,15 +110,16 @@ pub(super) fn message(text: &str) -> String {
     )
 }
 fn request(path: &str) -> HttpRequest<Body> {
-    authenticated_request("GET", path, "alice")
-        .body(Body::empty())
-        .unwrap()
+    json_request("GET", path, "alice", "")
 }
-pub(super) fn authenticated_request(method: &str, path: &str, subject: &str) -> Builder {
+pub(super) fn json_request(method: &str, path: &str, user: &str, body: &str) -> HttpRequest<Body> {
     HttpRequest::builder()
         .method(method)
         .uri(path)
-        .header(header::AUTHORIZATION, authorization(subject, WEB_RESOURCE))
+        .header(header::AUTHORIZATION, authorization(user, WEB_RESOURCE))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
 }
 async fn event(body: &mut BodyDataStream) -> (String, Value) {
     let bytes = time::timeout(Duration::from_secs(3), body.next())
@@ -188,6 +199,12 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
         ),
         (
             "POST",
+            "/api/projects/project/workers/worker/permission",
+            r#"{"instance":"first","answer":"Cancelled"}"#,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
             "/api/projects/project/workers/worker/message",
             r#"{"text":"hello"}"#,
             StatusCode::FORBIDDEN,
@@ -199,10 +216,7 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
             StatusCode::NOT_FOUND,
         ),
     ] {
-        let req = authenticated_request(method, path, "bob")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = json_request(method, path, "bob", body);
         assert_eq!(
             fixture.app().oneshot(req).await.unwrap().status(),
             expected,
@@ -227,9 +241,7 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
         ),
         ("unknown", "/api/sessions", StatusCode::FORBIDDEN),
     ] {
-        let req = authenticated_request("GET", path, subject)
-            .body(Body::empty())
-            .unwrap();
+        let req = json_request("GET", path, subject, "");
         assert_eq!(fixture.app().oneshot(req).await.unwrap().status(), expected);
     }
 }
@@ -330,7 +342,7 @@ async fn sse_snapshots_are_bounded_ordered_and_repeat_on_reconnect_without_repla
 async fn sse_follows_partial_appends_status_changes_and_session_exit() {
     let fixture = Fixture::new(0);
     fs::remove_file(fixture.root.join("001.jsonl")).unwrap();
-    let mut body = fixture.events().await;
+    let mut body = fixture.events("alice", LEAD).await;
     assert_eq!(
         event(&mut body).await.1,
         json!({"turns":[],"truncated":false})
@@ -424,7 +436,7 @@ async fn mobile_sse_filters_snapshot_and_live_turns_before_delivery() {
         ),
     )
     .unwrap();
-    let mut body = fixture.events().await;
+    let mut body = fixture.events("alice", LEAD).await;
     let (_, snapshot) = event(&mut body).await;
     assert_eq!(
         snapshot
@@ -452,7 +464,7 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
     let records = fixture.records.clone();
     let lookup: chat::Lookup = Arc::new(move || {
         Ok(records.lock().unwrap().first().map(|record| chat::Chat {
-            id: "project/worker".into(),
+            destination: chat::Destination::worker("project", "worker"),
             transcript: TranscriptSource {
                 link: record.meta.session_link.clone(),
                 workspace: record.meta.workspace.clone(),
@@ -485,3 +497,4 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
 }
 
 mod collections;
+mod permissions;

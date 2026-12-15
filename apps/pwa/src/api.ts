@@ -26,7 +26,14 @@ export const turnSchema = z.object({
 });
 export type Turn = z.infer<typeof turnSchema>;
 export const RECENT_TURN_LIMIT = 200;
-export const snapshotSchema = z.object({ turns: z.array(turnSchema).max(RECENT_TURN_LIMIT), truncated: z.boolean() });
+export const permissionsSchema = z.array(z.object({
+  instance: z.string().min(1), title: z.string(),
+  options: z.array(z.object({ name: z.string(), kind: z.enum(['allow_once', 'allow_always', 'reject_once', 'reject_always']) })),
+}));
+export type Permission = z.infer<typeof permissionsSchema>[number];
+export const snapshotSchema = z.object({
+  turns: z.array(turnSchema).max(RECENT_TURN_LIMIT), truncated: z.boolean(), permissions: permissionsSchema.default([]),
+});
 export type Message = { text: string };
 export type Connection = 'live' | 'reconnecting' | 'catching up' | 'disconnected';
 
@@ -55,9 +62,14 @@ export async function sendMessage(base: string, message: Message) {
   const subscription = await registration?.pushManager.getSubscription();
   const fingerprint = subscription ? new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint))) : undefined;
   const sender_device = fingerprint ? btoa(String.fromCharCode(...fingerprint)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : undefined;
-  const response = await apiFetch(`${base}/message`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...message, ...(sender_device ? { sender_device } : {}) }),
+  await post(`${base}/message`, { ...message, sender_device });
+}
+export function answerPermission(base: string, { instance }: Permission, answer: 'Cancelled' | { Selected: number }) {
+  return post(`${base}/permission`, { instance, answer });
+}
+async function post(path: string, body: unknown) {
+  const response = await apiFetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   if (response.status !== 200) throw new ApiError(response.status);
 }

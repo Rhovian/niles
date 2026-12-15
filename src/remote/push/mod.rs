@@ -1,9 +1,11 @@
-use super::chat::Chat;
+use super::chat::{Chat, Destination};
 use super::feed::{Follower, mobile_text};
 use super::oidc::Principal;
 use super::{ApiError, AppState, Grants, POLL, Session, Source, Verifier, blocking};
-use crate::projects::status::ForegroundSession;
-use crate::telemetry::transcript::TextRole;
+use crate::harness::acp;
+use crate::projects::{navigation::PushSessions, status::ForegroundSession};
+use crate::telemetry::SessionLink;
+use crate::telemetry::transcript::{TextRole, TranscriptSource};
 use crate::util;
 use anyhow::Result;
 use axum::extract::State;
@@ -61,12 +63,14 @@ pub(super) async fn subscribe(
 pub(super) enum Reason {
     Waiting,
     OperatorMessage,
+    Permission,
 }
 impl Reason {
     fn text(self) -> &'static str {
         match self {
             Self::Waiting => "Agent waiting for your input",
             Self::OperatorMessage => "Operator sent a message",
+            Self::Permission => "Agent requests permission",
         }
     }
 }
@@ -86,13 +90,18 @@ struct Pending {
     sender: Sender,
 }
 pub(super) struct Notification {
-    session: Session,
-    reason: Reason,
+    pub(super) session: Destination,
+    pub(super) reason: Reason,
     excluded: Option<Sender>,
 }
 impl Notification {
     fn includes(&self, device: &store::Device, verifier: &Verifier) -> bool {
-        verifier.can_read(&device.principal, &self.session.project)
+        let access = if self.reason == Reason::Permission {
+            super::Operate
+        } else {
+            super::Read
+        };
+        verifier.allows(&device.principal, &self.session.project, access)
             && !self
                 .excluded
                 .as_ref()
@@ -112,14 +121,14 @@ impl Observer {
             .lock()
             .map_err(|_| anyhow::anyhow!("push observer poisoned"))
     }
-    pub(super) fn prepare(&self, chat: Chat, text: &str, sender: Sender) -> Result<uuid::Uuid> {
+    pub(super) fn prepare(&self, chat: &Chat, text: &str, sender: Sender) -> Result<uuid::Uuid> {
         let mut tracker = self.lock()?;
         let id = uuid::Uuid::new_v4();
         let session = chat
             .status
-            .clone()
+            .as_ref()
             .ok_or_else(|| anyhow::anyhow!("push receipt requires a lead session"))?;
-        let observed = tracker.observe(&session, Ok(chat));
+        let observed = tracker.observe(session, Ok(chat.transcript.clone()));
         if observed.follower.is_ok() {
             observed.pending.push(Pending {
                 id,
@@ -140,6 +149,9 @@ impl Observer {
 struct Tracker {
     sessions: HashMap<String, Observed>,
     notifications: Vec<Notification>,
+    // web-push 0.11.0 message.rs set_topic replaces queued messages, but
+    // cannot tell us whether a previous poll already sent this permission.
+    permissions: HashMap<String, HashSet<String>>,
 }
 // Error chains can include session IDs, transcript paths and malformed input values.
 // Only typed categories, numeric codes and parser positions are safe to log.
@@ -156,10 +168,10 @@ fn observation_diagnostic(error: &anyhow::Error) -> String {
     } else {
         "invalid transcript or session metadata".to_owned()
     };
-    format!("push transcript observation stopped: {reason}")
+    format!("push observation stopped: {reason}")
 }
 impl Tracker {
-    fn observe(&mut self, session: &Session, chat: Result<Chat>) -> &mut Observed {
+    fn observe(&mut self, session: &Session, source: Result<TranscriptSource>) -> &mut Observed {
         let observed = self
             .sessions
             .entry(session.id.clone())
@@ -169,7 +181,7 @@ impl Tracker {
                 pending: Vec::new(),
             });
         if let Ok(follower) = &mut observed.follower {
-            match chat.and_then(|chat| follower.read_new(&chat.transcript)) {
+            match source.and_then(|source| follower.read_new(&source)) {
                 Ok(turns) => {
                     for text in turns
                         .into_iter()
@@ -182,7 +194,7 @@ impl Tracker {
                             .iter()
                             .position(|pending| pending.text == text);
                         self.notifications.push(Notification {
-                            session: session.clone(),
+                            session: session.into(),
                             reason: Reason::OperatorMessage,
                             excluded: index.map(|index| observed.pending.remove(index).sender),
                         });
@@ -198,7 +210,7 @@ impl Tracker {
         }
         if session.waiting && !observed.waiting {
             self.notifications.push(Notification {
-                session: session.clone(),
+                session: session.into(),
                 reason: Reason::Waiting,
                 excluded: None,
             });
@@ -206,17 +218,68 @@ impl Tracker {
         observed.waiting = session.waiting;
         observed
     }
-    fn changes(&mut self, records: Vec<ForegroundSession>) -> Vec<Notification> {
+    fn changes(&mut self, records: &[ForegroundSession]) -> Vec<Notification> {
         let mut current = HashSet::new();
         for record in records {
-            let session = Session::from_record(&record);
-            self.observe(&session, Chat::lead(&record));
+            let session = Session::from_record(record);
+            self.observe(&session, Chat::lead(record).map(|chat| chat.transcript));
             current.insert(session.id);
         }
         self.sessions.retain(|id, _| current.contains(id));
         mem::take(&mut self.notifications)
     }
 }
+pub(super) fn poll(
+    observer: &Observer,
+    source: impl FnOnce() -> Result<PushSessions>,
+) -> Result<Vec<Notification>> {
+    // Enumeration and reconciliation must both precede the next sender receipt.
+    let mut tracker = observer.lock()?;
+    let sessions = source()?;
+    let mut previous = mem::take(&mut tracker.permissions);
+    let mut changes = tracker.changes(&sessions.leads);
+    drop(tracker);
+
+    let leads = sessions
+        .leads
+        .iter()
+        .filter_map(|lead| match &lead.meta.session_link {
+            Some(SessionLink::Acp { dir }) => {
+                Some((Destination::from(&Session::from_record(lead)), dir))
+            }
+            _ => None,
+        });
+    let workers = sessions
+        .workers
+        .iter()
+        .map(|w| (Destination::worker(&w.project, &w.id), &w.dir));
+    let mut current = HashMap::new();
+    for (session, dir) in leads.chain(workers) {
+        let seen = previous.entry(session.id.clone()).or_default();
+        match acp::permissions(dir) {
+            Ok(requests) => {
+                let instances: HashSet<_> = requests.into_iter().map(|r| r.instance).collect();
+                for _ in instances.difference(seen) {
+                    changes.push(Notification {
+                        session: session.clone(),
+                        reason: Reason::Permission,
+                        excluded: None,
+                    });
+                }
+                current.insert(session.id, instances);
+            }
+            Err(error) => {
+                // A runner can exit mid-reply. Preserve its receipts until
+                // the next successful observation without dropping other chats.
+                eprintln!("{}", observation_diagnostic(&error));
+                current.insert(session.id, mem::take(seen));
+            }
+        }
+    }
+    observer.lock()?.permissions = current;
+    Ok(changes)
+}
+
 pub(super) async fn watch(
     source: Source,
     store: Arc<Store>,
@@ -235,7 +298,7 @@ pub(super) async fn watch(
         timer.tick().await;
         let source = source.clone();
         let observer = observer.clone();
-        let notifications = blocking(move || Ok(observer.lock()?.changes(source()?))).await?;
+        let notifications = blocking(move || poll(&observer, || source())).await?;
         for notification in notifications {
             let list_store = store.clone();
             for device in blocking(move || list_store.subscriptions()).await? {

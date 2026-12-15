@@ -1,9 +1,10 @@
 import { EventSource } from 'eventsource';
 import { apiFetch } from './auth';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { type Connection, type Session, type Turn, RECENT_TURN_LIMIT, TAILNET_UNREACHABLE, connectionError, sendMessage, sessionSchema, snapshotSchema, turnSchema } from './api';
+import { type Permission, permissionsSchema, type Connection, type Session, type Turn, RECENT_TURN_LIMIT, TAILNET_UNREACHABLE, connectionError, sendMessage, sessionSchema, snapshotSchema, turnSchema } from './api';
 import { createPortal } from 'preact/compat';
 import { Markdown } from './Markdown';
+import { PermissionPrompt } from './PermissionPrompt';
 
 const BOTTOM_TOLERANCE_PX = 2;
 const HISTORY_NOTICE_MS = 5_000;
@@ -24,6 +25,7 @@ function mergeTurns(current: ChatTurn[], incoming: Turn[]): ChatTurn[] {
 }
 export function Chat({ base, id, title, subtitle, pane, headerTarget, working, onStatus }: { base: string; id: string; title: string; subtitle: string; pane?: string; headerTarget?: HTMLElement | null; working?: boolean; onStatus?: (session: Session) => void }) {
   const [history, setHistory] = useState<{ turns: ChatTurn[]; truncated: boolean }>({ turns: [], truncated: false });
+  const [permissions, setPermissions] = useState<Permission[]>([]);
   const [historyNoticeDismissed, setHistoryNoticeDismissed] = useState(false);
   const [connection, setConnection] = useState<Connection>('catching up');
   const [streamError, setStreamError] = useState('');
@@ -63,12 +65,14 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       } else setConnection('reconnecting');
     };
     receive('snapshot', data => {
-      const snapshot = snapshotSchema.parse(data);
+      const { permissions, ...snapshot } = snapshotSchema.parse(data);
+      setPermissions(permissions);
       const ids = new Set(snapshot.turns.map(turn => turn.id));
       setHistory(old => ({ ...snapshot, turns: mergeTurns(old.turns.filter(turn => turn.local?.id === turn.id || ids.has(turn.id)), snapshot.turns) }));
       setWaitingForReply(snapshot.turns.at(-1)?.role === 'user');
       setConnection('live'); setSendError('');
     });
+    receive('permissions', data => setPermissions(permissionsSchema.parse(data)));
     receive('turn', data => {
       const turn = turnSchema.parse(data);
       setWaitingForReply(turn.role === 'user');
@@ -119,7 +123,7 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       setSendError(`Send was not confirmed. Draft restored; check the transcript before sending again. ${connectionError(cause)}`);
     }
   }
-  const replying = (working ?? waitingForReply) && connection === 'live';
+  const replying = !permissions.length && (working ?? waitingForReply) && connection === 'live';
   const heading = <><h2 title={pane ?? title}>{pane ?? title}</h2><small title={subtitle}>{subtitle}</small>
     <span class={`pill ${connection === 'live' ? 'live' : ''}`} role="status">{connection}</span></>;
   return <section class="chat" aria-label={`Chat with ${title}`}>
@@ -142,6 +146,9 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
         <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
       </div>}
     </div></div>
+    {permissions.length > 0 && <div class="permissions" aria-live="polite">
+      {permissions.map(request => <PermissionPrompt key={request.instance} request={request} base={base} live={connection === 'live'} />)}
+    </div>}
     <form onSubmit={submit}>
       <label for="message">Message agent</label>
       <div class="composer"><textarea id="message" rows={2} value={draft} onInput={event => setDraft(event.currentTarget.value)} />

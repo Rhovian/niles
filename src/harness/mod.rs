@@ -6,6 +6,8 @@ use chrono::{DateTime, Utc};
 pub(crate) mod acp;
 #[cfg(test)]
 mod conformance;
+#[cfg(all(test, feature = "remote"))]
+pub(crate) use conformance::acp::permission_peer;
 mod launch;
 pub(crate) mod native;
 pub(crate) use launch::{Launch, LaunchArgs};
