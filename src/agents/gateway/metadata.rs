@@ -123,14 +123,14 @@ impl Metadata {
         for (level, capability) in effort.into_iter().flatten() {
             if let Some(enabled) = capability.get("supported").and_then(Value::as_bool) {
                 let levels = if enabled { &mut listed } else { &mut excluded };
-                levels.insert(level.clone());
+                levels.insert(level.as_str());
             }
         }
         // Per-level declarations are sparse. Only a list or a blanket denial rules out omissions.
-        let exhaustive = match info.get("supported_effort_levels") {
-            None | Some(Value::Null) => support == Some(false),
+        let exhaustive = match declared_efforts(info)? {
+            None => support == Some(false),
             Some(list) => {
-                listed = serde_json::from_value(list.clone())?;
+                listed = list;
                 true
             }
         };
@@ -207,6 +207,40 @@ impl Metadata {
     }
 }
 
+fn declared_efforts(info: &Value) -> Result<Option<BTreeSet<&str>>> {
+    let mut declared = None;
+    for field in [
+        "supported_effort_levels",
+        "reasoning_levels",
+        "supported_reasoning_levels",
+    ] {
+        let Some(value) = info.get(field).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let levels = if field == "supported_reasoning_levels" {
+            value
+                .as_array()
+                .context("supported_reasoning_levels must be an array")?
+                .iter()
+                .map(|level| {
+                    level
+                        .get("effort")
+                        .and_then(Value::as_str)
+                        .context("supported_reasoning_levels entries require a string effort")
+                })
+                .collect::<Result<_>>()?
+        } else {
+            BTreeSet::deserialize(value).with_context(|| format!("invalid {field}"))?
+        };
+        ensure!(
+            declared.as_ref().is_none_or(|prior| prior == &levels),
+            "conflicting gateway effort lists"
+        );
+        declared = Some(levels);
+    }
+    Ok(declared)
+}
+
 fn limit(info: &Value, paths: &[&str]) -> Result<Limit> {
     let Some(value) = paths
         .iter()
@@ -272,4 +306,24 @@ pub(super) fn models_dev(body: Value) -> Result<Inventory> {
         }
     }
     Ok(result)
+}
+
+#[test]
+fn rejects_malformed_or_conflicting_effort_lists() {
+    use serde_json::json;
+
+    for (metadata, error) in [
+        (json!({"reasoning_levels": [1]}), "invalid reasoning_levels"),
+        (
+            json!({"reasoning_levels": ["high"], "supported_reasoning_levels": [{"name": "high"}]}),
+            "supported_reasoning_levels entries require a string effort",
+        ),
+        (
+            json!({"reasoning_levels": ["high"], "supported_reasoning_levels": [{"effort": "low"}]}),
+            "conflicting gateway effort lists",
+        ),
+    ] {
+        let result = Metadata::parse(&metadata).unwrap_err();
+        assert!(result.to_string().contains(error), "{result:#}");
+    }
 }

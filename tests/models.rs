@@ -16,7 +16,10 @@ const DEPLOYMENTS: (&str, u16, &str) = (
     {"model_name":"sibling","model_info":{"context_window":99,"supported_effort_levels":["high"]}},
     {"model_name":"fixed","model_info":{"reasoning":true,"capabilities":{"effort":{"supported":false}}}},
     {"model_name":"partial","model_info":{"reasoning":true,"supported_effort_levels":["low","high","xhigh"]}},
-    {"model_name":"partial","model_info":{"reasoning":true,"capabilities":{"effort":{"max":{"supported":false},"xhigh":{"supported":false}}}}}
+    {"model_name":"partial","model_info":{"reasoning":true,"capabilities":{"effort":{"max":{"supported":false},"xhigh":{"supported":false}}}}},
+    {"model_name":"strings","model_info":{"reasoning_levels":["low","medium","high","max"]}},
+    {"model_name":"objects","model_info":{"supported_reasoning_levels":[{"effort":"off"},{"effort":"high"}]}},
+    {"model_name":"combined","model_info":{"reasoning_levels":["low","medium","high"],"supported_reasoning_levels":[{"effort":"high"},{"effort":"medium"},{"effort":"low"}]}}
 ]}"#,
 );
 
@@ -134,7 +137,7 @@ fn check_reports_saved_fields_even_when_startup_or_catalogues_fail() {
     let env = TestEnv::new("niles-model-audit");
     let via = gateway::pages(&[DEPLOYMENTS; 2]);
     let r = format!("{{via: {via}, catalogue: litellm}}");
-    env.routes(&format!("pi:partial: {r}, pi:sibling: {r}, pi:fixed: {r}"));
+    env.routes(&format!("pi:partial: {r}, pi:sibling: {r}, pi:fixed: {r}, pi:objects: {r}, codex:strings: {r}, codex:combined: {r}"));
     let body = "entry: lead
 entry_agent: codex
 tiers:
@@ -143,7 +146,7 @@ tiers:
     secondaries: [codex:gpt-6.2-sol, codex:gpt-6.2-sol:low, codex:gone:high, pi:provider/plain:off, claude:haiku:high, codex:gpt-6.1-sol:high]
   economy:
     primary: codex:hidden-model
-    secondaries: [pi:partial:max, pi:partial:high, pi:partial:xhigh, pi:sibling:xhigh, pi:fixed:max]
+    secondaries: [pi:partial:max, pi:partial:high, pi:partial:xhigh, pi:sibling:xhigh, pi:fixed:max, codex:strings:xhigh, pi:objects:xhigh, codex:combined:xhigh, pi:objects:off, codex:strings:high, codex:strings:max, codex:combined:high]
 ";
     let manifest = state_dir(&env.root).join("manifest.yaml");
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
@@ -215,14 +218,26 @@ tiers:
                 "{prefix} {detail}\n{stdout}"
             );
         }
-        for (model, level) in [("partial", "max"), ("sibling", "xhigh"), ("fixed", "max")] {
-            let rejected = format!(r#""pi:{model}:{level}" — effort "{level}" is not supported"#);
+        for (model, level, choices) in [
+            ("pi:partial", "max", ""),
+            ("pi:sibling", "xhigh", ""),
+            ("pi:fixed", "max", ""),
+            ("codex:strings", "xhigh", " (available: low, medium, high)"),
+            ("codex:strings", "max", " (available: low, medium, high)"),
+            ("pi:objects", "xhigh", " (available: off, high)"),
+            ("codex:combined", "xhigh", " (available: low, medium, high)"),
+        ] {
+            let rejected =
+                format!(r#""{model}:{level}" — effort "{level}" is not supported{choices}"#);
             let found = stdout.lines().any(|row| row.ends_with(&rejected));
             assert!(found, "missing {rejected} in {stdout}");
         }
         for allowed in [
             "pi:partial:high",
             "pi:partial:xhigh",
+            "pi:objects:off",
+            "codex:strings:high",
+            "codex:combined:high",
             "tiers.standard.secondaries[5]",
         ] {
             assert!(!stdout.contains(allowed), "{stdout}");
