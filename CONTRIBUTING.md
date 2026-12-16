@@ -29,8 +29,9 @@ a removed or renamed flag or a manifest format change, the release notes say wha
 Major releases are reserved for a fundamental change in what niles is; there is no fixed trigger.
 
 1. Bump `version` in `Cargo.toml` through a normal PR. Update the tested versions and the README
-   together after qualification. Follow [Agent CLI compatibility](#agent-cli-compatibility) and
-   [Multiplexer CLI compatibility](#multiplexer-cli-compatibility).
+   together after qualification. Follow the compatibility instructions for
+   [agents](#agent-cli-compatibility), [multiplexers](#multiplexer-cli-compatibility), and
+   [Magpie](#gateway-cli-compatibility).
 2. After merge, tag `vX.Y.Z` on `main` and push the tag.
 3. The release workflow builds the binaries, publishes the GitHub release, then publishes the crate
    to crates.io. It then adds the tested CLI versions from the README to the release notes.
@@ -54,8 +55,9 @@ checks run manually. The interactive fixture tests described below run in CI.
 1. Run `scripts/cli-versions.sh`. It prints TSV fields `cli`, `installed`, `tested`, `latest`,
    `repo`, `result`. Exit 0 means report “all covered” and stop; exit 2 means report stderr and
    stop. Exit 1 means inspect each `newer` row. Latest versions come from release names;
-   missing installations still get release lookups. For `tmux` and `herdr` rows, use
-   [Multiplexer CLI compatibility](#multiplexer-cli-compatibility) after step 2.
+   missing installations still get release lookups. After step 2, use
+   [Multiplexer CLI compatibility](#multiplexer-cli-compatibility) for `tmux` and `herdr`,
+   and [Gateway CLI compatibility](#gateway-cli-compatibility) for `magpie`.
 2. Read what changed: `gh release list --repo <repo> --exclude-pre-releases --limit 100
    --json name,tagName,publishedAt`, selecting releases after the name carrying the tested
    version. Use each release's exact `tagName` for `gh release view <tagName> --repo <repo>
@@ -130,6 +132,20 @@ the selected backend. On pass, update `TESTED_VERSION` in `src/tmux.rs` or `src/
 the matching README table row in the same PR. Keep Herdr's runtime protocol minimum in
 `src/herdr.rs` tied to the API Niles needs. A newer tested release by itself leaves that
 minimum unchanged. Release notes copy the README table.
+
+### Gateway CLI compatibility
+
+The check tracks Magpie releases even when the CLI is missing. The installed CLI prints
+`magpie 0.1.6636`. A release can be named `magpie v0.1.6637` with tag `v0.1.6637`.
+The tested version records compatibility with an optional gateway.
+
+Qualify the candidate in a temporary home with `MAGPIE_NO_ACCOUNTS=1` and `MAGPIE_NO_KEYCHAIN=1`.
+Configure Magpie with controlled loopback providers and synthetic keys, then follow the
+[local example](docs/configuration.md#local-magpie-example). Record the installed and tested
+versions and endpoint reachability from `niles doctor`. Confirm the advertised model IDs and
+efforts with `niles models` and check a supported and an unsupported effort with
+`niles models check` in a fixture project. Keep `--plan` and `--update` for agent CLIs.
+On pass, update `MAGPIE_TESTED_VERSION` in `src/doctor.rs` and the matching README row.
 
 ## Legal and security
 

@@ -129,7 +129,7 @@ pub enum CommandName {
         #[command(subcommand)]
         panel: Panel,
     },
-    /// Report binary identity, multiplexer and agent CLI versions, and gateway reachability
+    /// Report binary identity, CLI versions, and gateway reachability
     Doctor,
     /// Configure this project without the interactive wizard (does not overwrite).
     Setup(Box<Options>),

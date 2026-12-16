@@ -80,6 +80,9 @@ fixing a discovery error.
 
 ### Gateway routes
 
+Niles uses each agent CLI's direct connection by default. A configured route opts a model
+into a gateway.
+
 Add `routes` to **`~/.niles/config.yaml`**. Use a trusted HTTP(S) API prefix, with or without
 the final `/v1`. The route key is `family:model` and applies at every effort level.
 
@@ -128,6 +131,33 @@ support and USD rates per token. Missing values stay unknown. `niles usage` esti
 from local token counts and current prices only while the configured route still matches
 the launch. Estimates exclude non-token charges and cannot identify upstream substitutions.
 A missing rate for a used token category leaves the estimate null.
+
+#### Local Magpie example
+
+With a provider already configured in Magpie, start its loopback listener in a separate
+terminal. These settings disable account discovery and keychain access for a provider that
+uses an explicit key.
+
+```sh
+MAGPIE_NO_ACCOUNTS=1 MAGPIE_NO_KEYCHAIN=1 MAGPIE_ADDR=127.0.0.1:3425 magpie serve
+```
+
+In `~/.niles/config.yaml`, add an exact route for the model ID returned by Magpie. For an
+API-key-backed provider:
+
+```yaml
+routes:
+  codex:my-provider/my-model: {via: http://127.0.0.1:3425, billing: api-key}
+```
+
+Replace `my-provider/my-model` with your model ID. Add `key_env: MAGPIE_GATEWAY_KEY` if your
+listener requires a bearer token, and supply that variable in the environment that starts
+Niles and its multiplexer. That token grants access to Magpie. The provider credential and
+upstream billing live in Magpie. Use `--billing api-key` with a headless launch on this route.
+
+Run `niles doctor` to check the local Magpie CLI version and the gateway URL on separate lines.
+Use `niles models` to check the advertised model and efforts, then use a listed spec in the
+project's tiers and verify it with `niles models check`.
 
 ### Pi models through OpenRouter
 

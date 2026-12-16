@@ -14,6 +14,7 @@ mod service;
 
 const UNKNOWN_SOURCE_METADATA: &str = "unknown";
 const SOURCE_DIFFERS: &str = "unknown (source HEAD differs from binary build)";
+const MAGPIE_TESTED_VERSION: &str = "0.1.6636";
 
 pub(crate) fn doctor(selection: Option<&SetupSelection>) -> Result<()> {
     let workspace = current_dir_utf8()?;
@@ -37,6 +38,7 @@ fn print_setup(workspace: &Utf8Path, selection: Option<&SetupSelection>) -> Resu
     for (binary, flag, tested) in [
         ("tmux", "-V", tmux::TESTED_VERSION),
         ("herdr", "--version", herdr::TESTED_VERSION),
+        ("magpie", "--version", MAGPIE_TESTED_VERSION),
     ] {
         match find_on_path(binary) {
             Some(path) => println!("{binary}: {}; tested {tested}", version_line(&path, flag)),
