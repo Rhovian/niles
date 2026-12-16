@@ -150,18 +150,18 @@ pub(crate) fn resume(id: String) -> Result<()> {
             acp::capabilities(&target.dir)?.resume,
             "harness does not support resume"
         );
-        wait::with_worker_change(&target.dir, || {
-            let cursor = wait::cursor::open_lock_file(&wait::cursor::cursor_path(&target.dir))?;
-            cursor.lock()?;
-            mux::backend().launch_worker(
-                &target.target,
-                meta.agent_dir(),
-                &format!("sh {}", shell_quote(meta.launch.as_str())),
-                &target.project,
-                &target.id,
-                mux::WorkerStart::Resume,
-            )
+        // Pause liveness checks during relaunch while wait can still deliver and acknowledge wakes.
+        let _resume = wait::with_worker_change(&target.dir, || {
+            wait::cursor::lock_exclusive(&wait::cursor::resume_lock_path(&target.dir))
         })?;
+        mux::backend().launch_worker(
+            &target.target,
+            meta.agent_dir(),
+            &format!("sh {}", shell_quote(meta.launch.as_str())),
+            &target.project,
+            &target.id,
+            mux::WorkerStart::Resume,
+        )?;
     } else {
         let mut harness = target.harness()?;
         harness.require_resume()?;
