@@ -17,35 +17,50 @@ profiles="$root/src/agents/families.rs"
 
 tested_version() {
     local agent=$1 line id='' value='' count=0 in_profiles=0
+    local file=$profiles
     local id_pattern='^[[:space:]]*id:[[:space:]]*"([^"]+)",'
     local version_pattern='^[[:space:]]*tested_version:[[:space:]]*"([^"]+)",'
+    case $agent in
+        tmux|herdr)
+            file="$root/src/$agent.rs"
+            id=$agent
+            in_profiles=1
+            version_pattern='^pub\(crate\) const TESTED_VERSION: &str = "([^"]+)";$'
+            ;;
+    esac
     while IFS= read -r line; do
         if [[ $line == 'const PROFILES: &[AgentProfile] = &[' ]]; then
             in_profiles=1
             continue
         fi
         (( in_profiles )) || continue
-        [[ $line != '];' ]] || break
-        if [[ $line =~ $id_pattern ]]; then
+        [[ $line != '];' || $file != "$profiles" ]] || break
+        if [[ $file == "$profiles" && $line =~ $id_pattern ]]; then
             id=${BASH_REMATCH[1]}
         elif [[ $id == "$agent" && $line =~ $version_pattern ]]; then
             value=${BASH_REMATCH[1]}
             count=$((count + 1))
         fi
-    done < "$profiles"
+    done < "$file"
     if (( count != 1 )); then
-        printf 'ERROR: cannot read one tested version for %s from %s\n' "$agent" "$profiles" >&2
+        printf 'ERROR: cannot read one tested version for %s from %s\n' "$agent" "$file" >&2
         return 1
     fi
     printf '%s' "$value"
 }
 
 stable_version() {
-    local version=${1#rust-v}
+    local LC_ALL=C version=${1#rust-v} cli=$2
     version=${version#v}
-    local pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+    local number='(0|[1-9][0-9]*)' pattern expected=major.minor.patch
+    if [[ $cli == tmux ]]; then
+        pattern="^${number}\\.${number}[a-z]?$"
+        expected='major.minor[suffix]'
+    else
+        pattern="^${number}\\.${number}\\.${number}$"
+    fi
     if [[ ! $version =~ $pattern ]]; then
-        printf 'ERROR: expected stable major.minor.patch, got %s\n' "$1" >&2
+        printf 'ERROR: expected stable %s, got %s\n' "$expected" "$1" >&2
         return 1
     fi
     printf '%s' "$version"
@@ -55,14 +70,15 @@ newer_than() {
     # gh exposes release metadata, not version ordering:
     # https://cli.github.com/manual/gh_release_view
     local -a latest_parts tested_parts
-    local i
-    IFS=. read -r -a latest_parts <<< "$1"
-    IFS=. read -r -a tested_parts <<< "$2"
-    for i in 0 1 2; do
+    local LC_ALL=C i
+    IFS=. read -r -a latest_parts <<< "${1%[a-z]}"
+    IFS=. read -r -a tested_parts <<< "${2%[a-z]}"
+    for i in "${!latest_parts[@]}"; do
         if (( latest_parts[i] > tested_parts[i] )); then return 0; fi
         if (( latest_parts[i] < tested_parts[i] )); then return 1; fi
     done
-    return 1
+    # tmux maintenance releases add a letter after the numeric version.
+    [[ ${1##*[0-9]} > ${2##*[0-9]} ]]
 }
 
 detect_update() {
@@ -124,35 +140,50 @@ queue_update() {
 }
 # gh returns release names, not the embedded CLI version:
 # https://cli.github.com/manual/gh_release_view
-version_pattern='(^|[[:space:]])v?([0-9]+\.[0-9]+\.[0-9]+([-+][[:alnum:].+-]+)?)'
+extract_version() {
+    local LC_ALL=C cli=$1 text=$2 pattern number='(0|[1-9][0-9]*)'
+    case $cli in
+        tmux) pattern="^(tmux )(${number}\\.${number}[a-z]?)$" ;;
+        herdr) pattern="^(herdr |v)(${number}\\.${number}\\.${number})$" ;;
+        *) pattern='(^|[[:space:]])v?([0-9]+\.[0-9]+\.[0-9]+([-+][[:alnum:].+-]+)?)' ;;
+    esac
+    if [[ $text =~ $pattern ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"
+    else
+        return 1
+    fi
+}
 exit_code=0
 printf 'cli\tinstalled\ttested\tlatest\trepo\tresult\n'
-for cli in codex claude pi; do
+clis=(codex claude pi)
+if [[ $mode == check ]]; then clis+=(tmux herdr); fi
+for cli in "${clis[@]}"; do
+    version_flag=--version
     case $cli in
         codex) repo=openai/codex ;;
         claude) repo=anthropics/claude-code ;;
         pi) repo=earendil-works/pi ;;
+        tmux) repo=tmux/tmux; version_flag=-V ;;
+        herdr) repo=herdrdev/herdr ;;
     esac
     installed=missing
     output=''
     if command -v "$cli" >/dev/null; then
-        if output=$("$cli" --version 2>&1); then
+        if output=$("$cli" "$version_flag" 2>&1); then
             first_line=${output%%$'\n'*}
-            if [[ $first_line =~ $version_pattern ]]; then
-                installed=${BASH_REMATCH[2]}
-            else
-                printf 'ERROR: %s --version output unrecognized: %s\n' "$cli" "$output" >&2
+            if ! installed=$(extract_version "$cli" "$first_line"); then
+                printf 'ERROR: %s %s output unrecognized: %s\n' "$cli" "$version_flag" "$output" >&2
                 installed=error
                 exit_code=2
             fi
         else
-            printf 'ERROR: %s --version failed: %s\n' "$cli" "$output" >&2
+            printf 'ERROR: %s %s failed: %s\n' "$cli" "$version_flag" "$output" >&2
             installed=error
             exit_code=2
         fi
     fi
     tested=error
-    if ! raw=$(tested_version "$cli") || ! tested=$(stable_version "$raw"); then
+    if ! raw=$(tested_version "$cli") || ! tested=$(stable_version "$raw" "$cli"); then
         printf 'ERROR: %s tested version lookup failed\n' "$cli" >&2
         tested=error
         exit_code=2
@@ -160,7 +191,7 @@ for cli in codex claude pi; do
     latest=error
     result=error
     if name=$(gh release view --repo "$repo" --json name --jq .name); then
-        if [[ $name =~ $version_pattern ]] && latest=$(stable_version "${BASH_REMATCH[2]}"); then
+        if raw=$(extract_version "$cli" "$name") && latest=$(stable_version "$raw" "$cli"); then
             if [[ $tested != error ]]; then
                 result=covered
                 if newer_than "$latest" "$tested"; then

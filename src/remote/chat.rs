@@ -1,8 +1,9 @@
 use super::{Collection, Session, session_id};
 use crate::harness::acp::Headless;
+use crate::mux::Target;
 use crate::store::Scope;
 use crate::telemetry::SessionLink;
-use crate::{projects::status, telemetry::transcript::TranscriptSource, tmux::TmuxTarget, worker};
+use crate::{projects::status, telemetry::transcript::TranscriptSource, worker};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::sync::Arc;
@@ -33,13 +34,13 @@ impl From<&Session> for Destination {
 
 pub(super) enum Input<'a> {
     Runner(Headless),
-    Pane(&'a TmuxTarget),
+    Pane(&'a Target),
 }
 
 pub(super) struct Chat {
     pub destination: Destination,
     pub transcript: TranscriptSource,
-    pub target: Option<TmuxTarget>,
+    pub target: Option<Target>,
     pub status: Option<Session>,
 }
 pub(super) type Lookup = Arc<dyn Fn() -> Result<Option<Chat>> + Send + Sync>;
@@ -93,7 +94,7 @@ fn worker_at(dir: &Utf8Path, project: &str, id: &str) -> Result<Option<Chat>> {
     Ok(worker::chat_target(dir)?.map(|target| Chat {
         destination: Destination::worker(project, id),
         transcript: target.transcript,
-        target: target.window.as_ref().map(TmuxTarget::window),
+        target: target.window.as_ref().map(Target::window),
         status: None,
     }))
 }
@@ -132,7 +133,7 @@ impl Chat {
                 .meta
                 .lead_pane
                 .as_ref()
-                .map(|pane| TmuxTarget::pane(pane))
+                .map(|pane| Target::pane(pane))
                 .transpose()?,
             status: Some(session),
         })

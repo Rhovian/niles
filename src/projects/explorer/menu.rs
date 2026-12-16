@@ -1,8 +1,8 @@
 use super::super::lifecycle;
 use super::tree::{Item, Member};
 use super::{
-    Closing, Explorer, LEAD_WINDOW, Mode, State, StyleKey, Theme, registry, shown, start_project,
-    tmux,
+    Closing, Explorer, LEAD_WINDOW, Mode, State, StyleKey, Theme, mux, registry, shown,
+    start_project,
 };
 use camino::Utf8PathBuf;
 use ratatui::Frame;
@@ -159,7 +159,11 @@ impl Explorer {
     }
 
     fn perform_menu_action(&mut self, action: &Action) {
-        let view = |target| tmux::show_in_view(&self.pane, &target).map(|()| None);
+        let view = |target| {
+            mux::backend()
+                .show_in_view(&self.pane, &target)
+                .map(|()| None)
+        };
         let outcome = match action {
             Action::Close(closing) => {
                 self.tree.cycle_projects(1);
@@ -170,7 +174,7 @@ impl Explorer {
             Action::View(entry, window) => entry.window(window).and_then(view),
             Action::Open(entry) => start_project(entry, &self.theme).and_then(view),
             Action::Deregister(entry) => registry::deregister(entry)
-                .and_then(|()| tmux::close_view(&self.pane))
+                .and_then(|()| mux::backend().close_view(&self.pane))
                 .map(|()| Some(format!("deregistered {}", entry.name.as_str()))),
         };
         self.footer = shown(outcome);

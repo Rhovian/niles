@@ -1,9 +1,9 @@
-use crate::theme::Theme;
+use crate::{mux, theme::Theme};
 use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use ratatui_themes::ThemeName;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -11,17 +11,38 @@ use std::net::Ipv4Addr;
 pub(crate) const DEFAULT_THEME: ThemeName = ThemeName::TokyoNight;
 pub(crate) const DEFAULT_BINDINGS: bool = false;
 
+/// Read just the backend for commands that don't otherwise need config, including legacy migration.
+pub(crate) fn load_backend() -> Result<Option<mux::Name>> {
+    #[derive(Deserialize)]
+    struct BackendConfig {
+        #[serde(default, deserialize_with = "backend")]
+        backend: Option<mux::Name>,
+    }
+
+    Ok(store::read_optional_yaml::<BackendConfig>(&path()?)?.and_then(|config| config.backend))
+}
+
 /// `config.yaml` as written: a key it leaves out is `None`, so the config panel can tell an
 /// absent key from one set to its builtin value.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FileConfig {
+    #[serde(
+        default,
+        deserialize_with = "backend",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) backend: Option<mux::Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) theme: Option<ThemeName>,
     #[serde(skip_serializing_if = "tmux_is_empty")]
     pub(crate) tmux: FileTmux,
     #[serde(skip_serializing_if = "remote_is_empty")]
     pub(crate) remote: FileRemote,
+}
+
+fn backend<'de, D: Deserializer<'de>>(input: D) -> Result<Option<mux::Name>, D::Error> {
+    mux::Name::deserialize(input).map(Some)
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -181,6 +202,8 @@ mod tests {
     fn rejects_unknown_names_and_keys() {
         for text in [
             "theme: unknown",
+            "backend: screen",
+            "backend: null",
             "unknown: {}",
             "tmux: {unknown: true}",
             "tmux: {bindings: invalid}",

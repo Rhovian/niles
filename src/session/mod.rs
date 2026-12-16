@@ -1,5 +1,5 @@
 use crate::harness::{Launch, LaunchArgs};
-use crate::tmux::{self, LeadStart};
+use crate::mux::{self, LeadStart};
 use crate::util::{current_dir_utf8, dated_directories, parse_timestamp_id};
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{store, workspace_manifest};
@@ -27,8 +27,8 @@ pub(crate) async fn run(
 ) -> Result<()> {
     let launch = launch.resolve(Launch::NativeTui {})?;
     let workspace = current_dir_utf8()?;
-    // Fails here, before any manifest prompting, so being outside tmux costs one line and no setup.
-    tmux::current_session()?;
+    // Require a project session before prompting for a manifest.
+    mux::backend().current_session()?;
     let selection = selection
         .map(|selection| selection.pin(&workspace))
         .transpose()?;

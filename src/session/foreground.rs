@@ -1,7 +1,7 @@
 use super::brief::{ManagerSession, prepare_manager_session};
 use crate::harness::{Launch, acp};
 use crate::workspace_manifest::WorkspaceManifest;
-use crate::{agents, skills, watch};
+use crate::{agents, mux, skills, watch};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -40,6 +40,9 @@ pub(super) async fn launch_foreground_agent(
         ));
         eprintln!("setup: {file}");
     }
+    invocation
+        .env
+        .extend(mux::environment().map(|(key, value)| (key.to_owned(), value.to_owned())));
     eprintln!("skill: {primary}");
     prepared.write()?;
     launch.configure(&mut invocation, &prepared.dir, &prepared.brief, false)?;

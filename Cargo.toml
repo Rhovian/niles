@@ -3,7 +3,7 @@ name = "niles"
 version = "1.17.3"
 edition = "2024"
 rust-version = "1.89"
-description = "Coordinate coding agents from different model families in tmux."
+description = "Coordinate coding agents from different model families in Herdr or tmux."
 readme = "README.md"
 keywords = ["ai", "agents", "tmux", "claude", "codex"]
 categories = ["command-line-utilities", "development-tools"]
@@ -14,7 +14,7 @@ exclude = [".github/**", "apps/**", "package.json", "pnpm-lock.yaml", "pnpm-work
 
 [features]
 default = []
-remote = ["dep:axum", "dep:tokio-stream", "dep:tower", "dep:web-push", "dep:openssl", "dep:base64", "dep:url", "dep:isahc", "dep:ece", "dep:jsonwebtoken", "dep:rmcp", "dep:rmcp-macros"]
+remote = ["dep:axum", "dep:tokio-stream", "dep:tower", "dep:web-push", "dep:openssl", "dep:url", "dep:isahc", "dep:ece", "dep:jsonwebtoken", "dep:rmcp", "dep:rmcp-macros"]
 
 [lints.clippy]
 unwrap_used = "deny"
@@ -63,7 +63,7 @@ ratatui-themes = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 web-push = { version = "0.11", optional = true }
 openssl = { version = "0.10", optional = true }
-base64 = { version = "0.23", optional = true }
+base64 = "0.23"
 url = { version = "2", optional = true }
 tempfile = "3"
 isahc = { version = "1", optional = true }

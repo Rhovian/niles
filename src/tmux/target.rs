@@ -1,80 +1,16 @@
+use super::{SessionName, Target, TargetState, WindowTarget};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use serde::{Serialize, Serializer};
-use std::{fmt, result};
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SessionName(String);
-
-impl SessionName {
-    pub(crate) fn new(value: impl Into<String>) -> Result<Self> {
-        let value = value.into();
-        if value.is_empty() {
-            bail!("tmux session name cannot be empty");
-        }
-        Ok(Self(value))
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for SessionName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WindowTarget {
-    session: SessionName,
-    window: String,
-}
-
-impl Serialize for WindowTarget {
-    fn serialize<S>(&self, serializer: S) -> result::Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.render())
-    }
-}
+use std::fmt;
 
 impl WindowTarget {
-    pub(crate) fn new(session: SessionName, window: impl Into<String>) -> Result<Self> {
-        let window = window.into();
-        if window.is_empty() {
-            bail!("tmux window name cannot be empty");
-        }
-        Ok(Self { session, window })
-    }
-
-    pub(crate) fn parse(value: &str) -> Result<Self> {
-        let Some((session, window)) = value.rsplit_once(':') else {
-            bail!("tmux window target `{value}` must be session:window");
-        };
-        Self::new(SessionName::new(session.to_owned())?, window.to_owned())
-            .with_context(|| format!("invalid tmux window target `{value}`"))
-    }
-
-    pub(crate) fn session(&self) -> &SessionName {
-        &self.session
-    }
-
-    pub(crate) fn window(&self) -> &str {
-        &self.window
-    }
-
-    /// The stored, human-readable form. This is what lands in worker metadata
-    /// and what `parse` round-trips, so it must stay free of target syntax.
-    pub(crate) fn render(&self) -> String {
-        format!("{}:{}", self.session, self.window)
-    }
-
     /// The form to hand tmux after `-t`. See [`exact`].
     pub(crate) fn target_arg(&self) -> String {
-        format!("{}:{}", exact(self.session.as_str()), exact(&self.window))
+        format!(
+            "{}:{}",
+            exact(self.session().as_str()),
+            exact(self.window())
+        )
     }
 }
 
@@ -89,6 +25,13 @@ impl TmuxTarget {
 
     pub(crate) fn window(target: &WindowTarget) -> Self {
         Self(target.target_arg())
+    }
+
+    pub(super) fn resolve(target: &Target) -> Self {
+        match target {
+            Target::Window(window) => Self::window(window),
+            Target::Pane(id) => Self(id.clone()),
+        }
     }
 
     /// A `%N` pane id, as tmux reports it in `$TMUX_PANE`.
@@ -117,61 +60,6 @@ impl fmt::Display for TmuxTarget {
 /// exit 0, wrong window, no warning. `=` pins the component to an exact match.
 pub(super) fn exact(name: &str) -> String {
     format!("={name}")
-}
-
-impl fmt::Display for WindowTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.render())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "kebab-case")]
-pub(crate) enum TargetState {
-    Live,
-    /// The recorded window is still there, but its agent has exited. The pane is kept so its
-    /// output stays readable, so this is a window to clean up — not one that is already gone.
-    PaneExited,
-    WindowDead,
-    OrphanRecovered {
-        #[serde(rename = "target")]
-        actual: WindowTarget,
-    },
-    OrphanGone,
-    Unknown {
-        error: String,
-    },
-}
-
-impl TargetState {
-    pub(crate) fn liveness(&self) -> Option<bool> {
-        match self {
-            Self::Live | Self::OrphanRecovered { .. } => Some(true),
-            Self::PaneExited | Self::WindowDead | Self::OrphanGone => Some(false),
-            Self::Unknown { .. } => None,
-        }
-    }
-
-    /// Only a confirmed absence counts; a window recovered under a new name is still live.
-    pub(crate) fn is_gone(&self) -> bool {
-        match self {
-            Self::PaneExited | Self::WindowDead | Self::OrphanGone => true,
-            Self::Live | Self::OrphanRecovered { .. } | Self::Unknown { .. } => false,
-        }
-    }
-}
-
-impl fmt::Display for TargetState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Live => f.write_str("live"),
-            Self::PaneExited => f.write_str("agent-exited"),
-            Self::WindowDead => f.write_str("window-dead"),
-            Self::OrphanRecovered { actual } => write!(f, "orphan-recovered:{actual}"),
-            Self::OrphanGone => f.write_str("orphan-gone"),
-            Self::Unknown { error } => write!(f, "unknown:{error}"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

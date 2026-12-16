@@ -6,11 +6,12 @@ use super::validation::{validate_id, validate_task_label};
 use super::worktree::{self, SpawnTree};
 use crate::commands::Output;
 use crate::harness::{Launch, LaunchArgs};
+use crate::mux;
 use crate::skills::{self, SkillName};
 use crate::store::{self, Scope, atomic_write};
 use crate::telemetry::transcript::History;
-use crate::tmux::{self, WindowTarget};
 use crate::util::{current_dir_utf8, escape_controls, find_on_path, remove_dir_all_if_exists};
+use crate::wait::cursor;
 use crate::workspace_manifest::{Tier, setup::SetupSelection};
 use crate::{agent_window, agents, telemetry, wake, watch, workspace_manifest};
 use anyhow::{Context, Result, bail};
@@ -113,7 +114,7 @@ pub fn spawn(
         .unzip();
     // Resolved before any worker state is written: a spawn that cannot place a window should
     // leave no half-built worker directory behind.
-    let session = tmux::current_session()?;
+    let session = mux::backend().current_session()?;
 
     let tree = target_tree
         .as_ref()
@@ -144,6 +145,9 @@ pub fn spawn(
     invocation
         .env
         .push(("NILES_AGENT_DIR".to_owned(), dir.to_string()));
+    invocation
+        .env
+        .extend(mux::environment().map(|(key, value)| (key.to_owned(), value.to_owned())));
     let setup = manifest.source.as_ref();
     if let Some(setup) = setup {
         writeln!(output.out, "setup: {setup}")?;
@@ -157,7 +161,7 @@ pub fn spawn(
 
     launch
         .configure(&mut invocation, &dir, &resolved.prompt, true)
-        .map_err(|err| abandon_spawn(err, &dir, None, &format!("configure worker {id}")))?;
+        .map_err(|err| abandon_spawn(err, &dir, &format!("configure worker {id}")))?;
     let launch_path = dir.join("launch.sh");
     let status_path = wake::status_log_path(&dir);
     fs::OpenOptions::new()
@@ -167,32 +171,20 @@ pub fn spawn(
         .open(&status_path)
         .with_context(|| format!("failed to create {status_path}"))?;
 
-    let window_name = agent_window::worker_window_name(&id);
     // The status log exists and is empty; read it as the check-in baseline *before* the window is
     // launched, so a line the worker writes on its way up can still answer this dispatch.
     let armed_len = status_log_len(&dir)?;
     let created_at = Utc::now();
-    let target = match agent_window::launch_worker_window(
-        &session,
-        &window_name,
-        agent_dir,
+    let failed = |err| abandon_spawn(err, &dir, &format!("launch worker {id}"));
+    let (target, command) = agent_window::prepare_worker(
+        session,
+        &id,
         &invocation,
-        &agent_window::WorkerPaths {
-            brief: &brief_path,
-            launch: &launch_path,
-            status: &status_path,
-        },
-    ) {
-        Ok(target) => target,
-        Err(err) => {
-            return Err(abandon_spawn(
-                err,
-                &dir,
-                None,
-                &format!("launch worker {id}"),
-            ));
-        }
-    };
+        &brief_path,
+        &launch_path,
+        &status_path,
+    )
+    .map_err(failed)?;
 
     let agent_spec = &invocation.spec;
     let meta = WorkerMeta {
@@ -215,16 +207,31 @@ pub fn spawn(
         launch: launch_path,
         session_link,
     };
-    if let Err(err) =
-        tag_worker_window(&target, &project, &id).and_then(|()| write_meta(&dir, &meta))
-    {
-        return Err(abandon_spawn(
-            err,
-            &dir,
-            Some(&target),
-            &format!("finish launching worker {id}"),
-        ));
+    // A fast agent needs metadata to report before launch returns. Keep wait
+    // from declaring it gone between publishing the target and creating it.
+    let cursor = cursor::open_lock_file(&cursor::cursor_path(&dir)).map_err(failed)?;
+    cursor
+        .lock()
+        .context("locking worker cursor")
+        .map_err(failed)?;
+    write_meta(&dir, &meta).map_err(failed)?;
+    if let Err(error) = mux::backend().launch_worker(
+        &target,
+        meta.agent_dir(),
+        &command,
+        &project,
+        &id,
+        mux::WorkerStart::Spawn,
+    ) {
+        if error.is::<mux::UnconfirmedLaunch>() {
+            return Err(error.context(format!(
+                "kept worker {id} at {dir} for inspection and close"
+            )));
+        }
+        return Err(failed(error));
     }
+    // Send takes the check-in lock before the cursor.
+    drop(cursor);
 
     // The lead arms the check-in and is the only one who does: a worker can disarm it by
     // reporting, never by staying quiet about it. The cadence was resolved before the launch —
@@ -232,7 +239,7 @@ pub fn spawn(
     let armed = watch::arm_checkin(&dir, created_at, cadence, armed_len, created_at)?;
 
     writeln!(output.out, "spawned: {id}")?;
-    writeln!(output.out, "window: {window_name}")?;
+    writeln!(output.out, "window: {}", target.window())?;
     writeln!(output.out, "agent: {}", meta.agent)?;
     print_worker_tier(&meta, output)?;
     if let Some(label) = &meta.task_label {
@@ -276,14 +283,6 @@ fn resolve_agent(
 #[cfg(test)]
 #[path = "spawn_tests.rs"]
 mod tests;
-
-fn tag_worker_window(target: &WindowTarget, project: &Utf8Path, id: &str) -> Result<()> {
-    tmux::set_window_option(target, "@niles-project", project.as_str())?;
-    tmux::set_window_option(target, "@niles-worker-id", id)?;
-    // Keep the pane after the agent exits. Whatever killed it — a trust prompt, a crash — is on
-    // that pane, and destroying the window destroys the only evidence of why.
-    tmux::set_window_option(target, "remain-on-exit", "on")
-}
 
 fn print_worker_tier(meta: &WorkerMeta, output: &mut Output<'_>) -> Result<()> {
     if let Some(family) = &meta.agent_family {
@@ -336,42 +335,13 @@ fn worker_brief(
     Ok(brief)
 }
 
-fn abandon_spawn(
-    err: anyhow::Error,
-    dir: &Utf8Path,
-    target: Option<&WindowTarget>,
-    failure: &str,
-) -> anyhow::Error {
-    let (cleaned, location) = match target {
-        Some(target) => ("launched worker", target.to_string()),
-        None => ("partial worker", dir.to_string()),
-    };
-    match cleanup_failed_spawn(dir, target) {
+fn abandon_spawn(err: anyhow::Error, dir: &Utf8Path, failure: &str) -> anyhow::Error {
+    match remove_dir_all_if_exists(dir) {
         Ok(()) => err.context(format!(
-            "failed to {failure}; cleaned up {cleaned} at {location}"
+            "failed to {failure}; cleaned up partial worker at {dir}"
         )),
-        Err(cleanup_err) => err.context(format!(
-            "failed to {failure}; additionally failed to clean up {cleaned} at {location}: {cleanup_err}"
+        Err(cleanup) => err.context(format!(
+            "failed to {failure}; additionally failed to remove partial worker dir {dir}: {cleanup}"
         )),
-    }
-}
-
-fn cleanup_failed_spawn(dir: &Utf8Path, target: Option<&WindowTarget>) -> Result<()> {
-    let mut failures = Vec::new();
-    if let Some(target) = target
-        && let Err(err) = tmux::kill_window(target)
-    {
-        failures.push(format!("failed to kill tmux window {target}: {err:#}"));
-    }
-    if let Err(err) = remove_dir_all_if_exists(dir) {
-        failures.push(format!(
-            "failed to remove partial worker dir {dir}: {err:#}"
-        ));
-    }
-
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        bail!("{}", failures.join("; "))
     }
 }

@@ -1,11 +1,11 @@
 use crate::config::user::Access::{self, Operate, Read};
+use crate::mux;
 use crate::projects::lifecycle::{self, Closed, Start, Stop};
 use crate::projects::{navigation, status};
 use crate::remote::chat::{Chat, find_worker, with_worker_input};
 use crate::remote::message::Delivery;
 use crate::remote::oidc::Grants;
 use crate::remote::{Session, blocking, feed, message};
-use crate::tmux;
 use anyhow::Result;
 use axum::http::request::Parts;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
@@ -288,7 +288,9 @@ fn send(chat: Chat, text: String) -> Result<CallToolResult> {
         Err(error) => return Ok(failure(error.to_string())),
     };
     Ok(
-        match message::deliver(chat, message, None, tmux::send_line)? {
+        match message::deliver(chat, message, None, |target, text| {
+            mux::backend().send_line(target, text)
+        })? {
             Delivery::Sent => success(json!({"status": "sent"})),
             Delivery::PaneUnavailable => failure("Agent pane is unavailable"),
         },

@@ -1,7 +1,7 @@
 use super::status::Segment;
+use crate::mux::{self, SessionName};
 use crate::skills::SkillName;
 use crate::telemetry::{SessionState, Usage};
-use crate::tmux::{self, SessionName};
 use crate::{session, theme, worker};
 use anyhow::Result;
 use camino::Utf8Path;
@@ -25,7 +25,7 @@ impl WindowKind {
     }
 }
 
-/// One tmux window of a session and the agent it holds. The status bar and the explorer both read
+/// One window of a session and the agent it holds. The status bar and the explorer both read
 /// windows through this, so they can't disagree about what a window is.
 pub(super) struct AgentWindow {
     pub name: String,
@@ -45,14 +45,14 @@ pub(super) fn session_agents(
     project: Option<&Utf8Path>,
     now: DateTime<Utc>,
 ) -> Result<Option<SessionAgents>> {
-    let Some(windows) = tmux::windows(session)? else {
+    let Some(windows) = mux::backend().windows(session)? else {
         return Ok(None);
     };
     let (lead, workers) = match project {
         Some(path) => (session::latest_lead(path)?, worker::status_workers(path)?),
         None => (None, Vec::new()),
     };
-    let recorded = |name: &str| format!("{session}:{name}");
+    let recorded = |name: &str| mux::recorded(session, name);
     let lost = workers
         .iter()
         .filter(|worker| {
@@ -111,7 +111,7 @@ pub(super) fn labels(
     session: &SessionName,
     project: Option<&Utf8Path>,
 ) -> Result<Vec<(u32, String)>> {
-    let Some(windows) = tmux::windows(session)? else {
+    let Some(windows) = mux::backend().windows(session)? else {
         return Ok(Vec::new());
     };
     let workers = match project {
@@ -121,7 +121,7 @@ pub(super) fn labels(
     Ok(windows
         .into_iter()
         .map(|window| {
-            let recorded = format!("{session}:{}", window.name);
+            let recorded = mux::recorded(session, &window.name);
             let worker = workers.iter().find(|(_, target)| *target == recorded);
             let label = window_label(
                 &window.name,

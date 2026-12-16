@@ -1,7 +1,7 @@
 //! The TELEMETRY panel: tokens spent in a window, by project, by model and over time, with the
 //! live sessions' context and the window's events.
 
-use super::{lead_running, registry};
+use super::registry;
 use crate::agents::ModelCatalogue;
 use crate::telemetry::BUCKET;
 use crate::theme::Theme;
@@ -112,7 +112,7 @@ pub(super) fn panel(entries: &[registry::Entry], range: Range, theme: &Theme) ->
         .map(|entry| {
             collect::project(
                 entry,
-                lead_running(entry)?,
+                entry.has_live_session()?,
                 since,
                 &ModelCatalogue::default(),
             )

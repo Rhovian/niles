@@ -1,0 +1,190 @@
+use crate::{config::user, herdr::Herdr, theme::Theme, tmux::Tmux};
+use anyhow::{Context, Result, bail, ensure};
+use camino::Utf8Path;
+use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
+use std::{env, fmt, iter, sync::OnceLock, time::Duration};
+
+pub(crate) mod send;
+mod target;
+pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, local_name, recorded};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Name {
+    Tmux,
+    Herdr,
+}
+
+pub(crate) const DEFAULT_BACKEND: &str = "tmux";
+
+struct Selection {
+    herdr: Option<Herdr>,
+    source: &'static str,
+}
+
+static SELECTED: OnceLock<Selection> = OnceLock::new();
+static BUILTIN: Selection = Selection {
+    herdr: None,
+    source: "builtin",
+};
+
+pub(crate) fn select() -> Result<()> {
+    let (name, source) = match env::var("NILES_BACKEND") {
+        Ok(name) => (
+            match name.as_str() {
+                DEFAULT_BACKEND => Name::Tmux,
+                "herdr" => Name::Herdr,
+                _ => bail!("invalid NILES_BACKEND {name:?}, expected tmux or herdr"),
+            },
+            "NILES_BACKEND",
+        ),
+        Err(env::VarError::NotPresent) => match user::load_backend()? {
+            Some(name) => (name, "config.yaml"),
+            None => (Name::Tmux, BUILTIN.source),
+        },
+        Err(err) => return Err(err).context("invalid NILES_BACKEND"),
+    };
+    let herdr = match name {
+        Name::Tmux => None,
+        Name::Herdr => Some(Herdr::new(env::var_os("HERDR_SOCKET_PATH").as_deref())?),
+    };
+    ensure!(
+        SELECTED.set(Selection { herdr, source }).is_ok(),
+        "backend already selected"
+    );
+    Ok(())
+}
+
+fn selected() -> &'static Selection {
+    match SELECTED.get() {
+        Some(selection) => selection,
+        None => &BUILTIN,
+    }
+}
+
+pub(crate) fn backend() -> &'static dyn Backend {
+    match &selected().herdr {
+        Some(server) => server,
+        None => &Tmux,
+    }
+}
+
+pub(crate) fn source() -> &'static str {
+    selected().source
+}
+
+/// Pin backend and socket for children even if the config file changes.
+pub(crate) fn environment() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let socket = selected()
+        .herdr
+        .as_ref()
+        .map(|server| ("HERDR_SOCKET_PATH", server.socket.as_str()));
+    iter::once(("NILES_BACKEND", backend().binary())).chain(socket)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LeadStart {
+    Attended,
+    Unattended,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum WorkerStart {
+    Spawn,
+    Resume,
+}
+
+#[derive(Debug)]
+pub(crate) struct UnconfirmedLaunch(pub WindowTarget);
+
+impl fmt::Display for UnconfirmedLaunch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "launch of {} could not be confirmed", self.0)
+    }
+}
+
+pub(crate) struct Window {
+    pub index: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CursorPosition {
+    pub x: usize,
+    pub y: usize,
+    pub visible: bool,
+}
+
+pub(crate) enum Highlight<'a> {
+    Always,
+    Project(&'a str),
+    Window(u32),
+}
+
+pub(crate) fn format_capture(text: &str) -> String {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{trimmed}\n")
+    }
+}
+
+pub(crate) trait Backend {
+    fn help(&self, first_run: bool) -> &'static str;
+    fn status_field(&self, label: &str, style: Style, highlight: Highlight<'_>) -> String;
+    fn binary(&self) -> &'static str;
+    fn namespace(&self) -> &str;
+    fn current_pane(&self) -> Result<Option<String>>;
+    fn current_session(&self) -> Result<SessionName>;
+    fn project_session(&self, session: &SessionName) -> Result<Option<String>>;
+    fn lead_running(&self, session: &SessionName) -> Result<bool>;
+    fn open_session(
+        &self,
+        session: &SessionName,
+        path: &Utf8Path,
+        start: LeadStart,
+        theme: &Theme,
+    ) -> Result<()>;
+    fn kill_session(&self, session: &SessionName) -> Result<()>;
+    fn windows(&self, session: &SessionName) -> Result<Option<Vec<Window>>>;
+    fn can_relaunch(&self, state: &TargetState) -> bool {
+        matches!(state, TargetState::PaneExited)
+    }
+    fn launch_worker(
+        &self,
+        target: &WindowTarget,
+        cwd: &Utf8Path,
+        command: &str,
+        project: &Utf8Path,
+        id: &str,
+        start: WorkerStart,
+    ) -> Result<()>;
+    fn close_worker_window(&self, target: &WindowTarget) -> Result<Option<String>>;
+    fn target_state(
+        &self,
+        target: &WindowTarget,
+        project: &Utf8Path,
+        id: &str,
+    ) -> Result<TargetState>;
+    fn pane_alive(&self, target: &Target) -> Result<Option<bool>>;
+    fn pane_pid(&self, target: &Target) -> Result<u32>;
+    fn capture_pane(&self, target: &Target, lines: usize) -> Result<String>;
+    fn capture_visible_pane(&self, target: &Target) -> Result<String>;
+    fn composer(&self, target: &Target) -> Result<(String, CursorPosition)>;
+    fn send_line(&self, target: &Target, text: &str) -> Result<()>;
+
+    fn home(
+        &self,
+        cwd: &Utf8Path,
+        initial: Option<&WindowTarget>,
+        theme: &Theme,
+        refresh: Duration,
+        bindings: bool,
+    ) -> Result<()>;
+    fn show_in_view(&self, explorer: &Target, target: &WindowTarget) -> Result<()>;
+    fn close_view(&self, explorer: &Target) -> Result<()>;
+    fn focus_explorer(&self) -> Result<()>;
+    fn open_panel(&self, name: &str, flags: &[&str]) -> Result<WindowTarget>;
+}

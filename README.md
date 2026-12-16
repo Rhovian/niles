@@ -4,7 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/niles)](https://crates.io/crates/niles)
 
 Niles orchestrates multi-agent and multi-family workflows across projects from one terminal
-window. It runs Claude Code, Codex, and pi side by side in tmux; the skills you choose decide how
+window. It runs Claude Code, Codex, and pi side by side in Herdr or tmux. Your skills decide how
 they work together. See the [roadmap](ROADMAP.md) and [releases](https://github.com/Rhovian/niles/releases).
 
 ![Niles demo](assets/niles-demo.gif)
@@ -23,15 +23,22 @@ keeps that time small.
 
 ## Requirements
 
-Unix, `tmux`, and at least one agent CLI installed, on `PATH`, and logged in. Rust 1.89+ only if
-you install with Cargo. Latest tested CLI versions (older ones aren't blocked; report breakage
-with the version):
+On Unix, install tmux or [Herdr](https://herdr.dev/) (0.9.5 or later), plus at least one agent CLI.
+Put them on `PATH` and log in to the agent CLI. Cargo installs also need Rust 1.89+.
+
+Both backends ship in every binary. Niles uses tmux by default. Set `backend: herdr` in
+`~/.niles/config.yaml` to opt in, or set `NILES_BACKEND=herdr` for one invocation.
+See [backend selection](docs/setup.md#backend-selection) for sessions and services.
+
+The following versions are tested. Include your version when reporting a problem.
 
 | CLI | Tested version |
 | --- | --- |
 | Claude Code | 2.1.334 |
 | Codex | 0.172.0 |
 | pi coding agent | 1.7.0 |
+| tmux | 3.8a |
+| Herdr | 0.9.5 |
 
 ## Quickstart
 
@@ -84,14 +91,14 @@ the status bar.
 ## Headless agents (ACP)
 
 Headless mode uses the Agent Client Protocol (ACP) to run agents.
-In a project tmux window, run `niles start --mode headless --billing subscription`.
+In a project window, run `niles start --mode headless --billing subscription`.
 See [headless setup and controls](docs/headless.md).
 
 ## How it works
 
-Each project is a tmux session. You, the operator, talk to the entry agent, whose skill sets what
-it does: a lead spawns workers in their own windows and reads their reports; solo does the work
-itself. The manifest defines project-wide model tiers usable by every skill. Write specs as
+Each project has its own agent session. You talk to the entry agent. A lead spawns workers
+in their own windows and reads their reports. Solo does the work itself. The manifest defines
+project-wide model tiers usable by every skill. Write specs as
 `family:model:effort`, or as `family:model` when `niles models` lists the model without effort levels.
 Update older entries such as `claude:haiku` to include a listed effort, for example
 `claude:haiku:high`.
@@ -146,10 +153,12 @@ See Claude Code's [marketplace documentation](https://code.claude.com/docs/en/pl
 
 Niles writes under `~/.niles/` (state, project list, skill cache, config, worktrees, remote keys),
 fetches selected skills from GitHub’s latest Git HEAD on first setup and records their commit SHAs,
-creates one tmux session per project, and creates branches for worktree spawns. It doesn't touch your agent CLIs' or tmux's
-config. To remove it, choose `close` from each running project’s menu in the home view, uninstall the binary, and delete `~/.niles` and
-any `.niles/` in your repositories. See
-[state layout](docs/configuration.md#state-layout) for details.
+opens agent panes, and creates branches for worktree spawns. The [managed Herdr server](docs/setup.md#backend-selection)
+uses its own generated config and named session. Your CLI and multiplexer configs stay unchanged.
+
+To remove Niles, choose `close` from each running project’s menu in the home view, stop the
+managed Herdr server if running, uninstall the binary, and delete `~/.niles` and any `.niles/`
+in your repositories. See [state layout](docs/configuration.md#state-layout) for details.
 
 ## Configuration
 

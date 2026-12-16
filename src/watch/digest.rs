@@ -53,7 +53,7 @@ impl Item {
 }
 
 // libc 0.2.189 write (src/unix/mod.rs:1188) writes bytes, without message
-// aggregation; tmux::send_line (src/tmux/send.rs) submits one string. Combine
+// aggregation; send_line (src/mux/send.rs) submits one string. Combine
 // pending state before that single submission and its commit.
 pub(super) fn text(items: &[Item]) -> String {
     let phrases: Vec<_> = items.iter().map(Item::phrase).collect();

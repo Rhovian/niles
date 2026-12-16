@@ -1,8 +1,8 @@
 use super::snapshot::{WorkerSnapshot, worker_snapshot};
 use crate::commands::Output;
+use crate::mux::TargetState;
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
-use crate::tmux::TargetState;
 use crate::util::current_dir_utf8;
 use crate::{wake, watch};
 use anyhow::{Context, Result};

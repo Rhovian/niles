@@ -1,10 +1,10 @@
 use super::*;
+use crate::mux::Target;
 use crate::remote::message::{self, Delivery, Sender};
 use crate::remote::oidc::tests::web_verifier;
 use crate::remote::tests::{self, Fixture};
 use crate::store::atomic_write;
 use crate::test_support::{array, only, only_mut};
-use crate::tmux::TmuxTarget;
 use std::io::{Error, ErrorKind};
 use std::mem;
 use tokio::time;
@@ -42,7 +42,7 @@ fn waiting_and_operator_transitions_do_not_replay_history_or_retain_exited_sessi
     let send = |text: &str, subscription: &Subscription, success: bool| {
         let record = only_mut(&mut fixture.records.lock().unwrap()).clone();
         let mut chat = Chat::lead(&record).unwrap();
-        chat.target = Some(TmuxTarget::pane("%1").unwrap());
+        chat.target = Some(Target::pane("%1").unwrap());
         let message = serde_json::from_value(
             serde_json::json!({"text": text, "sender_device": DeviceId::from_endpoint(&subscription.0.endpoint)}),
         )

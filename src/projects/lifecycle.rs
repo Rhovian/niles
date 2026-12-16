@@ -1,5 +1,5 @@
 use super::registry;
-use crate::{theme::Theme, tmux};
+use crate::{mux, theme::Theme};
 #[cfg(feature = "remote")]
 use crate::{worker, workspace_manifest};
 use anyhow::{Context, Result, bail};
@@ -40,32 +40,28 @@ pub(crate) fn start(name: &str) -> Result<Start> {
         return Ok(Start::Conflict("No saved manifest; start once at the desk"));
     }
     let session = entry.name.session()?;
-    if tmux::project_session(&session)?.is_some_and(|tag| tag != entry.path.as_str()) {
+    if mux::backend()
+        .project_session(&session)?
+        .is_some_and(|tag| tag != entry.path.as_str())
+    {
         return Ok(Start::Conflict(
-            "Tmux session name held by a foreign session",
+            "Project session belongs to another directory",
         ));
     }
     if entry.has_live_session()? {
         return Ok(Start::Running);
     }
-    start_entry(&entry, tmux::LeadStart::Unattended, &Theme::load()?)?;
+    start_entry(&entry, mux::LeadStart::Unattended, &Theme::load()?)?;
     Ok(Start::Running)
 }
 
 pub(super) fn start_entry(
     entry: &registry::Entry,
-    start: tmux::LeadStart,
+    start: mux::LeadStart,
     theme: &Theme,
 ) -> Result<()> {
     let session = entry.name.session()?;
-    if let Err(error) = tmux::open_session(&session, &entry.path, start) {
-        // Another starter can win between lookup and tmux's exclusive session creation.
-        if !entry.has_live_session()? {
-            return Err(error);
-        }
-        eprintln!("concurrent project start: {error:#}");
-    }
-    tmux::configure_status(&session, theme)
+    mux::backend().open_session(&session, &entry.path, start, theme)
 }
 
 #[cfg(feature = "remote")]
@@ -74,7 +70,7 @@ pub(crate) fn stop(name: &str, run: &Run) -> Result<Stop> {
         return Ok(Stop::NotRunning);
     };
     let session = entry.name.session()?;
-    if tmux::project_session(&session)?.as_deref() != Some(entry.path.as_str()) {
+    if mux::backend().project_session(&session)?.as_deref() != Some(entry.path.as_str()) {
         return Ok(Stop::NotRunning);
     }
     for worker in worker::live_worker_locations(&entry.path)? {
@@ -89,9 +85,9 @@ pub(crate) fn stop(name: &str, run: &Run) -> Result<Stop> {
             eprintln!("remote concurrent close: {error:#}");
         }
     }
-    if let Err(error) = tmux::kill_session(&session) {
+    if let Err(error) = mux::backend().kill_session(&session) {
         // A concurrent stop is success only once our tagged session is gone.
-        if tmux::project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
+        if mux::backend().project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
             return Err(error);
         }
         eprintln!("remote concurrent stop: {error:#}");
@@ -123,6 +119,7 @@ pub(crate) fn close_worker(name: &str, id: &str, run: &Run) -> Result<Closed> {
 pub(crate) fn niles_in(project: &Utf8Path, args: &[&str]) -> Result<String> {
     let output = Command::new(env::current_exe().context("failed to find niles executable")?)
         .args(args)
+        .envs(mux::environment())
         .current_dir(project)
         .stdin(Stdio::null())
         .output()

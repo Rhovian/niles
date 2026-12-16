@@ -1,78 +1,60 @@
+use crate::mux::{SessionName, WindowTarget};
 use crate::store::atomic_write;
-use crate::tmux::{self, SessionName, WindowTarget};
-use crate::{agents, wake};
+use crate::{agents, util, wake};
 use anyhow::Result;
 use camino::Utf8Path;
+use std::{
+    fs::File,
+    io::{self, Write},
+    os::fd::AsFd,
+};
 
 pub(crate) fn worker_window_name(id: &str) -> String {
     format!("niles-{id}")
 }
 
-/// The files a worker window is launched from and reports into.
-pub(crate) struct WorkerPaths<'a> {
-    pub(crate) brief: &'a Utf8Path,
-    pub(crate) launch: &'a Utf8Path,
-    pub(crate) status: &'a Utf8Path,
-}
-
-pub(crate) fn launch_worker_window(
-    session: &SessionName,
-    window_name: &str,
-    cwd: &Utf8Path,
+pub(crate) fn prepare_worker(
+    session: SessionName,
+    id: &str,
     invocation: &agents::AgentInvocation,
-    paths: &WorkerPaths<'_>,
-) -> Result<WindowTarget> {
-    let WorkerPaths {
-        brief: brief_path,
-        launch: launch_path,
-        status: status_path,
-    } = *paths;
-    atomic_write(
-        launch_path,
-        launch_script(invocation, brief_path, status_path),
-    )?;
-    let command = format!("sh {}", shell_quote(launch_path.as_str()));
-    tmux::ensure_window_available(session, window_name)?;
-    let target = WindowTarget::new(session.clone(), window_name.to_owned())?;
-    tmux::new_window(session, window_name, cwd, &command)?;
-    Ok(target)
-}
-
-/// Run, not `exec`ed, so the script outlives the agent and reports its exit.
-fn launch_script(
-    invocation: &agents::AgentInvocation,
-    brief_path: &Utf8Path,
-    status_path: &Utf8Path,
-) -> String {
+    brief: &Utf8Path,
+    launch: &Utf8Path,
+    status: &Utf8Path,
+) -> Result<(WindowTarget, String)> {
+    let target = WindowTarget::new(session, worker_window_name(id))?;
     let mut body = format!(
         "#!/bin/sh\nset -eu\nBRIEF={}\nSTATUS={}\n",
-        shell_quote(brief_path.as_str()),
-        shell_quote(status_path.as_str())
+        shell_quote(brief.as_str()),
+        shell_quote(status.as_str())
     );
     for (key, value) in &invocation.env {
         body.push_str(&format!("export {key}={}\n", shell_assignment_value(value)));
     }
-    body.push_str("code=0\n");
+    // Pin the log before the agent runs. ID reuse can replace its path
+    // before exit. Keep descriptor 3 in the launcher only.
+    body.push_str("{\ncode=0\n");
     body.push_str(&shell_quote(invocation.binary));
     for arg in &invocation.args {
         body.push_str(&format!(" {}", shell_quote(arg)));
     }
-    body.push_str(" \"$(cat \"$BRIEF\")\"");
+    body.push_str(" \"$(cat \"$BRIEF\")\" 3>&-");
     // `|| code=$?` rather than a bare call: `set -e` would otherwise abort the script on a failing
     // agent, which is precisely the case the report below exists for.
     body.push_str(" || code=$?\n");
-    // Literal halves single-quoted, `$code` double-quoted between them: the message expands the
-    // exit status without the rest of it being subject to expansion.
-    body.push_str("echo ");
-    body.push_str(&shell_quote(&wake::line(
-        wake::WakeKind::Closed,
-        "agent exited (status ",
-    )));
-    body.push_str("\"$code\"");
-    body.push_str(&shell_quote(")"));
-    body.push_str(" >> \"$STATUS\"\n");
+    body.push_str(&shell_quote(util::executable()?.as_str()));
+    body.push_str(" __agent-exit \"$code\" >&3\n} 3>> \"$STATUS\"\n");
 
-    body
+    atomic_write(launch, body)?;
+    Ok((target, format!("sh {}", shell_quote(launch.as_str()))))
+}
+
+pub(crate) fn report_exit(code: u8) -> Result<()> {
+    let mut log = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // Wait out a close holding this log so its capacity check stays exact.
+    log.lock()?;
+    let detail = format!("agent exited (status {code})");
+    writeln!(log, "{}", wake::line(wake::WakeKind::Closed, &detail))?;
+    Ok(())
 }
 
 pub(crate) fn shell_quote(value: &str) -> String {
@@ -93,38 +75,6 @@ fn shell_assignment_value(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn script_for() -> String {
-        let invocation = agents::AgentInvocation {
-            binary: "codex",
-            args: vec!["--flag".to_owned()],
-            system_prompt: agents::profile_for("codex").unwrap().system_prompt,
-            env: Vec::new(),
-            spec: agents::AgentSpec::parse("codex:fixture:high").unwrap(),
-        };
-        launch_script(
-            &invocation,
-            Utf8Path::new("/w/brief.md"),
-            Utf8Path::new("/w/status.log"),
-        )
-    }
-
-    /// The agent is run, not `exec`ed, so something survives it to report the exit.
-    #[test]
-    fn the_launch_script_reports_the_agents_exit() {
-        let script = script_for();
-
-        assert!(
-            !script.contains("exec "),
-            "agent must not replace the shell:\n{script}"
-        );
-        // `|| code=$?` and not a bare call: `set -e` would abort before the report otherwise.
-        assert!(script.contains("|| code=$?"), "{script}");
-        assert!(
-            script.contains(r#"echo 'closed: agent exited (status '"$code"')' >> "$STATUS""#),
-            "the status must expand, and the rest of the line must not:\n{script}"
-        );
-    }
 
     #[test]
     fn shell_quotes_single_quotes() {

@@ -60,7 +60,9 @@ fn terminal_normal_and_stale_completions_disarm_and_nudge_once() {
             store::write_json(&dir.join("meta.json"), &meta).unwrap();
             sink.activity = None;
         }
-        tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();
+        during_close(&worker_dir(&project, "impl"), || {
+            tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();
+        });
         assert_eq!(status(&project, "impl"), status_line, "{label}");
         assert_eq!(sink.sent, [nudge], "{label}");
         assert_eq!(

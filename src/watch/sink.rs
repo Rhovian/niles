@@ -2,8 +2,8 @@ use super::{
     WatchLog, composer, decide,
     digest::{self, Item},
 };
+use crate::mux::{self, Target};
 use crate::telemetry::ResolvedSession;
-use crate::tmux::{self, TmuxTarget};
 use crate::{wait, worker};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -73,14 +73,14 @@ pub(super) trait Sink {
         worker::worker_session(worker, now)
     }
     fn nudge(&mut self, items: &[Item]) -> Result<Delivery>;
-    fn has_draft(&mut self) -> bool;
-    fn capture_visible(&mut self, target: &TmuxTarget) -> Result<String>;
+    fn has_draft(&mut self) -> Result<bool>;
+    fn capture_visible(&mut self, target: &Target) -> Result<String>;
     fn note(&mut self, line: &str);
 }
 
 pub(super) enum Lead {
     Pane {
-        target: TmuxTarget,
+        target: Target,
         composer: Option<&'static [&'static str]>,
     },
     Headless(mpsc::Sender<Nudge>),
@@ -94,29 +94,20 @@ pub(super) struct WatchSink<'a> {
 }
 
 impl Sink for WatchSink<'_> {
-    fn has_draft(&mut self) -> bool {
-        let Lead::Pane {
-            target,
-            composer: Some(markers),
-        } = self.lead
-        else {
-            return false;
+    fn has_draft(&mut self) -> Result<bool> {
+        let Lead::Pane { target, composer } = self.lead else {
+            return Ok(false);
         };
-        let screen = tmux::capture_visible_rows(target);
-        let cursor = tmux::cursor_position(target);
-        match (screen, cursor) {
-            (Ok(screen), Ok(cursor)) => composer::recognize(&screen, cursor, markers),
-            (Err(err), _) | (_, Err(err)) => {
-                self.note(&format!("could not read lead composer: {err:#}"));
-                false
-            }
-        }
+        let (screen, cursor) = mux::backend()
+            .composer(target)
+            .context("could not read lead composer")?;
+        Ok(composer.is_some_and(|markers| composer::recognize(&screen, cursor, markers)))
     }
     fn nudge(&mut self, items: &[Item]) -> Result<Delivery> {
         match self.lead {
             Lead::Pane { target, .. } => {
                 let text = digest::text(items);
-                tmux::send_line(target, &text)?;
+                mux::backend().send_line(target, &text)?;
                 Ok(Delivery::Sent(text))
             }
             Lead::Headless(runner) => {
@@ -134,8 +125,8 @@ impl Sink for WatchSink<'_> {
         }
     }
 
-    fn capture_visible(&mut self, target: &TmuxTarget) -> Result<String> {
-        tmux::capture_visible_pane(target)
+    fn capture_visible(&mut self, target: &Target) -> Result<String> {
+        mux::backend().capture_visible_pane(target)
     }
 
     fn note(&mut self, line: &str) {

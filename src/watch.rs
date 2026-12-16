@@ -3,7 +3,7 @@
 //! text and consumes nothing. Only `niles wait` delivers and acknowledges wakes.
 //! Diagnostics go to the session's `watch.log`.
 
-use crate::tmux::TmuxTarget;
+use crate::mux::Target;
 use crate::wake::WakeKind;
 use crate::worker::{self, worker_snapshot};
 use crate::workspace_manifest::setup::SetupSelection;
@@ -129,7 +129,7 @@ mod panic_tests {
     }
 }
 
-/// Native leads need a recorded pane for delivery.
+/// Starts the watcher with the native lead's recorded pane so focus changes cannot redirect nudges.
 pub(crate) fn start(
     session_dir: &Utf8Path,
     workspace: &Utf8Path,
@@ -143,7 +143,7 @@ pub(crate) fn start(
         log.note("watcher not started: this session recorded no lead pane");
         return None;
     };
-    let started = TmuxTarget::pane(pane)
+    let started = Target::pane(pane)
         .and_then(|target| spawn(workspace, &log, Lead::Pane { target, composer }));
     match started {
         Ok(watcher) => Some(watcher),
@@ -259,7 +259,7 @@ fn watch(
 ) {
     memory.reports_only = matches!(lead, Lead::Headless(_));
     let destination = match &lead {
-        Lead::Pane { target, .. } => format!("pane={}", target.as_str()),
+        Lead::Pane { target, .. } => format!("pane={target}"),
         Lead::Headless(_) => "headless".to_owned(),
     };
     log.note(&format!(
@@ -313,13 +313,8 @@ fn tick(
     trust::inspect_starting_workers(&snapshot, now, sink);
     let mut checkins = read_checkins(&snapshot, sink);
     due::check_due(&mut snapshot, &mut checkins, now, memory, sink)?;
-    let mut plan = memory.plan(&snapshot, &checkins, now)?;
-    let has_draft = !plan.nudges.is_empty() && sink.has_draft();
-    if memory.hold_nudge(has_draft, now) {
-        plan.nudges.clear();
-    }
-    apply(&plan, memory, sink, stop);
-    Ok(())
+    let plan = memory.plan(&snapshot, &checkins, now)?;
+    apply(&plan, memory, sink, now, stop)
 }
 
 /// Delivers all pending items in one nudge.
@@ -327,7 +322,13 @@ fn tick(
 /// Every file this touches is re-read first: a tick spends seconds inside `send_line`, and anything
 /// armed or answered in that window is newer than the plan and is left for the next tick to judge.
 /// Nothing here is worth losing — a lost nudge costs a look.
-fn apply(plan: &Plan, memory: &mut WatchMemory, sink: &mut dyn Sink, stop: &AtomicBool) {
+fn apply(
+    plan: &Plan,
+    memory: &mut WatchMemory,
+    sink: &mut dyn Sink,
+    now: DateTime<Utc>,
+    stop: &AtomicBool,
+) -> Result<()> {
     for disarm in &plan.disarms {
         with_planned_checkin(
             &disarm.id,
@@ -346,8 +347,9 @@ fn apply(plan: &Plan, memory: &mut WatchMemory, sink: &mut dyn Sink, stop: &Atom
         );
     }
 
-    if plan.nudges.is_empty() || stop.load(Ordering::Relaxed) {
-        return;
+    let has_draft = !plan.nudges.is_empty() && sink.has_draft()?;
+    if memory.hold_nudge(has_draft, now) || plan.nudges.is_empty() || stop.load(Ordering::Relaxed) {
+        return Ok(());
     }
     let ids: Vec<_> = plan.nudges.iter().map(Item::id).collect();
     match sink.nudge(&plan.nudges) {
@@ -381,6 +383,7 @@ fn apply(plan: &Plan, memory: &mut WatchMemory, sink: &mut dyn Sink, stop: &Atom
             ids.join(",")
         )),
     }
+    Ok(())
 }
 
 /// Runs `action` on a check-in only when the file is still the state the plan was built from.

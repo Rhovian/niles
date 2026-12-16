@@ -7,9 +7,9 @@ use crate::agents::ModelCatalogue;
 use crate::agents::picker;
 use crate::config::user;
 use crate::models;
+use crate::mux;
 use crate::selection::{self, Selection};
 use crate::theme::{StyleKey, Theme};
-use crate::tmux;
 use crate::workspace_manifest::{self, WorkspaceManifest};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
@@ -28,7 +28,11 @@ mod tests;
 fn items(project: Option<&ProjectName>) -> Result<Vec<Item>> {
     let entries = registry::entries()?;
     let Some(name) = project else {
-        return Ok(items::global(&user::path()?, &entries));
+        return Ok(items::global(
+            &user::path()?,
+            &entries,
+            (mux::backend().binary(), mux::source()),
+        ));
     };
     let entry = entries
         .iter()
@@ -60,7 +64,7 @@ struct ConfigPanel<'a> {
 }
 
 impl ConfigPanel<'_> {
-    /// Runs until tmux respawns the panel's window.
+    /// Runs until the panel is replaced.
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         loop {
             terminal.draw(|frame| self.draw(frame))?;
@@ -74,7 +78,7 @@ impl ConfigPanel<'_> {
                 (KeyEventKind::Press, KeyCode::Up) => self.up(),
                 (KeyEventKind::Press, KeyCode::Down) => self.down(),
                 (KeyEventKind::Press, KeyCode::Esc) => {
-                    self.footer = tmux::focus_explorer().err().map(shown);
+                    self.footer = mux::backend().focus_explorer().err().map(shown);
                 }
                 (KeyEventKind::Press, KeyCode::Enter | KeyCode::Left | KeyCode::Right) => {
                     self.act(terminal, key.code)?

@@ -49,9 +49,10 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
         path: "/w/api".into(),
     }];
     assert_rows(
-        &items::global(&path, &registry),
+        &items::global(&path, &registry, ("tmux", "builtin")),
         &[
             "[config.yaml]",
+            "backend | tmux | builtin | ",
             "theme | tokyo-night | builtin | ",
             "tmux.bindings | false | builtin | ",
             "[registry]",
@@ -59,18 +60,25 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
             "Replace models… |  | manifest",
         ],
     );
-    atomic_write(&path, "theme: nord\ntmux: {bindings: false}\n").unwrap();
+    atomic_write(
+        &path,
+        "backend: herdr\ntheme: nord\ntmux: {bindings: false}\n",
+    )
+    .unwrap();
+    let items = items::global(&path, &[], ("tmux", "NILES_BACKEND"));
     assert_rows(
-        &items::global(&path, &[]),
+        &items,
         &[
             "[config.yaml]",
+            "backend | tmux | NILES_BACKEND | builtin: tmux",
             "theme | nord | config.yaml | builtin: tokyo-night",
             "tmux.bindings | false | config.yaml | builtin: false",
             "[registry]",
         ],
     );
+    assert!(items.get(1).unwrap().edit().is_none());
     atomic_write(&path, "theme: nord\nbogus: 1\n").unwrap();
-    let items = items::global(&path, &[]);
+    let items = items::global(&path, &[], ("tmux", "builtin"));
     assert_rows(&items, &["[config.yaml]", "✗ ", "[registry]"]);
     assert!(table(&items).iter().any(|row| row.contains("bogus")));
     assert!(items.iter().all(|item| item.edit().is_none()));

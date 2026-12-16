@@ -11,8 +11,22 @@ Processes already running as your user have authority Niles cannot revoke and ar
 The agent-led `niles` install skill states the planned machine changes before executing them.
 `niles setup` accepts explicit model tiers and skill choices without the wizard's confirmation;
 invoking it authorizes fetching missing skills and writing the default project manifest.
-`--start <project>` also registers the directory and launches the entry agent in detached tmux.
+`--start <project>` also registers the directory and launches the entry agent in a detached pane.
 The caller owns consent and CLI authentication; setup does not accept harness trust prompts.
+
+The selected multiplexer can run commands, read pane contents and type into agent sessions.
+Niles uses tmux by default. The user config and the process environment can select Herdr.
+Trust the executables on `PATH`, the server and its socket, including any `HERDR_SOCKET_PATH`
+you supply. Keep socket and session files private. A managed Herdr server reads generated
+configuration under `~/.niles` and executes `niles status home` for the tab bar. Herdr may
+persist pane state in its own session directory. Niles identifies managed panes by the launch
+arguments exported by the server. Renaming a pane cannot grant ownership. Herdr targets in
+worker and lead metadata include a hash of the socket path to prevent delivery or cleanup on
+a different backend or socket. This does not authenticate a replacement server at that path.
+Each Herdr spawn and headless resume gets a unique directory under the worker's state.
+Only panes whose directory still exists belong to that launch. The shell must create its
+claim file before executing the script. Closing a pending launch removes the empty directory,
+so a delayed request cannot run a later worker's script after ID reuse.
 
 Native and headless prompt delivery use the harness contract. Worker permission bypass
 and entry-agent permission prompts apply at the launch boundary. Permission answers, cancel
@@ -118,15 +132,14 @@ those entries regardless of metadata age.
 
 Choosing `deregister` in the explorer's project menu immediately deletes the project's
 `~/.niles/state/<workspace key>/@state/` folder (including archives and saved configuration)
-and managed worktrees, including uncommitted files. It rechecks the registry link and refuses
-while any worker metadata remains live, including workers whose tmux windows were lost. A matching tagged project session is closed; unrelated
-sessions and the original checkout are preserved. Git removes only registered worktrees of
-that repository under its managed tree root; external worktrees are preserved.
+and managed worktrees, including uncommitted files. Niles rechecks the registry link and
+takes the project lock. It closes a session tagged with the project path on the selected
+backend. It deletes worker metadata even when a worker is live or its window was lost.
+Close workers first, including those running on other servers.
 
-Deletion is not transactional: an error can leave some trees removed, with the registration
-retained for retry. Live-worker detection is a snapshot, not exclusion against a concurrent
-spawn. Do not launch workers during deregistration. A missing checkout with remaining managed
-trees requires restoring the checkout before Git can remove them.
+The original checkout, unrelated sessions and external worktrees are preserved. An error
+can leave some trees removed and the registration retained for retry. A missing checkout
+with remaining managed trees requires restoring the checkout before Git can remove them.
 
 ### Named setups
 
@@ -327,7 +340,8 @@ only. An unregistered browser can send messages with an operate grant. Malformed
 are request errors; there is no fallback from invalid subscription metadata.
 In-memory receipts correlate sent text with transcript echoes after trimming surrounding whitespace
 and normalizing CRLF. They are recorded before delivery, without holding the observer lock during
-tmux or socket I/O, and removed on a failed send, a matching echo or session exit. No receipt text is sent to devices.
+multiplexer or ACP socket I/O, and removed on a failed send, a matching echo or session exit.
+No receipt text is sent to devices.
 Niles watcher nudges and known provider-generated user-role envelopes (including interruptions,
 command output, hook metadata and environment context) remain visible in chat but do not count as
 operator messages. These reserved envelope forms are not authenticated operator input. A malformed
