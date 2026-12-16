@@ -49,7 +49,10 @@ fn inspect_worker(worker: &WorkerSnapshot, now: DateTime<Utc>, sink: &mut dyn Si
         return Ok(());
     }
 
-    let _checkin_lock = Checkin::lock(&worker.worker_dir)?;
+    let Some(_checkin_lock) = Checkin::lock_current(&worker.worker_dir, worker.generation())?
+    else {
+        return Ok(());
+    };
     // Re-check after capture so a worker report that arrived during the pane read wins.
     status.lock()?;
     if status.metadata()?.len() != 0 {

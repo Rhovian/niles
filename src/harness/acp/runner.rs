@@ -1,21 +1,22 @@
-use super::{Config, Control, prepare_socket, view::View};
+use super::{Config, Control, DecisionResult, Permission, prepare_socket, view::View};
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
 use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
 use crate::wait::cursor::open_lock_file;
-use crate::{agents, store, util};
+use crate::{agents, store, util, watch};
 use agent_client_protocol as sdk;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use blocking::Unblock;
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::{AsyncBufReadExt, StreamExt, future, io::BufReader};
 use sdk::schema::ProtocolVersion;
 use sdk::v1::{ConnectionTo, Responder, schema as acp};
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream, unix::OwnedWriteHalf};
 use tokio::sync::mpsc;
@@ -25,6 +26,7 @@ use tokio::time::timeout;
 type PromptFuture = Pin<Box<dyn Future<Output = sdk::Result<acp::PromptResponse>> + Send>>;
 enum Event {
     Update(acp::SessionNotification),
+    Withdraw(acp::CancelRequestNotification),
     Auth(Result<()>),
     Elicitation(
         acp::CreateElicitationRequest,
@@ -35,6 +37,14 @@ enum Event {
         Responder<acp::RequestPermissionResponse>,
     ),
 }
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply<'a> {
+    Input(InputDisposition),
+    Permissions(Vec<&'a Permission>),
+    Decision(DecisionResult),
+}
+
 struct SocketPath(Utf8PathBuf);
 impl Drop for SocketPath {
     fn drop(&mut self) {
@@ -48,7 +58,11 @@ impl Drop for SocketPath {
         }
     }
 }
-pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
+pub(crate) async fn run(
+    dir: &Utf8Path,
+    prompt: String,
+    nudges: Option<watch::Nudges>,
+) -> Result<()> {
     let lock = open_lock_file(&dir.join("acp.lock"))?;
     lock.try_lock().context("ACP runner is already active")?;
     let config: Config = store::read_optional_json(&dir.join("acp.json"))?
@@ -71,6 +85,7 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
     );
     let (events, incoming) = mpsc::unbounded_channel();
     let updates = events.clone();
+    let withdrawals = events.clone();
     let auth = events.clone();
     let questions = events.clone();
     let client = sdk::Client
@@ -79,6 +94,14 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
             async move |message: acp::SessionNotification, _| {
                 updates
                     .send(Event::Update(message))
+                    .map_err(sdk::Error::into_internal_error)
+            },
+            sdk::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |message: acp::CancelRequestNotification, _| {
+                withdrawals
+                    .send(Event::Withdraw(message))
                     .map_err(sdk::Error::into_internal_error)
             },
             sdk::on_receive_notification!(),
@@ -110,7 +133,7 @@ pub(crate) async fn run(dir: &Utf8Path, prompt: String) -> Result<()> {
             prompt: None,
             queue: VecDeque::new(),
         };
-        let result = runner.serve(dir, prompt).await;
+        let result = runner.serve(dir, prompt, nudges).await;
         runner.view.flush_reply()?;
         let cleanup = runner.view.cancel_requests();
         result.and(cleanup).map_err(Into::into)
@@ -156,6 +179,10 @@ impl Runner {
                     .elicitation(request, responder, self.prompt.is_some())
             }
             Event::Update(update) => self.view.notification(update),
+            Event::Withdraw(cancel) => self
+                .view
+                .answer(serde_json::to_string(&cancel.request_id)?, None)
+                .map(drop),
             Event::Auth(auth) => {
                 auth?;
                 self.authenticated = true;
@@ -184,7 +211,12 @@ impl Runner {
             }
         }
     }
-    async fn serve(&mut self, dir: &Utf8Path, prompt: String) -> Result<()> {
+    async fn serve(
+        &mut self,
+        dir: &Utf8Path,
+        prompt: String,
+        mut nudges: Option<watch::Nudges>,
+    ) -> Result<()> {
         let init = self
             .until(
                 self.connection
@@ -266,6 +298,7 @@ impl Runner {
         if !submitted && !prompt.is_empty() {
             self.start(prompt)?;
         }
+        let mut idle_since = Instant::now();
         loop {
             // Completion wins over late permissions; window/socket input stays
             // ahead of a continuously streaming adapter's queued updates.
@@ -275,6 +308,7 @@ impl Runner {
                     self.prompt = None;
                     self.drain()?;
                     self.view.completed(response)?;
+                    idle_since = Instant::now();
                     if let Some(text) = self.queue.pop_front() { self.start(text)?; }
                 }
                 _ = self.connection.incoming_closed() => anyhow::bail!("ACP adapter closed its output"),
@@ -283,7 +317,7 @@ impl Runner {
                     let (control, reply) = command?;
                     match control {
                         Ok(control) => self.control(control, Some(reply)).await?,
-                        Err(err) => send_reply(Some(reply), Err(err)).await?,
+                        Err(err) => send_reply(Some(reply), Err(err))?,
                     }
                 }
                 line = input.next() => match line {
@@ -294,6 +328,18 @@ impl Runner {
                     Some(Err(err)) => return Err(err.into()),
                     None => { ensure!(self.prompt.is_none(), "window closed during an active turn"); return Ok(()); }
                 },
+                nudge = async {
+                    match &mut nudges {
+                        Some(nudges) => nudges.recv().await,
+                        None => future::pending().await,
+                    }
+                } => {
+                    let nudge = nudge.context("watcher disconnected")?;
+                    // ACP 5.6.1 session.rs sends each prompt separately. A turn can
+                    // run wait even after the watcher took its snapshot. Let the next
+                    // tick rebuild the batch instead of queuing a stale digest.
+                    nudge.deliver(self.prompt.is_none().then_some(idle_since), |text| self.start(text))?;
+                }
                 event = self.events.recv() => self.event(event.context("ACP events closed")?)?,
             }
         }
@@ -381,7 +427,7 @@ impl Runner {
                 Control::Prompt(text) => {
                     if self.prompt.is_some() {
                         self.queue.push_back(text);
-                        return Ok(InputDisposition::Queued);
+                        return Ok(Reply::Input(InputDisposition::Queued));
                     }
                     self.start(text)?;
                 }
@@ -397,7 +443,15 @@ impl Runner {
                     println!("Cancel requested; waiting for cancellation confirmation.");
                 }
                 Control::Answer { id, answer } => self.view.answer_question(&id, answer)?,
-                Control::Permission { id, answer } => self.view.answer(&id, answer)?,
+                Control::Permissions => return Ok(Reply::Permissions(self.view.permissions())),
+                Control::Decide(decision) => {
+                    return Ok(Reply::Decision(self.view.decide(decision)?));
+                }
+                Control::Permission { id, answer } => match self.view.answer(id, Some(answer))? {
+                    DecisionResult::Answered => (),
+                    DecisionResult::Stale => bail!("permission is no longer pending"),
+                    DecisionResult::UnknownOption => bail!("unknown permission option"),
+                },
                 Control::Resume(session) => {
                     ensure!(
                         self.prompt.is_none(),
@@ -410,10 +464,10 @@ impl Runner {
                     self.load().await?;
                 }
             }
-            Ok(InputDisposition::Unconfirmed)
+            Ok(Reply::Input(InputDisposition::Unconfirmed))
         }
         .await;
-        send_reply(reply, result).await
+        send_reply(reply, result)
     }
 }
 async fn read_control(stream: UnixStream) -> (Result<Control>, OwnedWriteHalf) {
@@ -426,12 +480,19 @@ async fn read_control(stream: UnixStream) -> (Result<Control>, OwnedWriteHalf) {
     .await;
     (result, output)
 }
-async fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<InputDisposition>) -> Result<()> {
+fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<Reply<'_>>) -> Result<()> {
     if let Some(mut reply) = reply {
-        let result: Result<InputDisposition, String> = result.map_err(|err| format!("{err:#}"));
-        if let Err(err) = reply.write_all(&serde_json::to_vec(&result)?).await {
-            eprintln!("ACP command reply: {err}");
-        }
+        let result: Result<Reply<'_>, String> = result.map_err(|err| format!("{err:#}"));
+        // Snapshot while the responder is borrowed. A stalled reader must not
+        // block another client's answer or cancellation in the window.
+        let bytes = serde_json::to_vec(&result)?;
+        drop(tokio::spawn(async move {
+            match timeout(Duration::from_secs(10), reply.write_all(&bytes)).await {
+                Ok(Ok(())) => (),
+                Ok(Err(err)) => eprintln!("ACP command reply: {err}"),
+                Err(_) => eprintln!("ACP command reply timed out"),
+            }
+        }));
     } else if let Err(err) = result {
         eprintln!("ACP command: {err:#}");
     }

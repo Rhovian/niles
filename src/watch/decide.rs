@@ -5,7 +5,7 @@
 //! tick passes `now`), no filesystem, no tmux. `watch.rs` reads the state, asks here, and delivers
 //! whatever comes back through the one edge it owns.
 
-use super::checkin::Checkin;
+use super::checkin::{Checkin, PlannedCheckin};
 use super::digest::Item;
 use crate::telemetry::SessionState;
 use crate::worker::WorkerSnapshot;
@@ -32,7 +32,61 @@ pub(crate) struct Plan {
 pub(crate) struct Disarm {
     pub(crate) id: String,
     pub(crate) worker_dir: Utf8PathBuf,
-    pub(crate) planned: Checkin,
+    pub(super) planned: PlannedCheckin,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Position {
+    generation: Option<DateTime<Utc>>,
+    delivered: u64,
+    end: u64,
+}
+
+impl Position {
+    pub(super) fn history(worker: &WorkerSnapshot) -> Self {
+        Self {
+            generation: worker.generation(),
+            delivered: worker.log_len,
+            end: worker.log_len,
+        }
+    }
+
+    pub(super) fn replaced(self, worker: &WorkerSnapshot) -> bool {
+        self.generation != worker.generation() || self.end > worker.log_len
+    }
+}
+
+pub(super) fn report(worker: &WorkerSnapshot, seen: Position, reports_only: bool) -> Option<Item> {
+    let generation = worker.generation();
+    let wake = if reports_only {
+        generation?;
+        worker.last_report
+    } else {
+        // A pane also sees new exits, but wait progress only exposes readable reports.
+        worker
+            .last_report
+            .into_iter()
+            .chain(worker.last_answer.filter(|answer| answer.end > seen.end))
+            .max_by_key(|wake| wake.end)
+    }?;
+    let delivered = worker.delivered();
+    // A wait publishes one line per worker. Progress inside a digest
+    // exposes the next unread wake even when no bytes were appended.
+    if worker.wait_running
+        || wake.end <= delivered
+        || (wake.end <= seen.end && delivered <= seen.delivered)
+    {
+        return None;
+    }
+    Some(Item::Reported {
+        id: worker.id.clone(),
+        kind: wake.kind,
+        position: Position {
+            generation,
+            delivered,
+            end: seen.end.max(wake.end),
+        },
+    })
 }
 
 /// What the thread remembers between ticks.
@@ -42,9 +96,10 @@ pub(crate) struct Disarm {
 /// line. The watcher also sees reports from the latest batch before the lead acknowledges them.
 #[derive(Debug, Default)]
 pub(crate) struct WatchMemory {
-    seen: BTreeMap<String, u64>,
+    pub(super) reports_only: bool,
+    seen: BTreeMap<String, Position>,
     held_since: Option<DateTime<Utc>>,
-    pub(super) activity: BTreeMap<String, (DateTime<Utc>, Option<SessionState>)>,
+    pub(super) activity: BTreeMap<String, (PlannedCheckin, Option<SessionState>)>,
 }
 
 impl WatchMemory {
@@ -64,7 +119,7 @@ impl WatchMemory {
         Self {
             seen: snapshot
                 .iter()
-                .map(|worker| (worker.id.clone(), worker.log_len))
+                .map(|worker| (worker.id.clone(), Position::history(worker)))
                 .collect(),
             ..Self::default()
         }
@@ -81,24 +136,13 @@ impl WatchMemory {
         let mut live = BTreeSet::new();
 
         for worker in snapshot {
-            live.insert(worker.id.clone());
-            let seen = self.seen.entry(worker.id.clone()).or_insert(0);
-            // A log that shrank is a different log: the worker was closed and respawned under this
-            // id, or its log was rewritten. The old offset describes nothing, so start over
-            // instead of ignoring everything the new one says.
-            if worker.log_len < *seen {
-                *seen = 0;
+            live.insert(worker.id.as_str());
+            let seen = self.seen.entry(worker.id.clone()).or_default();
+            if seen.replaced(worker) {
+                *seen = Position::default();
             }
-            // A line a wait has handed the lead, or is about to, is already the lead's: a nudge
-            // for it would only send the lead to look again at nothing new.
-            let taken = if worker.wait_running {
-                worker.log_len
-            } else {
-                worker.delivered()
-            };
-            let accounted = (*seen).max(taken);
-
             if let Some(checkin) = checkins.get(&worker.id) {
+                let planned = checkin.planned_for(worker);
                 if worker
                     .last_answer
                     .is_some_and(|wake| checkin.answered_by(wake))
@@ -106,19 +150,19 @@ impl WatchMemory {
                     plan.disarms.push(Disarm {
                         id: worker.id.clone(),
                         worker_dir: worker.worker_dir.clone(),
-                        planned: *checkin,
+                        planned,
                     });
-                } else if now >= checkin.deadline {
+                } else if !self.reports_only && now >= checkin.deadline {
                     let state = self
                         .activity
                         .get(&worker.id)
-                        .filter(|(deadline, _)| *deadline == checkin.deadline)
+                        .filter(|(arm, _)| *arm == planned)
                         .and_then(|(_, state)| *state);
                     plan.nudges.push(Item::Checkin {
                         id: worker.id.clone(),
                         worker_dir: worker.worker_dir.clone(),
                         state,
-                        planned: *checkin,
+                        planned,
                         next: (state != Some(SessionState::Waiting))
                             .then(|| checkin.rearmed(now))
                             .transpose()?,
@@ -126,29 +170,22 @@ impl WatchMemory {
                 }
             }
 
-            if worker.log_len > accounted
-                && let Some(wake) = worker.last_actionable
-                && wake.end > accounted
-            {
-                plan.nudges.push(Item::Reported {
-                    id: worker.id.clone(),
-                    kind: wake.kind,
-                    log_len: worker.log_len,
-                });
+            if let Some(report) = report(worker, *seen, self.reports_only) {
+                plan.nudges.push(report);
             }
         }
 
         // A worker that is gone takes its arm state with it: the check-in file lives in the
         // directory that was archived or removed.
-        self.seen.retain(|id, _| live.contains(id));
-        self.activity.retain(|id, _| live.contains(id));
+        self.seen.retain(|id, _| live.contains(id.as_str()));
+        self.activity.retain(|id, _| live.contains(id.as_str()));
         Ok(plan)
     }
 
     /// Records a nudge that landed.
     pub(crate) fn commit(&mut self, nudge: &Item) {
-        if let Item::Reported { id, log_len, .. } = nudge {
-            self.seen.insert(id.clone(), *log_len);
+        if let Item::Reported { id, position, .. } = nudge {
+            self.seen.insert(id.clone(), *position);
         }
     }
 }
@@ -218,31 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn reports_disarm_then_only_new_report_text_nudges() {
-        let checkins = armed_over(WINDOW, 300, at(1000));
-        let mut memory = fresh();
-        let first = format!("{WINDOW}{DONE}");
-        let plan = memory
-            .plan(&[worker("impl", &first)], &checkins, at(1060))
-            .unwrap();
-        assert_eq!(reports(&plan), vec![reported("impl", "done")]);
-        assert_eq!(only(&plan.disarms).id, "impl");
-        memory.commit(only(&plan.nudges));
-        assert!(
-            memory
-                .plan(&[worker("impl", &first)], &BTreeMap::new(), at(1061))
-                .unwrap()
-                .nudges
-                .is_empty()
-        );
-        let second = format!("{first}done: shipped again\n");
-        let plan = memory
-            .plan(&[worker("impl", &second)], &BTreeMap::new(), at(1062))
-            .unwrap();
-        assert_eq!(reports(&plan), vec![reported("impl", "done")]);
-    }
-
-    #[test]
     fn log_history_growth_and_replacement_control_reports() {
         for (start_log, next_log, expected) in [
             (
@@ -293,7 +305,7 @@ mod tests {
         ] {
             memory.activity.insert(
                 "impl".to_owned(),
-                (armed.get("impl").unwrap().deadline, state),
+                (armed.get("impl").unwrap().planned_for(&busy()), state),
             );
             let idle = memory.plan(&[busy()], &armed, at(1300)).unwrap();
             let nudge = only(&idle.nudges);
@@ -375,20 +387,5 @@ mod tests {
             )
             .unwrap();
         assert_eq!(plan.disarms.len(), 1, "{plan:?}");
-    }
-
-    #[test]
-    fn a_worker_that_is_gone_is_forgotten() {
-        let now = at(1_000);
-        let mut memory = fresh();
-        let report = worker("impl", &format!("{WINDOW}{DONE}"));
-
-        let gone = memory.plan(&[], &BTreeMap::new(), now).unwrap();
-        assert!(gone.nudges.is_empty(), "{gone:?}");
-
-        // A worker id that appears again is a new incarnation — it was closed and respawned — so
-        // its log is read from the start rather than against the dead worker's length.
-        let plan = memory.plan(&[report], &BTreeMap::new(), at(1001)).unwrap();
-        assert_eq!(reports(&plan), vec![reported("impl", "done")]);
     }
 }

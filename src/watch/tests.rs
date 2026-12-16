@@ -1,7 +1,7 @@
 use super::cadence::{Cadence, Delay, Recheck};
 use super::checkin::Checkin;
 use super::trust::claude_prompt;
-use super::{Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins, tick};
+use super::{Delivery, Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins, tick};
 use crate::mux::Target;
 use crate::store::{self, atomic_write};
 use crate::telemetry::{ResolvedSession, SessionState};
@@ -59,13 +59,14 @@ impl Sink for RecordingSink {
     fn has_draft(&mut self) -> Result<bool> {
         Ok(self.typed)
     }
-    fn nudge(&mut self, text: &str) -> Result<()> {
-        self.attempts.push(text.to_owned());
+    fn nudge(&mut self, items: &[super::Item]) -> Result<Delivery> {
+        let text = super::digest::text(items);
+        self.attempts.push(text.clone());
         if self.fail {
             bail!("stub tmux is not answering");
         }
-        self.sent.push(text.to_owned());
-        Ok(())
+        self.sent.push(text.clone());
+        Ok(Delivery::Sent(text))
     }
 
     fn capture_visible(&mut self, target: &Target) -> Result<String> {
@@ -144,7 +145,11 @@ fn during_close(dir: &camino::Utf8Path, write: impl FnOnce() + Send) {
     thread::scope(|scope| {
         scope.spawn(write);
         thread::sleep(Duration::from_millis(250));
-        assert_eq!(log.metadata().unwrap().len(), len, "write bypassed the lock");
+        assert_eq!(
+            log.metadata().unwrap().len(),
+            len,
+            "write bypassed the lock"
+        );
         drop(log);
     });
 }
@@ -376,6 +381,7 @@ fn arming_a_check_in_records_the_log_length_and_quiet_disarms_it() {
 
     let armed = arm_checkin(
         &dir,
+        at(0),
         Cadence {
             delay: Some(Delay::seconds(90)),
             recheck: Recheck::Backoff,
@@ -390,19 +396,21 @@ fn arming_a_check_in_records_the_log_length_and_quiet_disarms_it() {
     assert_eq!(checkin.armed_len, baseline);
     assert_eq!(checkin.deadline, at(1_090));
 
-    assert_eq!(
+    let disable = |created_at| {
         arm_checkin(
             &dir,
+            created_at,
             Cadence {
                 delay: None,
                 recheck: Recheck::Backoff,
             },
             baseline,
-            at(1_000)
+            at(1_000),
         )
-        .unwrap(),
-        None
-    );
+    };
+    assert_err_contains(disable(at(-1)), "changed during dispatch");
+    assert_eq!(Checkin::read(&dir).unwrap(), Some(checkin));
+    assert_eq!(disable(at(0)).unwrap(), None);
     assert_eq!(Checkin::read(&dir).unwrap(), None);
 
     test_support::remove_workspace(&root).unwrap();

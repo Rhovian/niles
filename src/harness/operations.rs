@@ -12,8 +12,8 @@ pub(crate) enum InputDisposition {
     Queued,
 }
 #[derive(serde::Serialize, Deserialize)]
-pub(crate) enum PermissionAnswer {
-    Selected(String),
+pub(crate) enum PermissionAnswer<Id = String> {
+    Selected(Id),
     Cancelled,
 }
 impl From<WireStopReason> for TurnState {

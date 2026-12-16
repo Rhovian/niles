@@ -235,3 +235,35 @@ it('preserves the sending message node, Markdown content and position through ea
   expect(element.querySelector('.markdown')).toBe(content);
   expect(element.parentElement?.querySelector('article')).toBe(element);
 });
+
+it('answers only the displayed permission, including after request ID reuse', async () => {
+  const pending = deferred<Response>();
+  const fetcher = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue({ status: 409 });
+  vi.stubGlobal('fetch', fetcher);
+  renderChat();
+  const request = { instance: 'first', title: '<b>Run fixture</b>',
+    options: [{ name: 'Reject once', kind: 'reject_once' }, { name: 'Allow once', kind: 'allow_once' }] };
+  const other = { instance: 'second', title: 'Another tool', options: [] };
+  Stream.latest.emit('snapshot', { ...emptySnapshot, permissions: [other, request] });
+  await screen.findByText(request.title);
+  const choice = screen.getByRole('button', { name: 'Allow once' });
+  await act(async () => { Stream.latest.onerror?.(); });
+  expect(choice.matches(':disabled')).toBe(true);
+  await act(async () => { Stream.latest.emit('snapshot', { ...emptySnapshot, permissions: [other, request] }); });
+  fireEvent.click(choice);
+  const answer = (instance: string, answer: unknown) => expect(fetcher).toHaveBeenLastCalledWith('/api/sessions/solo/permission',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ instance, answer }) }));
+  await waitFor(() => answer('first', { Selected: 1 }));
+  expect(choice.matches(':disabled')).toBe(true);
+  expect(screen.getAllByText('Cancel').filter(button => !button.matches(':disabled'))).toHaveLength(1);
+  await act(async () => { Stream.latest.emit('permissions', [other, { ...request, instance: 'replacement' }]); });
+  await act(async () => { pending.resolve(new Response(null, { status: 200 })); });
+  fireEvent.click(screen.getByRole('button', { name: 'Reject once' }));
+  await waitFor(() => answer('replacement', { Selected: 0 }));
+  await act(async () => { Stream.latest.emit('permissions', [other]); });
+  fireEvent.click(screen.getByText('Cancel'));
+  await screen.findByText(/no longer pending/i);
+  answer('second', 'Cancelled');
+  Stream.latest.emit('snapshot', emptySnapshot);
+  await waitFor(() => expect(screen.queryByText(other.title)).toBeNull());
+});

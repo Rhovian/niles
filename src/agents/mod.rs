@@ -6,6 +6,7 @@ pub(crate) mod catalogue;
 mod families;
 pub(crate) mod picker;
 mod system_prompt;
+pub(crate) use system_prompt::MAX_EXEC_BYTES;
 #[cfg(test)]
 mod tests;
 

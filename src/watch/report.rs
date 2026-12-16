@@ -50,7 +50,9 @@ pub(super) fn report(
         }
     };
     let line = format!("blocked: {body}\n");
-    let _lock = Checkin::lock(&worker.worker_dir)?;
+    let Some(_lock) = Checkin::lock_current(&worker.worker_dir, worker.generation())? else {
+        return Ok(false);
+    };
     if Checkin::read(&worker.worker_dir)? != Some(planned) {
         return Ok(false);
     }

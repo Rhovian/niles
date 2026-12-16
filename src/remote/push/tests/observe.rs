@@ -14,10 +14,14 @@ fn waiting_and_operator_transitions_do_not_replay_history_or_retain_exited_sessi
     let fixture = Fixture::new(1);
     let observer = Arc::new(Observer::default());
     let poll = || {
-        observer
-            .lock()
-            .unwrap()
-            .changes(fixture.records.lock().unwrap().clone())
+        poll(&observer, || {
+            assert!(
+                observer.0.try_lock().is_err(),
+                "enumeration must exclude prepare"
+            );
+            Ok(fixture.push_sessions())
+        })
+        .unwrap()
     };
     let append_user = |text: &str| {
         fixture.append(&format!(
@@ -68,7 +72,7 @@ fn waiting_and_operator_transitions_do_not_replay_history_or_retain_exited_sessi
             append_user(&text.trim().replace("\r\n", "\n"));
             tracker.observe(
                 &Session::from_record(&record),
-                Ok(Chat::lead(&record).unwrap()),
+                Ok(Chat::lead(&record).unwrap().transcript),
             );
             Ok(())
         })
@@ -87,6 +91,22 @@ fn waiting_and_operator_transitions_do_not_replay_history_or_retain_exited_sessi
         host: None,
     };
     assert!(!only(&waiting).includes(&device, &verifier));
+    let reader = store::Device {
+        principal: principal("bob"),
+        ..device
+    };
+    let permission = Notification {
+        session: only(&waiting).session.clone(),
+        reason: Reason::Permission,
+        excluded: None,
+    };
+    assert!(only(&waiting).includes(&reader, &verifier));
+    assert!(!permission.includes(&reader, &verifier));
+    assert!(
+        devices
+            .iter()
+            .all(|device| permission.includes(device, &verifier))
+    );
     assert!(poll().is_empty());
     fixture.append(&tests::message("assistant response"));
     for text in [
@@ -212,22 +232,22 @@ async fn polling_failure_is_reported_without_any_browser_connection() {
         ]
         .concat()
     };
-    tracker.changes(records());
+    tracker.changes(&records());
     atomic_write(
         late.root.join("001.jsonl"),
         "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"old prompt\"}}\n",
     )
     .unwrap();
     assert!(
-        tracker.changes(records()).is_empty(),
+        tracker.changes(&records()).is_empty(),
         "late history is a baseline"
     );
     for bad in ["not JSON\n", "{\"timestamp\":\"invalid\"}\n"] {
         // A fresh observer proves each failure independently stops only the bad session.
         let mut tracker = Tracker::default();
-        tracker.changes(records());
+        tracker.changes(&records());
         late.append(bad);
-        assert!(tracker.changes(records()).is_empty());
+        assert!(tracker.changes(&records()).is_empty());
         assert!(
             tracker
                 .sessions
@@ -239,7 +259,7 @@ async fn polling_failure_is_reported_without_any_browser_connection() {
         good.append(
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"new prompt\"}}\n",
         );
-        let notifications = tracker.changes(records());
+        let notifications = tracker.changes(&records());
 
         assert_eq!(only(&notifications).session.id, "project:session");
         atomic_write(late.root.join("001.jsonl"), "").unwrap();

@@ -1,5 +1,6 @@
 use crate::store::{self, atomic_write};
 use crate::util::timestamp_id;
+use crate::{wait, watch};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
@@ -32,6 +33,7 @@ pub(super) fn archive_worker_dir(
     fs::create_dir_all(&archive_root)
         .with_context(|| format!("failed to create {archive_root}"))?;
     let archive_dir = archive_root.join(format!("{id}-{}", timestamp_id(&archived_at)));
-    store::move_dir(worker_dir, &archive_dir)?;
+    let _checkin = watch::Checkin::lock(worker_dir)?;
+    wait::with_worker_change(worker_dir, || store::move_dir(worker_dir, &archive_dir))?;
     Ok(archive_dir)
 }

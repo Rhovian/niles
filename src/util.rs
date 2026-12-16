@@ -120,6 +120,38 @@ pub(crate) fn read_dir_utf8_paths(dir: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
     Ok(paths)
 }
 
+pub(crate) fn escape_controls(line: &str) -> String {
+    let mut rendered = String::with_capacity(line.len());
+    for character in line.chars() {
+        if character.is_control() {
+            rendered.extend(character.escape_debug());
+        } else {
+            rendered.push(character);
+        }
+    }
+    rendered
+}
+
+// String::truncate requires a character boundary on Rust 1.89.
+// https://doc.rust-lang.org/1.89.0/std/string/struct.String.html#method.truncate
+pub(crate) fn truncate_utf8(text: &mut String, mut bytes: usize) {
+    bytes = bytes.min(text.len());
+    while !text.is_char_boundary(bytes) {
+        bytes = bytes.saturating_sub(1);
+    }
+    text.truncate(bytes);
+}
+
+pub(crate) fn open_regular_file(path: &Utf8Path) -> Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(|| format!("failed to open {path}"))?;
+    anyhow::ensure!(file.metadata()?.is_file(), "not a regular file: {path}");
+    Ok(file)
+}
+
 /// The file's text, or `None` when there is no file.
 pub(crate) fn read_optional_string(path: &Utf8Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {

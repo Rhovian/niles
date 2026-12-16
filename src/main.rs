@@ -77,7 +77,7 @@ async fn run() -> Result<ExitCode> {
         Some(CommandName::Agent { command }) => worker::agent_status::run(command, &mut output)?,
         Some(CommandName::AgentExit { code }) => agent_window::report_exit(code)?,
         None => projects::explorer::home()?,
-        Some(CommandName::Acp { dir, prompt }) => harness::acp::run(&dir, prompt).await?,
+        Some(CommandName::Acp { dir, prompt }) => harness::acp::run(&dir, prompt, None).await?,
         Some(CommandName::Cancel(args)) => worker::pane::cancel(args.id, &mut output)?,
         Some(CommandName::Approve(args)) => args.run()?,
         Some(CommandName::Resume { id }) => worker::pane::resume(id)?,

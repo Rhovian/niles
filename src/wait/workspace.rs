@@ -13,6 +13,28 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const TAKEOVER_POLL: Duration = Duration::from_millis(100);
+const WAIT_LOCK: &str = "wait.lock";
+
+/// Cursor claims and archives cannot start inside a poll or ACP submission.
+pub(crate) fn with_worker_change<T>(
+    dir: &Utf8Path,
+    change: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let root = dir.parent().context("worker has no parent directory")?;
+    let gate = open_lock_file(&root.join(WAIT_LOCK))?;
+    gate.lock_shared()?;
+    change()
+}
+
+/// Never block the ACP runner behind a workspace operation.
+pub(crate) fn try_delivery_lock(workspace: &Utf8Path) -> Result<Option<File>> {
+    let gate = open_lock_file(&store::workers_dir(workspace)?.join(WAIT_LOCK))?;
+    match gate.try_lock() {
+        Ok(()) => Ok(Some(gate)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(err)) => Err(err.into()),
+    }
+}
 
 /// Replacing the presence inode under a short-lived lock serializes takeover with batch publication.
 struct Registration {
@@ -25,9 +47,8 @@ impl Registration {
     fn start(workspace: &Utf8Path) -> Result<Self> {
         let root = store::workers_dir(workspace)?;
         fs::create_dir_all(&root).with_context(|| format!("failed to create {root}"))?;
-        let path = root.join("wait.lock");
-        let gate = open_lock_file(&path)?;
-        gate.lock()?;
+        let path = root.join(WAIT_LOCK);
+        let _gate = lock_exclusive(&path)?;
         let running = root.join("wait.running");
         // Refuse a planted symlink just as for the workspace and cursor locks.
         drop(open_lock_file(&running)?);
@@ -72,8 +93,7 @@ pub(crate) fn wait(
     let mut targets = BTreeMap::new();
     loop {
         // Serialize takeover with acknowledging and publishing batches.
-        let gate = open_lock_file(&registration.path)?;
-        gate.lock()?;
+        let gate = lock_exclusive(&registration.path)?;
         if !registration.current()? {
             return Ok(Outcome::Superseded);
         }
@@ -116,53 +136,79 @@ fn poll_workers(
         let target = targets
             .entry(worker.id.clone())
             .or_insert_with(|| Target::new(worker.id.clone(), worker.worker_dir.clone()));
-        let path = cursor_path(&target.dir);
-        let mut cursor = match open_lock_file(&path) {
-            Ok(cursor) => cursor,
-            Err(_) if !target.dir.exists() => continue,
-            Err(error) => return Err(error),
-        };
-        // A busy sender owns its old lines. Never hold up takeover on its cursor.
-        match cursor.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => continue,
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-        let persisted = read_cursor(&mut cursor, &path)?;
-        let mut report = target.next_report(persisted)?;
-        if report.is_none()
-            && (target.unreported || persisted == 0)
-            && target.liveness.due(Instant::now())
-        {
-            let health = worker::wait_health(&target.dir, chrono::Utc::now())
-                .with_context(|| format!("failed to probe worker {}", target.id))?;
-            if let Some(detail) = target.liveness.observe(health, Instant::now()) {
-                // Activity probing may have taken time; an actual worker report wins.
-                report = target.next_report(persisted)?;
-                if report.is_none() {
-                    util::append_line(&target.status, &wake::line(WakeKind::Gone, detail))?;
-                    report = target.next_report(persisted)?;
-                }
-            }
-        }
-        if let Some(report) = report
-            && let Some(meta) = worker::meta::read_meta_if_exists(&target.dir)?
-        {
-            let metadata = report.log.metadata()?;
-            let line = render(&format!("{} {}", target.id, report.line));
-            delivered.push((
-                line,
-                Receipt {
-                    id: target.id.clone(),
-                    created_at: meta.created_at,
-                    identity: Identity::from(&metadata),
-                    end: report.end,
-                    reset_from: (persisted > metadata.len()).then_some(persisted),
-                },
-            ));
-        }
+        delivered.extend(poll_worker(target)?);
     }
     Ok(delivered)
+}
+
+/// Run the same zero-timeout poll as wait for an exit marker, without
+/// publishing a batch or advancing a cursor. The pane may outlive the marker.
+pub(crate) fn check_exit(workspace: &Utf8Path, worker: &mut worker::WorkerSnapshot) -> Result<()> {
+    if !worker.wait_running
+        && let Some(exit) = worker.last_answer
+        && exit.kind == WakeKind::Closed
+        && exit.end > worker.delivered()
+        && worker.last_report.is_none_or(|wake| wake.end <= worker.delivered())
+        && let Some(_gate) = try_delivery_lock(workspace)?
+        // Close and respawn may have finished since the watcher's snapshot.
+        && worker::meta::is_current(&worker.worker_dir, worker.generation())?
+        && poll_worker(&mut Target::new(worker.id.clone(), worker.worker_dir.clone()))?.is_some()
+    {
+        worker.refresh_log()?;
+    }
+    Ok(())
+}
+
+fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
+    let path = cursor_path(&target.dir);
+    let mut cursor = match open_lock_file(&path) {
+        Ok(cursor) => cursor,
+        Err(_) if !target.dir.exists() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // Senders lock cursors only under the shared gate. Never hold up takeover on one.
+    match cursor.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    let persisted = read_cursor(&mut cursor, &path)?;
+    let mut report = target.next_report(persisted)?;
+    if report.is_none()
+        && (target.unreported || persisted == 0)
+        && target.liveness.due(Instant::now())
+    {
+        let health = worker::wait_health(&target.dir, chrono::Utc::now())
+            .with_context(|| format!("failed to probe worker {}", target.id))?;
+        if let Some(detail) = target.liveness.observe(health, Instant::now()) {
+            // Activity probing may have taken time; an actual worker report wins.
+            report = target.next_report(persisted)?;
+            if report.is_none() {
+                util::append_line(&target.status, &wake::line(WakeKind::Gone, detail))?;
+                report = target.next_report(persisted)?;
+            }
+        }
+    }
+    if let Some(report) = report
+        && let Some(meta) = worker::meta::read_meta_if_exists(&target.dir)?
+    {
+        let metadata = report.log.metadata()?;
+        let line = render(&format!("{} {}", target.id, report.line));
+        // A concurrent fork can retain this descriptor until exec. Release
+        // the lock before acknowledgement tries to acquire it again.
+        cursor.unlock()?;
+        return Ok(Some((
+            line,
+            Receipt {
+                id: target.id.clone(),
+                created_at: meta.created_at,
+                identity: Identity::from(&metadata),
+                end: report.end,
+                reset_from: (persisted > metadata.len()).then_some(persisted),
+            },
+        )));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -1,6 +1,10 @@
-use super::chat::Lookup;
+use super::chat::{Chat, Input, Lookup};
 use super::oidc::Principal;
 use super::{ApiError, blocking, push};
+use crate::harness::{
+    Harness, Prompt,
+    acp::{Decision, DecisionResult},
+};
 use crate::mux::{self, Target};
 use anyhow::{Result, ensure};
 use axum::Json;
@@ -48,23 +52,36 @@ pub(super) struct Sender {
     pub observer: Arc<push::Observer>,
 }
 
-pub(super) async fn send(
-    lookup: Lookup,
+pub(super) fn send(
+    chat: Option<Chat>,
     Json(message): Json<Message>,
     sender: Option<Sender>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<StatusCode> {
+    let Some(chat) = chat else {
+        return Ok(StatusCode::NOT_FOUND);
+    };
+    let delivery = deliver(chat, message, sender, |target, text| {
+        mux::backend().send_line(target, text)
+    })?;
+    Ok(match delivery {
+        Delivery::Sent => StatusCode::OK,
+        Delivery::PaneUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+    })
+}
+
+pub(super) async fn decide(lookup: Lookup, decision: Decision) -> Result<StatusCode, ApiError> {
     Ok(blocking(move || {
-        let Some(session) = lookup()? else {
+        let Some(chat) = lookup()? else {
             return Ok(StatusCode::NOT_FOUND);
         };
-        Ok(
-            match deliver(session, message, sender, |target, text| {
-                mux::backend().send_line(target, text)
-            })? {
-                Delivery::Sent => StatusCode::OK,
-                Delivery::PaneUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            },
-        )
+        let Some(Input::Runner(runner)) = chat.input()? else {
+            return Ok(StatusCode::CONFLICT);
+        };
+        Ok(match runner.decide(decision)? {
+            DecisionResult::Answered => StatusCode::OK,
+            DecisionResult::Stale => StatusCode::CONFLICT,
+            DecisionResult::UnknownOption => StatusCode::UNPROCESSABLE_ENTITY,
+        })
     })
     .await?)
 }
@@ -76,7 +93,7 @@ pub(super) enum Delivery {
 }
 
 pub(super) fn deliver(
-    session: super::chat::Chat,
+    session: Chat,
     message: Message,
     sender: Option<Sender>,
     paste: impl FnOnce(&Target, &str) -> Result<()>,
@@ -91,18 +108,23 @@ pub(super) fn deliver(
         )),
         _ => None,
     };
-    let Some(pane) = session.target.clone() else {
+    let Some(target) = session.input()? else {
         return Ok(Delivery::PaneUnavailable);
     };
     let receipt = match origin {
         Some((observer, sender)) => Some((
-            observer.prepare(session, &message.text.0, sender)?,
+            observer.prepare(&session, &message.text.0, sender)?,
             observer,
         )),
         None => None,
     };
-    // Publish the receipt before pasting, and release the observer lock during pane I/O.
-    let result = paste(&pane, &message.text.0);
+    // Publish the receipt before delivery and release the observer lock during I/O.
+    let result = match target {
+        Input::Runner(runner) => Harness::negotiate(runner)
+            .and_then(|mut harness| harness.prompt(Prompt(message.text.0)))
+            .map(drop),
+        Input::Pane(pane) => paste(pane, &message.text.0),
+    };
     if result.is_err()
         && let Some((id, observer)) = receipt
     {

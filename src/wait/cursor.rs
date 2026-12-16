@@ -12,11 +12,14 @@ pub(crate) fn cursor_path(dir: &Utf8Path) -> Utf8PathBuf {
 
 /// Presence is separate from the delivery lock so probing cannot replace a wait.
 pub(crate) fn wait_running(workspace: &Utf8Path) -> Result<bool> {
-    let path = store::workers_dir(workspace)?.join("wait.running");
+    locked(&store::workers_dir(workspace)?.join("wait.running"))
+}
+
+pub(crate) fn locked(path: &Utf8Path) -> Result<bool> {
     let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
+        .open(path)
     {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
@@ -40,6 +43,13 @@ pub(crate) fn open_lock_file(path: &Utf8Path) -> Result<File> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .with_context(|| format!("failed to open {path}"))
+}
+
+pub(crate) fn lock_exclusive(path: &Utf8Path) -> Result<File> {
+    let file = open_lock_file(path)?;
+    file.lock()
+        .with_context(|| format!("failed to lock {path}"))?;
+    Ok(file)
 }
 
 pub(super) fn read_cursor(file: &mut File, path: &Utf8Path) -> Result<u64> {

@@ -22,6 +22,8 @@ Run `niles spawn <id> --skill <skill> <task>` as usual. Each worker uses the man
 
 `niles start --keep-skills --mode headless --billing subscription` starts the entry agent in headless mode. The entry agent defaults to native mode.
 
+When a worker reports, Niles starts a turn in the lead's existing ACP session. If the lead is busy, Niles groups the reports still pending when it becomes idle into one prompt. Only reports available through `niles wait` start a turn. Each batch contains at most one wake per worker. The lead runs `niles wait --timeout 0`, handles the batch and repeats with `--ack <token>` until the queue is empty (exit 22) or another wait takes over (exit 11).
+
 Headless mode requires an explicit `subscription` billing declaration in the manifest or on the command line. Niles removes Codex API-key overrides and refuses account identity mismatches. Workers retain permission bypass.
 Claude shares its native login, supports both modes in one workspace, and respects user and project permission restrictions. Pi requires its own login and an explicit `pi:openai/<model>[:thinking]` spec.
 

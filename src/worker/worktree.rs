@@ -21,6 +21,20 @@ pub enum SpawnTree {
     },
 }
 
+impl SpawnTree {
+    pub(super) fn path(&self, workspace: &Utf8Path) -> Result<Utf8PathBuf> {
+        match self {
+            Self::Path(path) => path
+                .canonicalize_utf8()
+                .with_context(|| format!("failed to resolve tree {path}")),
+            Self::Worktree { branch, .. } => {
+                git(workspace, &["check-ref-format", "--branch", branch])?;
+                Ok(root(workspace)?.join(branch))
+            }
+        }
+    }
+}
+
 fn git(workspace: &Utf8Path, args: &[&str]) -> Result<String> {
     let output = util::git_command()
         .args(args)
@@ -79,17 +93,15 @@ fn registered_branch(workspace: &Utf8Path, path: &Utf8Path) -> Result<Option<Str
 
 pub(super) fn create_or_join(
     workspace: &Utf8Path,
+    path: &Utf8Path,
     branch: &str,
     base: Option<&str>,
     config: Option<&WorktreeConfig>,
-) -> Result<(Utf8PathBuf, Lock)> {
-    git(workspace, &["check-ref-format", "--branch", branch])?;
+) -> Result<()> {
     let state = store::paths::project_dir(workspace)?
         .join("worktrees")
         .join(branch);
     fs::create_dir_all(&state).with_context(|| format!("create worktree state {state}"))?;
-    let path = root(workspace)?.join(branch);
-    let lock = Scope::Tree(&path).reserve()?;
     // Git forbids branch components starting with '.', so these files cannot collide with branches.
     let pending = state.join(".pending");
     // A released lock cannot distinguish successful setup from a dead creator.
@@ -102,12 +114,12 @@ pub(super) fn create_or_join(
         );
     }
     let wanted = format!("refs/heads/{branch}");
-    match registered_branch(workspace, &path)? {
+    match registered_branch(workspace, path)? {
         Some(found) if found == wanted => {
             if base.is_some() {
                 bail!("tree for {branch} exists at {path}; omit --base to join it");
             }
-            Ok((path, lock))
+            Ok(())
         }
         Some(found) => bail!("tree at {path} is on {found}, not {wanted}"),
         None => {
@@ -126,7 +138,7 @@ pub(super) fn create_or_join(
             git(workspace, &args)?;
             if let Some(config) = config
                 && let Some(command) = &config.setup
-                && let Err(error) = setup(&path, command, config)
+                && let Err(error) = setup(path, command, config)
             {
                 // A failed creation must not become a reusable tree whose setup never finished.
                 git(workspace, &["worktree", "remove", "--force", path.as_str()])
@@ -137,7 +149,7 @@ pub(super) fn create_or_join(
             }
             fs::remove_file(&pending)
                 .with_context(|| format!("complete worktree creation: remove {pending}"))?;
-            Ok((path, lock))
+            Ok(())
         }
     }
 }

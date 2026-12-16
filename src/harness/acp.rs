@@ -2,13 +2,16 @@ use super::operations::{InputDisposition, PermissionAnswer};
 use super::{Adapter, Capabilities, Prompt, SessionId, Turn};
 use crate::telemetry::transcript::{TextBlock, TextTurn};
 use crate::{agents::SessionConfig, store, util, wake};
-use agent_client_protocol::v1::schema::CreateElicitationResponse;
+use agent_client_protocol::v1::schema::{CreateElicitationResponse, PermissionOptionKind};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use socket2::{Domain, SockAddr, Socket, Type};
 use std::fs;
-use std::io::{ErrorKind, Write};
+#[cfg(feature = "remote")]
+use std::io::Error;
+use std::io::{BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::{
     fs::{DirBuilderExt, MetadataExt},
@@ -19,6 +22,7 @@ use std::time::Duration;
 mod runner;
 mod view;
 pub(crate) use runner::run;
+pub(crate) use view::clean;
 
 #[derive(Serialize, Deserialize)]
 enum Billing {
@@ -37,6 +41,9 @@ struct Config {
 struct State {
     session: Option<SessionId>,
     assignment_submitted: bool,
+    // Runners predating permission queries never publish this flag.
+    #[serde(default)]
+    permission_pending: bool,
     capabilities: Capabilities,
     turn: Turn,
 }
@@ -51,19 +58,20 @@ pub(crate) fn prepare(dir: &Utf8Path, family: &str, mut session: SessionConfig) 
         },
     )
 }
+fn read_state(dir: &Utf8Path) -> Result<Option<State>> {
+    store::read_optional_json(&dir.join("acp-state.json"))
+}
 fn state(dir: &Utf8Path) -> Result<State> {
-    store::read_optional_json(&dir.join("acp-state.json"))?
-        .context("ACP runner has not initialized")
+    read_state(dir)?.context("ACP runner has not initialized")
 }
 pub(crate) fn capabilities(dir: &Utf8Path) -> Result<Capabilities> {
     Ok(state(dir)?.capabilities)
 }
 pub(crate) fn turn(dir: &Utf8Path) -> Result<Option<Turn>> {
-    let state: Option<State> = store::read_optional_json(&dir.join("acp-state.json"))?;
-    Ok(state.map(|state| state.turn))
+    Ok(read_state(dir)?.map(|state| state.turn))
 }
 // Hash state paths because sockaddr_un is limited to 104 bytes on macOS.
-fn socket_dir(dir: &Utf8Path) -> Utf8PathBuf {
+pub(crate) fn socket_dir(dir: &Utf8Path) -> Utf8PathBuf {
     let hash = hex::encode(Sha256::digest(dir.as_str().as_bytes()));
     Utf8PathBuf::from(format!("/tmp/niles-acp-{hash}"))
 }
@@ -86,6 +94,39 @@ fn checked_socket(root: Utf8PathBuf) -> Result<Utf8PathBuf> {
     Ok(root.join("rpc"))
 }
 #[derive(Serialize, Deserialize)]
+pub(crate) struct Permission {
+    // SDK 5.6.1 jsonrpc.rs Responder::id exposes only the reusable wire ID.
+    // Bind remote answers to the particular responder too.
+    pub(crate) instance: String,
+    title: String,
+    options: Vec<Choice>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Choice {
+    #[serde(skip)]
+    id: String,
+    name: String,
+    kind: PermissionOptionKind,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    instance: String,
+    // ACP schema 1.22.0 v1/client.rs and rpc.rs allow unbounded string
+    // IDs. Only the responder handle and option position cross the POST limit.
+    answer: PermissionAnswer<usize>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum DecisionResult {
+    Answered,
+    Stale,
+    UnknownOption,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "lowercase")]
 enum Control {
     Prompt(String),
@@ -95,53 +136,94 @@ enum Control {
         answer: CreateElicitationResponse,
     },
     Resume(SessionId),
+    Permissions,
+    Decide(Decision),
     Permission {
         id: String,
         answer: PermissionAnswer,
     },
 }
-pub(crate) struct Headless<'a> {
-    dir: &'a Utf8Path,
+pub(crate) struct Headless {
+    capabilities: Capabilities,
     connection: UnixStream,
 }
-impl Headless<'_> {
-    pub(crate) fn connect(dir: &Utf8Path) -> Result<Headless<'_>> {
+impl Headless {
+    pub(crate) fn connect(dir: &Utf8Path) -> Result<Self> {
         let path = checked_socket(socket_dir(dir))
             .context("headless runner is not reachable; use niles resume")?;
-        Ok(Headless {
-            dir,
-            connection: UnixStream::connect(path)
-                .context("headless runner is not reachable; use niles resume")?,
+        let capabilities = capabilities(dir)?;
+        // Never block on the listener: refuse a full backlog, then use the normal
+        // timeouts for the request. std has no nonblocking connect:
+        // https://doc.rust-lang.org/1.89.0/std/os/unix/net/struct.UnixStream.html
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket
+            .connect(&SockAddr::unix(path)?)
+            .context("headless runner is not reachable; use niles resume")?;
+        socket.set_nonblocking(false)?;
+        Ok(Self {
+            capabilities,
+            connection: socket.into(),
         })
     }
-    fn request(&mut self, command: Control) -> Result<InputDisposition> {
+    #[cfg(feature = "remote")]
+    pub(crate) fn live(dir: &Utf8Path) -> Result<Option<Self>> {
+        // A killed runner can leave RequiresAction and a stale socket behind.
+        match Self::connect(dir) {
+            Ok(runner) => Ok(Some(runner)),
+            Err(err) => match err.downcast_ref::<Error>().map(Error::kind) {
+                Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => Ok(None),
+                _ => Err(err),
+            },
+        }
+    }
+    #[cfg(feature = "remote")]
+    pub(crate) fn decide(mut self, decision: Decision) -> Result<DecisionResult> {
+        self.request(Control::Decide(decision))
+    }
+    fn request<T: DeserializeOwned>(&mut self, command: Control) -> Result<T> {
         self.connection
             .set_write_timeout(Some(Duration::from_secs(10)))?;
         self.connection
             .set_read_timeout(Some(Duration::from_secs(10)))?;
         serde_json::to_writer(&mut self.connection, &command)?;
         self.connection.shutdown(Shutdown::Write)?;
-        let reply: Result<InputDisposition, String> = serde_json::from_reader(&mut self.connection)
-            .context("headless control reply not confirmed (10s deadline); operation may still be pending")?;
+        let reply: Result<T, String> = serde_json::from_reader(BufReader::new(
+            &mut self.connection,
+        ))
+        .context(
+            "headless control reply not confirmed (10s deadline); operation may still be pending",
+        )?;
         reply.map_err(anyhow::Error::msg)
     }
 }
-impl Adapter for Headless<'_> {
+#[cfg(feature = "remote")]
+pub(crate) fn permissions(dir: &Utf8Path) -> Result<Vec<Permission>> {
+    if read_state(dir)?.is_some_and(|state| state.permission_pending)
+        && let Some(mut runner) = Headless::live(dir)?
+    {
+        return runner.request(Control::Permissions);
+    }
+    Ok(Vec::new())
+}
+
+impl Adapter for Headless {
     fn negotiate(&mut self) -> Result<Capabilities> {
-        Ok(state(self.dir)?.capabilities)
+        Ok(self.capabilities)
     }
     fn prompt(&mut self, prompt: Prompt) -> Result<InputDisposition> {
         self.request(Control::Prompt(prompt.0))
     }
 
     fn cancel(&mut self) -> Result<()> {
-        self.request(Control::Cancel).map(drop)
+        self.request::<InputDisposition>(Control::Cancel).map(drop)
     }
     fn resume(&mut self, session: &SessionId) -> Result<()> {
-        self.request(Control::Resume(session.clone())).map(drop)
+        self.request::<InputDisposition>(Control::Resume(session.clone()))
+            .map(drop)
     }
     fn answer_permission(&mut self, request: &str, answer: PermissionAnswer) -> Result<()> {
-        self.request(Control::Permission {
+        self.request::<InputDisposition>(Control::Permission {
             id: request.into(),
             answer,
         })
@@ -160,6 +242,10 @@ pub(crate) fn peek(dir: &Utf8Path, count: usize, output: &mut dyn Write) -> Resu
             Ok(match turn.content {
                 TextBlock::Text { text } => text,
                 TextBlock::ToolUse { name, input } => format!("[tool] {name}: {input}"),
+                TextBlock::CommandOutcome { title, failed } => {
+                    let status = if failed { "failed" } else { "completed" };
+                    format!("[command {status}] {title}")
+                }
             })
         })
         .collect::<Result<Vec<_>>>()?

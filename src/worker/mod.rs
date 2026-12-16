@@ -12,6 +12,7 @@ pub(crate) mod agent_status;
 mod archive;
 mod close;
 mod gates;
+mod handoff;
 mod list;
 pub(crate) mod meta;
 pub(crate) mod pane;
@@ -153,14 +154,8 @@ pub(crate) struct ChatTarget {
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn chat_target(
-    project: &camino::Utf8Path,
-    id: &str,
-) -> anyhow::Result<Option<ChatTarget>> {
-    let Some(dir) = location(project, id)? else {
-        return Ok(None);
-    };
-    let Some(meta) = meta::read_meta_if_exists(&dir)? else {
+pub(crate) fn chat_target(dir: &camino::Utf8Path) -> anyhow::Result<Option<ChatTarget>> {
+    let Some(meta) = meta::read_meta_if_exists(dir)? else {
         return Ok(None);
     };
     let window = match resolve::window_state(&meta) {
