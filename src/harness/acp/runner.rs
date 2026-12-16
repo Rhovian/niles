@@ -50,24 +50,18 @@ pub(crate) async fn run(
     let mut profile = agents::profile_for(&config.family)
         .and_then(|profile| profile.acp)
         .context("no qualified ACP adapter")?;
-    let plan_label = match &config.billing {
-        Billing::Subscription => profile.subscription,
-        Billing::Gateway { agent, route } => {
-            route.authorize(agent)?;
-            profile.auth = agents::AuthSource::Gateway;
-            if let Some((target, key)) = profile.adapter.credential(route) {
-                config
-                    .session
-                    .env
-                    .push((target.into(), gateway::Route::key(key)?));
-            }
-            match route.billing {
-                gateway::Billing::Subscription => "gateway Subscription",
-                gateway::Billing::ApiKey => "gateway ApiKey",
-            }
+    let adapter_binary = profile.binary;
+    if let Billing::Gateway { agent, route } = &config.billing {
+        route.authorize(agent)?;
+        profile.auth = agents::AuthSource::Gateway;
+        if let Some((target, key)) = profile.adapter.credential(route) {
+            config
+                .session
+                .env
+                .push((target.into(), gateway::Route::key(key)?));
         }
-    };
-    println!("Headless ACP · {} · billing: {plan_label}", profile.binary);
+    }
+    println!("Headless ACP · {adapter_binary}");
     // SDK 5.6.1 acp_agent.rs exposes env setters, not removals. env -u runs
     // after those setters, so retain the gateway's explicit launch values.
     let removals = profile
@@ -84,7 +78,7 @@ pub(crate) async fn run(
     let agent = sdk::AcpAgent::new(
         sdk::AcpAgentConfig::new("env")
             .args(removals)
-            .arg(profile.binary)
+            .arg(adapter_binary)
             .envs(config.session.env.clone()),
     );
     let (events, incoming) = mpsc::unbounded_channel();

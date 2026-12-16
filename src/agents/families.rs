@@ -14,7 +14,6 @@ mod launch;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AcpProfile {
     pub(crate) binary: &'static str,
-    pub(crate) subscription: &'static str,
     pub(crate) auth: AuthSource,
     pub(crate) adapter: AcpAdapter,
     pub(crate) remove_env: &'static [&'static str],
@@ -99,7 +98,6 @@ const PROFILES: &[AgentProfile] = &[
         acp: Some(AcpProfile {
             binary: "codex-acp",
             adapter: AcpAdapter::Codex,
-            subscription: "ChatGPT subscription",
             auth: AuthSource::Notification("account"),
             remove_env: &[
                 "CODEX_API_KEY",
@@ -156,7 +154,6 @@ const PROFILES: &[AgentProfile] = &[
         acp: Some(AcpProfile {
             binary: "claude-agent-acp",
             adapter: AcpAdapter::Claude,
-            subscription: "Claude.ai subscription",
             auth: AuthSource::Notification("account"),
             remove_env: &[
                 "ANTHROPIC_API_KEY",
@@ -199,7 +196,6 @@ const PROFILES: &[AgentProfile] = &[
         acp: Some(AcpProfile {
             binary: "pi-acp",
             adapter: AcpAdapter::Pi,
-            subscription: "ChatGPT subscription (pi openai OAuth)",
             auth: AuthSource::Command(Readiness {
                 binary: "pi",
                 args: &["auth", "check", "--provider", "openai", "--json"],
