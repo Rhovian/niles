@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8Path;
 use ratatui::style::Style;
 use serde::{Deserialize, Serialize};
-use std::{env, fmt, sync::OnceLock, time::Duration};
+use std::{env, fmt, iter, sync::OnceLock, time::Duration};
 
 pub(crate) mod send;
 mod target;
@@ -80,7 +80,7 @@ pub(crate) fn environment() -> impl Iterator<Item = (&'static str, &'static str)
         .herdr
         .as_ref()
         .map(|server| ("HERDR_SOCKET_PATH", server.socket.as_str()));
-    std::iter::once(("NILES_BACKEND", backend().binary())).chain(socket)
+    iter::once(("NILES_BACKEND", backend().binary())).chain(socket)
 }
 
 #[derive(Clone, Copy, PartialEq)]
