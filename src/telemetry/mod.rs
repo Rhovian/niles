@@ -1,12 +1,13 @@
 use crate::harness::acp;
-use crate::util;
+use crate::{util, wake};
 use agent_client_protocol::v1::schema;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use zstd::stream;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use zstd::stream::read::Decoder;
 
 mod activity;
 mod buckets;
@@ -15,13 +16,6 @@ mod claude;
 mod codex;
 mod pi;
 mod processes;
-#[cfg_attr(
-    all(not(test), not(feature = "remote")),
-    expect(
-        dead_code,
-        reason = "remote transcript consumer is implemented in #315"
-    )
-)]
 pub(crate) mod transcript;
 
 pub(crate) use crate::harness::{SessionFailure, StopReason, Turn, TurnState};
@@ -202,7 +196,7 @@ fn read_acp_usage(dir: &Utf8Path) -> Result<Option<Usage>> {
         return Ok(None);
     };
     let mut usage = Usage::default();
-    for (_, line) in crate::wake::complete_lines(body.as_bytes()) {
+    for (_, line) in wake::complete_lines(body.as_bytes()) {
         if line.is_empty() {
             continue;
         }
@@ -225,18 +219,32 @@ fn read_acp_usage(dir: &Utf8Path) -> Result<Option<Usage>> {
     Ok(usage.last_turn_at.map(|_| usage))
 }
 
+fn transcript_stream<'a>(path: &Utf8Path, file: &'a File) -> Result<Box<dyn BufRead + 'a>> {
+    if path.as_str().ends_with(".jsonl.zst") {
+        // The decoder consumes concatenated frames by default.
+        // https://docs.rs/zstd/0.14.5/zstd/stream/read/struct.Decoder.html
+        Ok(Box::new(BufReader::new(Decoder::new(file)?)))
+    } else {
+        Ok(Box::new(BufReader::new(file)))
+    }
+}
+
 fn read_transcript(path: &Utf8Path) -> Result<String> {
-    (|| -> Result<String> {
-        if path.as_str().ends_with(".jsonl.zst") {
-            let file = File::open(path)?;
-            // decode_all handles concatenated frames as well as single-frame rollouts:
-            // https://docs.rs/zstd/0.13.3/zstd/stream/fn.decode_all.html
-            Ok(String::from_utf8(stream::decode_all(file)?)?)
-        } else {
-            Ok(fs::read_to_string(path)?)
-        }
-    })()
-    .with_context(|| format!("read {path}"))
+    let file = util::open_regular_file(path)?;
+    finish_transcript(transcript_stream(path, &file)?, Vec::new())
+        .with_context(|| format!("read {path}"))
+}
+
+fn finish_transcript(mut stream: impl Read, mut bytes: Vec<u8>) -> Result<String> {
+    stream.read_to_end(&mut bytes)?;
+    // The append in progress can end inside a multibyte character.
+    bytes.truncate(
+        bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i.saturating_add(1)),
+    );
+    Ok(String::from_utf8(bytes)?)
 }
 
 /// No usage and no turn evidence: the shared resolver reports the session as Unknown, so a

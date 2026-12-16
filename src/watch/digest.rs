@@ -1,6 +1,7 @@
 //! Pending lead messages share one delivery and landing-only commit path.
 
-use super::checkin::Checkin;
+use super::checkin::{Checkin, PlannedCheckin};
+use super::decide::Position;
 use crate::telemetry::SessionState;
 use crate::wake::WakeKind;
 use camino::Utf8PathBuf;
@@ -15,13 +16,13 @@ pub(crate) enum Item {
     Reported {
         id: String,
         kind: WakeKind,
-        log_len: u64,
+        position: Position,
     },
     Checkin {
         id: String,
         worker_dir: Utf8PathBuf,
         state: Option<SessionState>,
-        planned: Checkin,
+        planned: PlannedCheckin,
         next: Option<Checkin>,
     },
 }
@@ -85,7 +86,7 @@ mod tests {
             let item = Item::Reported {
                 id: "w1".to_owned(),
                 kind,
-                log_len: 4,
+                position: Position::default(),
             };
             assert_eq!(
                 parse_reports(&text(slice::from_ref(&item))).collect::<Vec<_>>(),

@@ -1,3 +1,4 @@
+use crate::agents::gateway::Route;
 use crate::skills::SkillName;
 use crate::store;
 use crate::telemetry::SessionLink;
@@ -24,7 +25,7 @@ pub(crate) struct WorkerMeta {
     pub(super) on_stage: Vec<SkillName>,
     pub(crate) agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) route: Option<crate::agents::gateway::Route>,
+    pub(crate) route: Option<Route>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agent_family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +71,10 @@ pub(super) fn read_meta(worker_dir: &Utf8Path) -> Result<WorkerMeta> {
 pub(crate) fn read_meta_if_exists(worker_dir: &Utf8Path) -> Result<Option<WorkerMeta>> {
     let path = meta_path(worker_dir);
     store::read_optional_json(&path)
+}
+
+pub(crate) fn is_current(dir: &Utf8Path, generation: Option<DateTime<Utc>>) -> Result<bool> {
+    Ok(read_meta_if_exists(dir)?.is_some_and(|meta| Some(meta.created_at) == generation))
 }
 
 pub(super) fn meta_path(worker_dir: &Utf8Path) -> Utf8PathBuf {

@@ -22,6 +22,8 @@ Run `niles spawn <id> --skill <skill> <task>` as usual. Each worker uses the man
 
 `niles start --keep-skills --mode headless --billing subscription` starts the entry agent in headless mode. The entry agent defaults to native mode.
 
+When a worker reports, Niles starts a turn in the lead's existing ACP session. If the lead is busy, Niles groups the reports still pending when it becomes idle into one prompt. Only reports available through `niles wait` start a turn. Each batch contains at most one wake per worker. The lead runs `niles wait --timeout 0`, handles the batch and repeats with `--ack <token>` until the queue is empty (exit 22) or another wait takes over (exit 11).
+
 For a [gateway route](configuration.md#gateway-routes), declare the same billing as the route.
 For example, use `--mode headless --billing api-key` or `workers: {mode: headless, billing: api-key}`.
 The gateway owns upstream authentication. Niles can verify agreement with your route declaration

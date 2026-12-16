@@ -84,7 +84,7 @@ impl Receipt {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error).with_context(|| format!("failed to open {path}")),
         };
-        // Match polling: a sender holding the cursor must not block workspace takeover.
+        // Match polling: a cursor must never block workspace takeover.
         match cursor.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok(()),

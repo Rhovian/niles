@@ -3,6 +3,7 @@ use crate::config::user::{
     Access::{Operate, Read},
     FileWeb,
 };
+use crate::harness::acp::Decision;
 use crate::projects::navigation::{self, Project};
 use crate::projects::status::ForegroundSession;
 use crate::projects::telemetry;
@@ -41,7 +42,7 @@ mod tests;
 const API_VERSION: u32 = 1;
 const SUBSCRIPTION_BODY_BYTES: usize = 4096;
 const POLL: Duration = Duration::from_secs(1);
-type Source = Arc<dyn Fn() -> Result<Vec<ForegroundSession>> + Send + Sync>;
+type Source = Arc<dyn Fn() -> Result<navigation::PushSessions> + Send + Sync>;
 type Collection<T> = Arc<dyn Fn(&dyn Fn(&str) -> bool) -> Result<Vec<T>> + Send + Sync>;
 
 #[derive(Clone)]
@@ -188,11 +189,19 @@ fn router(state: AppState, auth: Auth) -> Router {
             "/api/projects/{project}/workers/{id}/message",
             post(worker_message).layer(DefaultBodyLimit::max(message::MAX_BODY_BYTES)),
         )
+        .route(
+            "/api/projects/{project}/workers/{id}/permission",
+            post(worker_permission).layer(DefaultBodyLimit::max(message::MAX_BODY_BYTES)),
+        )
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}/events", get(events))
         .route(
             "/api/sessions/{id}/message",
             post(lead_message).layer(DefaultBodyLimit::max(message::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/sessions/{id}/permission",
+            post(lead_permission).layer(DefaultBodyLimit::max(message::MAX_BODY_BYTES)),
         )
         .with_state(state)
         .layer(middleware::from_fn_with_state(auth.clone(), authenticate))
@@ -263,10 +272,10 @@ async fn events(
     Path(id): Path<String>,
     Extension(grants): Extension<Arc<Grants>>,
 ) -> Result<Response, ApiError> {
-    let expires = grants.expires;
+    let access = grants.clone();
     stream(
-        chat::lead(state.source, id, move |name| grants.allows(name, Read)),
-        expires,
+        chat::lead(state.source, id, move |name| access.allows(name, Read)),
+        grants,
     )
     .await
 }
@@ -278,7 +287,7 @@ async fn worker_events(
     if !grants.allows(&project, Read) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    stream(chat::worker(project, id), grants.expires).await
+    stream(chat::worker(project, id), grants).await
 }
 
 async fn lead_message(
@@ -291,12 +300,10 @@ async fn lead_message(
         principal: grants.principal.clone(),
         observer: state.push_observer,
     });
-    message::send(
-        chat::lead(state.source, id, move |name| grants.allows(name, Operate)),
-        message,
-        sender,
-    )
-    .await
+    let lookup = chat::lead(state.source, id, move |name| grants.allows(name, Operate));
+    blocking(move || message::send(lookup()?, message, sender))
+        .await
+        .map_err(Into::into)
 }
 async fn worker_message(
     Path((project, id)): Path<(String, String)>,
@@ -306,9 +313,38 @@ async fn worker_message(
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN);
     }
-    message::send(chat::worker(project, id), message, None).await
+    blocking(move || {
+        chat::with_worker_input(&project, &id, |chat| message::send(chat, message, None))
+    })
+    .await
+    .map_err(Into::into)
 }
-async fn stream(lookup: chat::Lookup, expires: u64) -> Result<Response, ApiError> {
+async fn lead_permission(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Extension(grants): Extension<Arc<Grants>>,
+    Json(decision): Json<Decision>,
+) -> Result<StatusCode, ApiError> {
+    message::decide(
+        chat::lead(state.source, id, move |name| grants.allows(name, Operate)),
+        decision,
+    )
+    .await
+}
+
+async fn worker_permission(
+    Path((project, id)): Path<(String, String)>,
+    Extension(grants): Extension<Arc<Grants>>,
+    Json(decision): Json<Decision>,
+) -> Result<StatusCode, ApiError> {
+    if !grants.allows(&project, Operate) {
+        return Ok(StatusCode::FORBIDDEN);
+    }
+    message::decide(chat::worker(project, id), decision).await
+}
+
+async fn stream(lookup: chat::Lookup, grants: Arc<Grants>) -> Result<Response, ApiError> {
+    let expires = grants.expires;
     let elapsed = SystemTime::UNIX_EPOCH
         .elapsed()
         .context("read stream expiry clock")?;
@@ -320,7 +356,12 @@ async fn stream(lookup: chat::Lookup, expires: u64) -> Result<Response, ApiError
         .checked_add(lifetime)
         .context("stream expiry exceeds clock range")?;
     let initial_lookup = lookup.clone();
-    let initial = blocking(move || initial_lookup()?.map(feed::Feed::open).transpose()).await?;
+    let initial = blocking(move || {
+        initial_lookup()?
+            .map(|chat| feed::Feed::web(chat, &grants))
+            .transpose()
+    })
+    .await?;
     let Some((feed, snapshot)) = initial else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };

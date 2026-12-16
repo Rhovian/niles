@@ -80,14 +80,14 @@ impl Device {
             && DeviceId::from_endpoint(&self.subscription.0.endpoint) == sender.device
     }
 
-    pub(super) fn topic(&self, session: &super::Session) -> Result<String> {
+    pub(super) fn topic(&self, session: &super::Destination) -> Result<String> {
         let identity = serde_json::to_vec(&(self.host.as_ref().map(|host| &host.id), &session.id))?;
         Ok(URL_SAFE_NO_PAD.encode(&sha::sha256(&identity)[..24]))
     }
 
     pub(super) fn payload(
         &self,
-        session: &super::Session,
+        session: &super::Destination,
         reason: super::Reason,
     ) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&serde_json::json!({

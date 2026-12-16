@@ -1,16 +1,19 @@
 use super::support::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::io::{Read, Write, pipe};
+use std::net::Shutdown;
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod lead;
+
 pub(super) const PEER: &str = include_str!("acp.py");
 struct Running(Child);
 impl Running {
-    fn start(command: &mut Command) -> Self {
+    fn spawn(command: &mut Command) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::null());
         Self(command.spawn().unwrap())
     }
@@ -27,7 +30,7 @@ pub(super) fn rejected_restart(env: &TestEnv, dir: &Path) {
 }
 
 pub(super) fn gateway_turn(env: &TestEnv, dir: &Path) {
-    let mut child = Running::start(
+    let mut child = Running::spawn(
         env.niles(&env.root, &["acp", dir.to_str().unwrap(), "go"])
             .env("PEER_AUTH", "api_key")
             .env("NILES_TEST_KEY", "secret-value"),
@@ -54,18 +57,24 @@ pub(super) fn assert_job_tokens(env: &TestEnv, counts: [u64; 4]) {
     }
 }
 
-fn observed(dir: &Path, predicate: impl Fn(&Value) -> bool) -> Value {
+fn wait_until<T>(path: &Path, ready: impl Fn() -> Option<T>) -> T {
     let until = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
     loop {
-        if let Ok(bytes) = fs::read(dir.join("acp-state.json")) {
-            let state: Value = serde_json::from_slice(&bytes).unwrap();
-            if predicate(&state) {
-                return state;
-            }
+        if let Some(result) = ready() {
+            return result;
         }
-        assert!(Instant::now() < until, "runner state timed out at {dir:?}");
+        assert!(Instant::now() < until, "timed out at {path:?}");
         thread::sleep(Duration::from_millis(10));
     }
+}
+fn observed(dir: &Path, predicate: impl Fn(&Value) -> bool) {
+    let path = dir.join("acp-state.json");
+    wait_until(&path, || {
+        (path.exists() && predicate(&read_json(&path))).then_some(())
+    });
+}
+fn wait_for_turn(dir: &Path, expected: Value) {
+    observed(dir, |s| s.pointer("/turn/state") == Some(&expected));
 }
 fn fixture(label: &str, family: &str, route: Option<&str>) -> (TestEnv, PathBuf) {
     let spec = if family == "pi" {
@@ -159,24 +168,17 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
     fs::set_permissions(&socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
     // An unsubmitted conversation may not be durable; retry the launch and its
     // assignment, rather than loading it as an already dispatched conversation.
-    let mut state: Value =
-        serde_json::from_slice(&fs::read(dir.join("acp-state.json")).unwrap()).unwrap();
-    *state.get_mut("session").unwrap() = json!("conversation-533");
-    *state.get_mut("assignment_submitted").unwrap() = json!(false);
-    atomic_write(
-        dir.join("acp-state.json"),
-        serde_json::to_vec(&state).unwrap(),
-    )
-    .unwrap();
+    edit_json(dir.join("acp-state.json"), |state| {
+        *state.get_mut("session").unwrap() = json!("conversation-533");
+        *state.get_mut("assignment_submitted").unwrap() = json!(false);
+    });
 
-    let mut child = Running::start(
+    let mut child = Running::spawn(
         env.niles(&env.root, &["acp", dir.to_str().unwrap(), "approval"])
             .env("NILES_TEST_KEY", "first")
             .env("ANTHROPIC_API_KEY", "must-not-reach-adapter"),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state") == Some(&json!("RequiresAction"))
-    });
+    wait_for_turn(&dir, json!("RequiresAction"));
     // The state is visible before the wake is appended. An answer from the runner
     // confirms it finished handling the request, and a bad option leaves it pending.
     assert_failure_contains(
@@ -196,6 +198,13 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         1
     );
     let _partial_client = UnixStream::connect(socket_dir.join("rpc")).unwrap();
+    let mut stalled = UnixStream::connect(socket_dir.join("rpc")).unwrap();
+    stalled.write_all(br#"{"method":"permissions"}"#).unwrap();
+    stalled.shutdown(Shutdown::Write).unwrap();
+    stalled
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stalled.read_exact(&mut [0]).unwrap();
     let approval_started = Instant::now();
     assert_command_success("approval", &env.run(&["approve", "job", "100", "yes"]));
     observed(&dir, |state| {
@@ -213,32 +222,32 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         approval_started.elapsed() < Duration::from_secs(5),
         "a partial socket client stalled approval"
     );
+    drop(stalled);
     fs::OpenOptions::new()
         .append(true)
         .open(journal)
         .unwrap()
         .write_all(b"[\"partial")
         .unwrap();
-    let turns: Vec<Value> = fs::read_to_string(dir.join("transcript.jsonl"))
+    let turns: Vec<_> = fs::read_to_string(dir.join("transcript.jsonl"))
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let text: Vec<_> = turns
-        .iter()
-        .filter(|turn| turn.pointer("/content/type") == Some(&json!("text")))
-        .map(|turn| {
-            (
-                turn.get("role").unwrap(),
-                turn.pointer("/content/text").unwrap(),
-            )
+        .map(|line| {
+            let turn: Value = serde_json::from_str(line).unwrap();
+            json!([json_field(&turn, "/role"), json_field(&turn, "/content")])
         })
         .collect();
     assert_eq!(
-        text,
-        vec![
-            (&json!("user"), &json!("approval")),
-            (&json!("assistant"), &json!("APPROVED"))
+        turns,
+        [
+            json!(["user",{"type":"text","text":"approval"}]),
+            json!(["assistant",{"type":"tool_use","name":"Shell","input":null}]),
+            json!(["assistant",{"type":"tool_use","name":"make","input":null}]),
+            json!(["assistant",{"type":"tool_use","name":"lint","input":null}]),
+            json!(["assistant",{"type":"command_outcome","title":"make","failed":false}]),
+            json!(["assistant",{"type":"command_outcome","title":"cargo test","failed":true}]),
+            json!(["assistant",{"type":"command_outcome","title":"lint","failed":false}]),
+            json!(["assistant",{"type":"text","text":"~~~\nhidden\n~~~\nAPPROVED"}]),
         ]
     );
     for answer in [true, false] {
@@ -246,24 +255,18 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
             "question",
             &env.run(&["send", "job", "--checkin", "off", "question"]),
         );
-        observed(&dir, |s| {
-            s.pointer("/turn/state") == Some(&json!("RequiresAction"))
-        });
+        wait_for_turn(&dir, json!("RequiresAction"));
         if answer {
             writeln!(
                 child.0.stdin.as_mut().unwrap(),
                 ":answer 103 {{\"action\":\"accept\",\"content\":{{\"color\":\"Blue\"}}}}"
             )
             .unwrap();
-            observed(&dir, |s| {
-                s.pointer("/turn/state/Idle") == Some(&json!("EndTurn"))
-            });
+            wait_for_turn(&dir, json!({"Idle": "EndTurn"}));
             assert!(stdout_of(&env.run(&["peek", "job"])).contains("BLUE"));
         } else {
             assert_command_success("cancel question", &env.run(&["cancel", "job"]));
-            observed(&dir, |s| {
-                s.pointer("/turn/state/Idle") == Some(&json!("Cancelled"))
-            });
+            wait_for_turn(&dir, json!({"Idle": "Cancelled"}));
         }
     }
     assert_job_tokens(&env, [9, 5, 3, 2]);
@@ -271,27 +274,24 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         "pending turn",
         &env.run(&["send", "job", "--checkin", "off", "approval"]),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state") == Some(&json!("RequiresAction"))
-    });
+    wait_for_turn(&dir, json!("RequiresAction"));
     assert_command_success("cancel permission", &env.run(&["cancel", "job"]));
-    observed(&dir, |s| {
-        s.pointer("/turn/state/Idle") == Some(&json!("Cancelled"))
-    });
+    wait_for_turn(&dir, json!({"Idle": "Cancelled"}));
     assert_command_success(
         "send",
         &env.run(&["send", "job", "--checkin", "off", "hold"]),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state") == Some(&json!("Running"))
-    });
+    wait_for_turn(&dir, json!("Running"));
     let queued = env.run(&["send", "job", "--checkin", "off", "queued"]);
     assert_command_success("queue", &queued);
     assert!(stderr_of(&queued).contains("queued:"));
+    // Once queued, the check-in must survive failure to print the confirmation.
+    let (_, writer) = pipe().unwrap();
+    let mut send = env.niles(&env.root, &["send", "job", "queued"]);
+    assert!(!send.stderr(writer).status().unwrap().success());
+    assert!(dir.join("checkin").exists());
     assert_command_success("cancel", &env.run(&["cancel", "job"]));
-    observed(&dir, |s| {
-        s.pointer("/turn/state/Idle") == Some(&json!("Cancelled"))
-    });
+    wait_for_turn(&dir, json!({"Idle": "Cancelled"}));
     assert_command_success("resume", &env.run(&["resume", "job"]));
     let peek = env.run(&["peek", "job", "--lines", "0"]);
     assert_command_success("peek", &peek);
@@ -313,7 +313,7 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
     env.routes("claude:sonnet: {via: http://127.0.0.1:0, key_env: NILES_TEST_KEY}");
     rejected_restart(&env, &dir);
     env.routes(&original);
-    let _resumed = Running::start(
+    let _resumed = Running::spawn(
         env.niles(
             &env.root,
             &["acp", dir.to_str().unwrap(), "must-not-repeat-original"],
@@ -321,9 +321,7 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         .env("NILES_TEST_KEY", "rotated")
         .env("EXPECT_GATEWAY", &via),
     );
-    observed(&dir, |s| {
-        s.pointer("/turn/state/Idle") == Some(&json!("EndTurn"))
-    });
+    wait_for_turn(&dir, json!({"Idle": "EndTurn"}));
     let calls = fs::read_to_string(env.root.join("peer.log")).unwrap();
     assert_eq!(calls.matches("session/new").count(), 1);
     assert_eq!(calls.matches("session/load").count(), 2);
@@ -376,6 +374,11 @@ fn headless_rejects_an_authentication_identity_that_disagrees_with_billing() {
         ("pi", "binary-missing"),
     ] {
         let (env, dir) = fixture("headless-billing", family, None);
+        if family == "codex" {
+            edit_json(dir.join("acp.json"), |config| {
+                config.as_object_mut().unwrap().remove("billing").unwrap();
+            });
+        }
         if family == "pi" && identity == "api_key" {
             let auth = env.home.join(".pi/agent/auth.json");
             fs::create_dir_all(auth.parent().unwrap()).unwrap();

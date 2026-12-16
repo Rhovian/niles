@@ -34,7 +34,7 @@ pub(crate) struct WorkerSnapshot {
     /// Byte length of `log`. Report detection keys on the length rather than the state word, so
     /// `done:` → follow-up → `done:` counts as two reports.
     pub(crate) log_len: u64,
-    pub(crate) last_actionable: Option<ActionableWake>,
+    pub(crate) last_report: Option<ActionableWake>,
     pub(crate) last_answer: Option<ActionableWake>,
     /// The wake cursor: how far `niles wait` has delivered. No cursor means no wait has ever
     /// consumed a line, which is position zero.
@@ -46,6 +46,10 @@ pub(crate) struct WorkerSnapshot {
 }
 
 impl WorkerSnapshot {
+    pub(crate) fn generation(&self) -> Option<DateTime<Utc>> {
+        self.meta.as_ref().map(|meta| meta.created_at)
+    }
+
     /// Snapshots a worker's status log. The display fields are the reader's to fill.
     pub(crate) fn new(id: String, worker_dir: Utf8PathBuf, log: Option<Vec<u8>>) -> Self {
         let mut snapshot = Self {
@@ -55,7 +59,7 @@ impl WorkerSnapshot {
             read_error: None,
             log: None,
             log_len: 0,
-            last_actionable: None,
+            last_report: None,
             last_answer: None,
             cursor: 0,
             published_end: 0,
@@ -79,8 +83,7 @@ impl WorkerSnapshot {
 
     fn set_log(&mut self, log: Option<Vec<u8>>) {
         self.log_len = log.as_ref().map_or(0, |log| log.len() as u64);
-        (self.last_actionable, self.last_answer) =
-            log.as_deref().map_or((None, None), last_actionable_wakes);
+        (self.last_report, self.last_answer) = log.as_deref().map_or((None, None), last_wakes);
         self.log = log;
     }
 
@@ -199,20 +202,22 @@ pub(super) fn status_log(worker_dir: &Utf8Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// The last actionable line in the log, complete lines only.
-///
-/// A trailing partial line is still being written, so it stays for the next poll.
-fn last_actionable_wakes(log: &[u8]) -> (Option<ActionableWake>, Option<ActionableWake>) {
+/// Exit markers answer check-ins but wait skips them. Attention needs a lead
+/// turn but does not answer an assignment.
+fn last_wakes(log: &[u8]) -> (Option<ActionableWake>, Option<ActionableWake>) {
     let mut found = None;
     let mut answer = None;
     for (end, line) in wake::complete_lines(log) {
         if let Some(kind) = WakeKind::actionable(&line) {
-            found = Some(ActionableWake {
+            let wake = Some(ActionableWake {
                 end: end as u64,
                 kind,
             });
+            if kind != WakeKind::Closed {
+                found = wake;
+            }
             if kind != WakeKind::Attention {
-                answer = found;
+                answer = wake;
             }
         }
     }
@@ -237,7 +242,7 @@ mod tests {
         assert_eq!(snapshot("impl", "working: café\n").log_len, 15);
         let empty = WorkerSnapshot::new("impl".to_owned(), Utf8PathBuf::from("/w"), None);
         assert_eq!(empty.log_len, 0);
-        assert_eq!(empty.last_actionable, None);
+        assert_eq!(empty.last_report, None);
         assert_eq!(empty.last_status_line(), None);
     }
 
@@ -250,13 +255,17 @@ mod tests {
             ),
             ("done: shipped\r\n", Some((WakeKind::Done, 15))),
             ("done: shipped", None),
-            ("done: shipped\n", Some((WakeKind::Done, 14))),
+            (
+                "done: shipped\nclosed: exited\n",
+                Some((WakeKind::Done, 14)),
+            ),
+            ("closed: exited\n", None),
             ("working: launch\n", None),
             ("note: launch\n", None),
         ] {
             assert_eq!(
                 snapshot("impl", log)
-                    .last_actionable
+                    .last_report
                     .map(|wake| (wake.kind, wake.end)),
                 expected,
                 "{log:?}"

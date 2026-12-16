@@ -1,7 +1,9 @@
 use super::chat::{Chat, Lookup};
+use crate::harness::acp::{self, Permission};
 use crate::telemetry::transcript::{
     TextBlock, TextRole, TextTurn, TranscriptReader, TranscriptSource,
 };
+use crate::util;
 use anyhow::Result;
 use axum::response::sse::Event;
 use serde::Serialize;
@@ -20,6 +22,8 @@ pub(super) struct Turn {
 pub(super) struct Snapshot {
     turns: VecDeque<Turn>,
     truncated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    permissions: Vec<Permission>,
 }
 
 impl Snapshot {
@@ -33,10 +37,7 @@ impl Snapshot {
                 self.truncated = true;
                 if kept == 0 {
                     // Include the start of the newest turn even when it alone exceeds the budget.
-                    while !turn.text.is_char_boundary(bytes) {
-                        bytes = bytes.saturating_sub(1);
-                    }
-                    turn.text.truncate(bytes);
+                    util::truncate_utf8(&mut turn.text, bytes);
                     kept = 1;
                 }
                 break;
@@ -51,6 +52,7 @@ pub(super) struct Feed {
     follower: Follower,
     next: u64,
     status_sent: bool,
+    permission_instances: Option<Vec<String>>,
 }
 
 impl Feed {
@@ -62,10 +64,12 @@ impl Feed {
             follower: Follower::default(),
             next: 0,
             status_sent: false,
+            permission_instances: None,
         };
         let mut snapshot = Snapshot {
             turns: VecDeque::new(),
             truncated: false,
+            permissions: Vec::new(),
         };
         for turn in feed.read()? {
             snapshot.turns.push_back(turn);
@@ -75,6 +79,33 @@ impl Feed {
             }
         }
         Ok((feed, snapshot))
+    }
+
+    pub(super) fn web(chat: Chat, grants: &super::Grants) -> Result<(Self, Snapshot)> {
+        let operate = grants.allows(&chat.destination.project, super::Operate);
+        let (mut feed, mut snapshot) = Self::open(chat)?;
+        if operate {
+            feed.permission_instances = Some(Vec::new());
+            if let Some(pending) = feed.changed_permissions()? {
+                snapshot.permissions = pending;
+            }
+        }
+        Ok((feed, snapshot))
+    }
+
+    fn changed_permissions(&mut self) -> Result<Option<Vec<Permission>>> {
+        let Some(previous) = &mut self.permission_instances else {
+            return Ok(None);
+        };
+        let pending = match self.chat.acp_dir() {
+            Some(dir) => acp::permissions(dir)?,
+            None => Vec::new(),
+        };
+        if previous.iter().eq(pending.iter().map(|p| &p.instance)) {
+            return Ok(None);
+        }
+        *previous = pending.iter().map(|p| p.instance.clone()).collect();
+        Ok(Some(pending))
     }
 
     fn read(&mut self) -> Result<Vec<Turn>> {
@@ -87,7 +118,7 @@ impl Feed {
                     TextRole::Assistant => "agent",
                 };
                 let text = mobile_text(turn)?;
-                let id = format!("{}:{}", self.chat.id, self.next);
+                let id = format!("{}:{}", self.chat.destination.id, self.next);
                 self.next = match self.next.checked_add(1) {
                     Some(next) => next,
                     None => return Some(Err(anyhow::anyhow!("transcript turn id overflow"))),
@@ -109,6 +140,9 @@ impl Feed {
             self.status_sent = true;
         }
         self.chat = chat;
+        if let Some(pending) = self.changed_permissions()? {
+            events.push(Event::default().event("permissions").json_data(pending)?);
+        }
         for turn in self.read()? {
             events.push(Event::default().event("turn").json_data(turn)?);
         }
@@ -141,8 +175,20 @@ impl Follower {
 pub(super) fn mobile_text(turn: TextTurn) -> Option<String> {
     let mut text = match turn.content {
         TextBlock::Text { text } => text,
-        TextBlock::ToolUse { .. } => return None,
+        TextBlock::ToolUse { .. } | TextBlock::CommandOutcome { .. } => return None,
     };
+    // A worker's opening user message can quote otherwise hidden command and code blocks.
+    if matches!(turn.role, TextRole::User | TextRole::Injected)
+        && text.starts_with("# Niles ")
+        && let Some((prefix, history)) = text.split_once("\n## Handoff from ")
+        && !prefix
+            .split_once("\nreport_file: ")
+            .map_or(prefix, |(_, rest)| rest)
+            .contains("\n\n## Task\n")
+    {
+        let (_, task) = history.split_once("\n## Task\n\n")?;
+        return Some(format!("{prefix}\n## Task\n\n{task}"));
+    }
     if matches!(turn.role, TextRole::Assistant) {
         // pulldown-cmark supplies complete code-block source ranges; remove them without
         // reserializing prose or implementing Markdown fence/indentation parsing ourselves.
@@ -179,6 +225,7 @@ mod tests {
                 })
                 .collect(),
             truncated: false,
+            permissions: Vec::new(),
         };
 
         snapshot.bound_text(24 * 1024);

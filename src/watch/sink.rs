@@ -1,9 +1,67 @@
-use super::{WatchLog, composer};
+use super::{
+    WatchLog, composer, decide,
+    digest::{self, Item},
+};
 use crate::telemetry::ResolvedSession;
 use crate::tmux::{self, TmuxTarget};
-use crate::worker;
-use anyhow::Result;
+use crate::{wait, worker};
+use anyhow::{Context, Result, ensure};
+use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
+use std::{fs::File, time::Instant};
+use tokio::sync::{mpsc, oneshot};
+
+pub(crate) struct Nudge {
+    tick_started: Instant,
+    workspace: Utf8PathBuf,
+    items: Vec<Item>,
+    delivered: oneshot::Sender<Result<Delivery>>,
+}
+
+impl Nudge {
+    pub(crate) fn deliver(
+        self,
+        idle_since: Option<Instant>,
+        start: impl FnOnce(String) -> Result<()>,
+    ) -> Result<()> {
+        let result = match self.claim(idle_since) {
+            Ok(Some(_gate)) => {
+                let text = digest::text(&self.items);
+                start(text.clone())?;
+                Ok(Delivery::Sent(text))
+            }
+            Ok(None) => Ok(Delivery::Deferred),
+            Err(err) => Err(err),
+        };
+        ensure!(self.delivered.send(result).is_ok(), "watcher disconnected");
+        Ok(())
+    }
+
+    fn claim(&self, idle_since: Option<Instant>) -> Result<Option<File>> {
+        if idle_since.is_none_or(|idle| self.tick_started < idle) {
+            return Ok(None);
+        }
+        let Some(gate) = wait::try_delivery_lock(&self.workspace)? else {
+            return Ok(None);
+        };
+        // Wait, send or close may have removed work since the first snapshot.
+        // Both snapshots are in worker order. Rebuild on any stale item.
+        let snapshot = worker::worker_snapshot(&self.workspace)?;
+        let mut pending = snapshot
+            .iter()
+            .filter_map(|w| decide::report(w, Default::default(), true));
+        Ok(self
+            .items
+            .iter()
+            .all(|item| pending.any(|now| now == *item))
+            .then_some(gate))
+    }
+}
+
+pub(super) enum Delivery {
+    Deferred,
+    Sent(String),
+}
 
 /// The edge: read worker panes, send lead nudges, and record diagnostics without using stdout.
 pub(super) trait Sink {
@@ -14,25 +72,38 @@ pub(super) trait Sink {
     ) -> Result<ResolvedSession> {
         worker::worker_session(worker, now)
     }
-    fn nudge(&mut self, text: &str) -> Result<()>;
+    fn nudge(&mut self, items: &[Item]) -> Result<Delivery>;
     fn has_draft(&mut self) -> bool;
     fn capture_visible(&mut self, target: &TmuxTarget) -> Result<String>;
     fn note(&mut self, line: &str);
 }
 
-pub(super) struct WatchSink {
-    pub(super) target: TmuxTarget,
-    pub(super) log: WatchLog,
-    pub(super) composer: Option<&'static [&'static str]>,
+pub(super) enum Lead {
+    Pane {
+        target: TmuxTarget,
+        composer: Option<&'static [&'static str]>,
+    },
+    Headless(mpsc::Sender<Nudge>),
 }
 
-impl Sink for WatchSink {
+pub(super) struct WatchSink<'a> {
+    pub(super) lead: &'a Lead,
+    pub(super) workspace: &'a Utf8Path,
+    pub(super) log: &'a WatchLog,
+    pub(super) tick_started: Instant,
+}
+
+impl Sink for WatchSink<'_> {
     fn has_draft(&mut self) -> bool {
-        let Some(markers) = self.composer else {
+        let Lead::Pane {
+            target,
+            composer: Some(markers),
+        } = self.lead
+        else {
             return false;
         };
-        let screen = tmux::capture_visible_rows(&self.target);
-        let cursor = tmux::cursor_position(&self.target);
+        let screen = tmux::capture_visible_rows(target);
+        let cursor = tmux::cursor_position(target);
         match (screen, cursor) {
             (Ok(screen), Ok(cursor)) => composer::recognize(&screen, cursor, markers),
             (Err(err), _) | (_, Err(err)) => {
@@ -41,11 +112,26 @@ impl Sink for WatchSink {
             }
         }
     }
-    fn nudge(&mut self, text: &str) -> Result<()> {
-        // Deliberately not `nudge_line` or a hand-rolled send-keys: `send_line` is the one place
-        // that knows how to confirm a submit took, and a nudge that silently sat in the lead's
-        // composer is the failure this whole feature exists to avoid.
-        tmux::send_line(&self.target, text)
+    fn nudge(&mut self, items: &[Item]) -> Result<Delivery> {
+        match self.lead {
+            Lead::Pane { target, .. } => {
+                let text = digest::text(items);
+                tmux::send_line(target, &text)?;
+                Ok(Delivery::Sent(text))
+            }
+            Lead::Headless(runner) => {
+                let (delivered, receipt) = oneshot::channel();
+                runner
+                    .blocking_send(Nudge {
+                        tick_started: self.tick_started,
+                        workspace: self.workspace.to_owned(),
+                        items: items.to_vec(),
+                        delivered,
+                    })
+                    .context("headless lead disconnected")?;
+                receipt.blocking_recv()?
+            }
+        }
     }
 
     fn capture_visible(&mut self, target: &TmuxTarget) -> Result<String> {
@@ -54,5 +140,54 @@ impl Sink for WatchSink {
 
     fn note(&mut self, line: &str) {
         self.log.note(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{self, atomic_write};
+    use crate::test_support::{at, remove_workspace};
+    use crate::wait::cursor::open_lock_file;
+    use crate::watch::tests::{workspace, write_starting_worker};
+    use std::fs::TryLockError;
+
+    #[test]
+    fn submission_excludes_wait_and_senders_until_the_prompt_is_enqueued() -> Result<()> {
+        let root = workspace("submit-lock");
+        for i in 0..64 {
+            write_starting_worker(&root, &format!("job-{i}"), "done: result\n", at(0));
+        }
+        let workers = store::workers_dir(&root)?;
+        let gate = open_lock_file(&workers.join("wait.lock"))?;
+        let submit = |text: String| {
+            assert_eq!(text.matches("reported (done)").count(), 64);
+            assert!(matches!(
+                gate.try_lock_shared(),
+                Err(TryLockError::WouldBlock)
+            ));
+            Ok(())
+        };
+        let (delivered, receipt) = oneshot::channel();
+        let now = Instant::now();
+        let nudge = Nudge {
+            tick_started: now,
+            items: worker::worker_snapshot(&root)?
+                .iter()
+                .filter_map(|w| decide::report(w, Default::default(), true))
+                .collect(),
+            workspace: root.clone(),
+            delivered,
+        };
+        // Contention must defer before reading even the first cursor.
+        let first = workers.join("job-0");
+        let cursor = first.join("status.cursor");
+        atomic_write(&cursor, "incomplete")?;
+        let claim = wait::with_worker_change(&first, || nudge.claim(Some(now)))?;
+        assert!(claim.is_none());
+        atomic_write(&cursor, "")?;
+        nudge.deliver(Some(now), submit)?;
+        assert!(matches!(receipt.blocking_recv()??, Delivery::Sent(_)));
+        remove_workspace(&root)
     }
 }

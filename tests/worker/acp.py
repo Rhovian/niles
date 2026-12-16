@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import sys,json,os,time
+import sys,json,os,time,subprocess
 sid='conversation-533';prompt=None;cancelling=False;mode=None
 claude='claude-agent-acp' in sys.argv[0];pi='pi-acp' in sys.argv[0]
 send=lambda v: print(json.dumps(dict(jsonrpc='2.0',**v)),flush=True)
@@ -36,8 +36,8 @@ for line in sys.stdin:
         while os.path.exists('hold-load') and not os.path.exists('release-load'):time.sleep(.01)
         update('APPROVED');reply(m['id'],{})
     elif method=='session/prompt':
+        assert p['sessionId']==sid
         if pi and os.environ.get('NILES_PI_ROUTE'):
-            import subprocess
             subprocess.run([os.environ['PI_ACP_PI_COMMAND']],check=True)
         elif not claude and not pi and 'model_providers' in config:
             assert os.environ[config['model_providers']['niles']['env_key']]=='secret-value'
@@ -47,8 +47,14 @@ for line in sys.stdin:
         if os.environ.get('PEER_AUTH')=='account_then_api':
             update('AUTH_PARTIAL')
             send(dict(method='_auth/status_update',params=dict(authStatus=dict(kind='api_key'))))
-        elif text=='approval':
-            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='Owned test command'),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
+        elif text.startswith('# Niles start session'):
+            for worker in ('job','read','a','b','late','next','lost','probe'):
+                subprocess.run([os.environ['NILES_TEST_BINARY'],'spawn',worker,'--skill','solo','task'],stdout=subprocess.DEVNULL,check=True)
+            reply(prompt,dict(stopReason='end_turn'))
+        elif text=='approval' or text.startswith('niles: job reported'):
+            send(dict(id=100,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='tool-533',title='x'*1048576 if text=='approval' else 'Owned test command'),options=[dict(optionId='yes',name='Allow once',kind='allow_once') ])))
+        elif text=='ordinary':reply(prompt,dict(stopReason='max_tokens'))
+        elif text.startswith('niles: '):reply(prompt,dict(stopReason='max_turn_requests'))
         elif text=='request-scoped':
             send(dict(id=105,method='elicitation/create',params=dict(mode='form',requestId=prompt,message='Configure',requestedSchema=dict(type='object',properties={}))))
         elif text=='question':
@@ -66,8 +72,17 @@ for line in sys.stdin:
         else:
             assert m['result']['outcome']==dict(outcome='selected',optionId='yes')
             send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='agent_thought_chunk',content=dict(type='text',text='PRIVATE_THOUGHT')))))
-            send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='tool_call',toolCallId='tool-533',title='Owned tool',rawInput={}))))
-            update('APP');update('ROVED');reply(prompt,dict(stopReason='end_turn',usage=dict(inputTokens=7,outputTokens=4,totalTokens=11)))
+            tool=lambda id,event='tool_call_update',**kw:send(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate=event,toolCallId=id,**kw))))
+            tool('a','tool_call',kind='execute',title='Shell')
+            tool('b','tool_call',title='make')
+            tool('c','tool_call',kind='execute',title='lint')
+            tool('a',title='cargo test')
+            tool('b',kind='execute')
+            update('~~~\n')
+            tool('b',status='completed')
+            tool('a',status='failed',rawOutput='private')
+            tool('c',status='completed')
+            update('hidden\n~~~\nAPP');update('ROVED');reply(prompt,dict(stopReason='end_turn',usage=dict(inputTokens=7,outputTokens=4,totalTokens=11)))
             send(dict(id=102,method='session/request_permission',params=dict(sessionId=sid,toolCall=dict(toolCallId='idle-tool',title='Idle approval'),options=[])))
     elif m.get('id')==103:
         if m['result']['action']=='accept':

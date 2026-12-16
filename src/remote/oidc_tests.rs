@@ -20,6 +20,7 @@ use std::iter::once;
 use std::os::unix::fs::symlink;
 use std::process::Command;
 use std::sync::OnceLock;
+use std::thread;
 use tower::ServiceExt;
 
 pub(in crate::remote) const WEB_RESOURCE: &str = "https://niles.example.test/h/desk/api";
@@ -64,7 +65,7 @@ fn web_key() -> &'static SigningKey {
     KEY.get_or_init(SigningKey::new)
 }
 
-const RESOURCE: &str = "https://mcp.example.test/mcp";
+pub(in crate::remote) const RESOURCE: &str = "https://mcp.example.test/mcp";
 const INTERACTIVE: &str = "https://login.example.test";
 const WORKLOAD: &str = "https://token.actions.githubusercontent.com";
 const JOB: &str = "repo:owner/repo:ref:refs/heads/main";
@@ -130,13 +131,13 @@ async fn post(app: &Router, token: Option<&str>, method: &str, params: Value) ->
     app.clone().oneshot(request).await.unwrap()
 }
 
-async fn body(response: Response) -> Value {
+pub(in crate::remote) async fn body(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap()).unwrap()
 }
 
 // The subprocess can select a fixture tmux without changing PATH in other tests.
 // Follow src/tmux/home/tests.rs, which also tests through process-local tmux settings.
-fn fixture_process() -> Option<Utf8PathBuf> {
+pub(in crate::remote) fn fixture_process() -> Option<Utf8PathBuf> {
     const FIXTURES: &str = "NILES_MCP_TEST_FIXTURES";
     if let Some(path) = env::var_os(FIXTURES) {
         return Some(Utf8PathBuf::from_path_buf(path.into()).unwrap());
@@ -151,7 +152,8 @@ case "$1" in
     echo "can't find session" >&2; exit 1
   fi ;;
   display) project=${4#=}; printf '%s/%s\n' "$NILES_MCP_TEST_FIXTURES" "${project%:}" ;;
-  list-windows) case "$5" in
+  list-windows) touch "$NILES_MCP_TEST_FIXTURES/looked-up"; case "$4$5" in
+    *niles-worker-id*) printf 'project:renamed\t%s/project\tsession\t0\n' "$NILES_MCP_TEST_FIXTURES" ;;
     *pane_dead*) printf 'niles\t0\n' ;;
     *) printf '0\tniles\n' ;;
   esac ;;
@@ -162,12 +164,9 @@ esac
     let path = env::var_os("PATH").unwrap();
     let path = env::join_paths(once(root.as_std_path().to_owned()).chain(env::split_paths(&path)))
         .unwrap();
-    let test = format!(
-        "{0}::mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants",
-        module_path!().split_once("::").unwrap().1
-    );
+    let test = thread::current();
     let output = Command::new(env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
+        .args(["--exact", test.name().unwrap(), "--nocapture"])
         .env("PATH", path)
         .env(FIXTURES, root.as_str())
         .output()
@@ -181,16 +180,19 @@ esac
     None
 }
 
-fn register_projects(root: &Utf8Path) {
+pub(in crate::remote) fn register(root: &Utf8Path, project: &str) -> Utf8PathBuf {
     let registry = home_dir().join(".niles/projects");
     fs::create_dir_all(&registry).unwrap();
-    for project in ["mcp-project", "another-project", "stopped"] {
-        let workspace = root.join(project);
-        fs::create_dir(&workspace).unwrap();
-        symlink(&workspace, registry.join(project)).unwrap();
-        if project == "stopped" {
-            continue;
-        }
+    let workspace = root.join(project);
+    fs::create_dir(&workspace).unwrap();
+    symlink(&workspace, registry.join(project)).unwrap();
+    workspace
+}
+
+fn register_projects(root: &Utf8Path) {
+    register(root, "stopped");
+    for project in ["mcp-project", "another-project"] {
+        let workspace = register(root, project);
         atomic_write(workspace.join("live"), "").unwrap();
         let dir = session::sessions_dir(&workspace).unwrap().join("session");
         fs::create_dir_all(&dir).unwrap();
@@ -216,14 +218,9 @@ fn register_projects(root: &Utf8Path) {
     }
 }
 
-async fn call(app: &Router, token: &str, name: &str, arguments: Value) -> Response {
-    post(
-        app,
-        Some(token),
-        "tools/call",
-        json!({"name": name, "arguments": arguments}),
-    )
-    .await
+pub(in crate::remote) async fn call(app: &Router, jwt: &str, name: &str, args: Value) -> Response {
+    let params = json!({"name": name, "arguments": args});
+    post(app, Some(jwt), "tools/call", params).await
 }
 
 #[tokio::test]

@@ -420,6 +420,31 @@ pub fn write_worker(
     worker_dir
 }
 
+pub(crate) struct WakeBatch {
+    pub(crate) wakes: String,
+    pub(crate) ack: String,
+}
+
+pub(crate) fn wake_batch(output: &Output) -> WakeBatch {
+    let stdout = stdout_of(output);
+    let (wakes, ack) = stdout
+        .rsplit_once("\nack: ")
+        .expect("CLI wake batch must include its ack");
+    WakeBatch {
+        wakes: format!("{wakes}\n"),
+        ack: ack.trim_end().to_owned(),
+    }
+}
+
+pub fn status(env: &TestEnv, dir: &Path, kind: &str, detail: &[&str]) -> Output {
+    let mut command = env.niles(&env.root, &["agent", "status", kind]);
+    command
+        .env("NILES_AGENT_DIR", dir)
+        .args(detail)
+        .output()
+        .unwrap()
+}
+
 pub fn append_status(path: &Path, bytes: &[u8]) {
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(bytes).unwrap();

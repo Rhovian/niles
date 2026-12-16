@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::super::registry;
 use crate::skills::SkillName;
 use crate::{
-    agents::{ModelCatalogue, recorded_model},
+    agents::{ModelCatalogue, gateway::Route, recorded_model},
     session,
     telemetry::Buckets,
     wake::WakeKind,
@@ -146,7 +146,7 @@ fn closed_session(closed: ClosedSession) -> Session {
 pub(super) fn catalogue_window(
     family: &str,
     model: Option<&str>,
-    route: Option<&crate::agents::gateway::Route>,
+    route: Option<&Route>,
     models: &ModelCatalogue,
 ) -> Result<Option<u64>> {
     model

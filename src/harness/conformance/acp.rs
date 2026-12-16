@@ -44,6 +44,15 @@ impl Drop for Runner {
 }
 
 impl Acp {
+    fn new(root: &Utf8Path, spec: AgentSpec) -> Self {
+        test_support::write_executable_script(&root.join(spec.profile().acp.unwrap().binary), PEER);
+        Self {
+            root: root.to_owned(),
+            spec,
+            running: None,
+        }
+    }
+
     fn launch(&mut self, dir: &Utf8Path, prompt: &str) {
         let profile = self.spec.profile().acp.unwrap();
         let child = child_command("harness::conformance::acp::run_acp_child", &self.root)
@@ -184,9 +193,17 @@ fn wait_turn(dir: &Utf8Path, expected: TurnState) {
 #[ignore = "subprocess entry point; acp_families supplies the fake peer and stdin"]
 async fn run_acp_child() {
     let dir = Utf8PathBuf::from(env::var("NILES_CONFORMANCE_DIR").unwrap());
-    headless::run(&dir, env::var("NILES_CONFORMANCE_FIRST").unwrap())
+    headless::run(&dir, env::var("NILES_CONFORMANCE_FIRST").unwrap(), None)
         .await
         .unwrap();
+}
+
+#[cfg(feature = "remote")]
+pub(crate) fn permission_peer(root: &Utf8Path) -> (Utf8PathBuf, impl FnOnce() + use<>) {
+    let mut peer = Acp::new(root, fixture_spec("claude"));
+    let dir = peer.start("approval");
+    peer.wait_turn(TurnState::RequiresAction);
+    (dir, move || peer.finish())
 }
 
 #[test]
@@ -195,7 +212,6 @@ fn acp_families() {
     // attention, cancel and transcript assertions exercise the shared ACP runner.
     for profile in agents::profiles().filter(|profile| profile.acp.is_some()) {
         let root = test_support::temp_dir(profile.id);
-        test_support::write_executable_script(&root.join(profile.acp.unwrap().binary), PEER);
         let spec = if profile.id == "pi" {
             test_support::write_executable_script(&root.join("pi"), PEER);
             AgentSpec::from_parts("pi", "openai/fixture", Some("high")).unwrap()
@@ -203,11 +219,7 @@ fn acp_families() {
             fixture_spec(profile.id)
         };
         eprintln!("adapter=acp family={} protocol=v1 cli=fixture", profile.id);
-        let mut fixture = Acp {
-            root: root.to_path_buf(),
-            spec,
-            running: None,
-        };
+        let mut fixture = Acp::new(&root, spec);
         let coverage = match profile.id {
             "codex" | "pi" => LifecycleCoverage::SharedAcpRunner,
             _ => LifecycleCoverage::Full,

@@ -8,6 +8,7 @@ use crate::harness::{
     acp::{self, Headless},
     native::NativeTui,
 };
+use crate::store::Scope;
 use crate::telemetry::SessionLink;
 use crate::tmux::{self, WindowTarget};
 use crate::wake::{self, FOLLOWUP_STARTED};
@@ -15,7 +16,7 @@ use crate::workspace_manifest::setup::SetupSelection;
 use crate::{util, wait, watch, worker};
 use anyhow::{Context, Result, ensure};
 use camino::Utf8PathBuf;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 /// How far back a bare `niles peek` reads.
 ///
@@ -23,6 +24,7 @@ use chrono::Utc;
 pub(crate) const DEFAULT_PEEK_LINES: usize = 200;
 struct WorkerPane {
     id: String,
+    created_at: DateTime<Utc>,
     target: WindowTarget,
     /// The workspace the worker belongs to, where its check-in defaults are read.
     project: Utf8PathBuf,
@@ -77,25 +79,32 @@ pub fn send(
     // fails a dispatch that has not happened yet rather than one already typed into the pane.
     let cadence = watch::checkin_cadence(&target.project, checkin.as_deref(), selection)?;
     let dir = &target.dir;
-    let mut harness = target.harness()?;
     let id = target.id.as_str();
-    for line in wait::advance_cursor(id)? {
-        writeln!(output.err, "skipped unconsumed wake: {line}")?;
-    }
+    // Native delivery resolves a reusable window name. Reserve it before
+    // validating the generation, without serializing independent senders.
+    let reservation = (!target.headless)
+        .then(|| Scope::NativeSend(&util::current_dir_utf8()?, id).reserve())
+        .transpose()?;
     // Read before the message is typed: a report that lands while the send is in flight is the
     // worker answering this assignment, and a baseline taken afterwards would swallow it.
-    let armed_len = worker::status_log_len(dir)?;
+    let connect = || Ok((worker::status_log_len(dir)?, target.harness()?));
+    let skipped = |line: &str| Ok(writeln!(output.err, "skipped unconsumed wake: {line}")?);
+    let (assignment, (armed_len, mut harness)) =
+        wait::prepare_send(id, dir, target.created_at, skipped, connect)?;
     let dispatched_at = Utc::now();
     // An unreported follow-up stays visible to wait even when check-ins are disabled.
     util::append_line(&wake::status_log_path(dir), FOLLOWUP_STARTED)?;
-    if harness.prompt(Prompt(message))? == InputDisposition::Queued {
-        writeln!(output.err, "queued: {id}")?;
-    }
+    drop(assignment);
+    let disposition = harness.prompt(Prompt(message))?;
     drop(harness);
     // A message to a worker is an assignment, so the lead arms a check-in with it — the same
     // contract `spawn` writes, and the one thing a worker cannot do for itself.
-    let armed = watch::arm_checkin(dir, cadence, armed_len, dispatched_at)?;
+    let armed = watch::arm_checkin(dir, target.created_at, cadence, armed_len, dispatched_at)?;
+    drop(reservation);
 
+    if disposition == InputDisposition::Queued {
+        writeln!(output.err, "queued: {id}")?;
+    }
     writeln!(output.out, "sent: {id}")?;
     match armed {
         Some(delay) => writeln!(output.out, "checkin: {}", watch::describe_delay(delay))?,
@@ -111,6 +120,7 @@ fn worker_target(id: String) -> Result<WorkerPane> {
         .with_context(|| format!("worker {id} metadata has invalid tmux window target"))?;
     Ok(WorkerPane {
         id,
+        created_at: meta.created_at,
         target,
         project: meta.project,
         dir,

@@ -1,7 +1,7 @@
 use super::aggregate::dashboard;
 use super::collect::{Event, EventKind, Live, Project, Session, project};
 use super::*;
-use crate::agents::{ModelCatalogue, recorded_model};
+use crate::agents::{ModelCatalogue, recorded_model, session_link};
 use crate::projects::registry::{Entry, ProjectName};
 use crate::telemetry::{Usage, fixtures};
 use crate::test_support::telemetry::{archive, lead, pi_link, write};
@@ -70,10 +70,7 @@ fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
     let dir = store::workers_dir(&workspace).unwrap().join("impl");
     let spawn = |when, link| write_worker_meta(&workspace, "impl", "demo:impl", utc(when), link);
     let pi = dir.join("pi");
-    spawn(
-        "2026-10-01T06:00:00Z",
-        crate::agents::session_link("pi", &dir),
-    );
+    spawn("2026-10-01T06:00:00Z", session_link("pi", &dir));
     fs::create_dir(&pi).unwrap();
     // A dangling entry reproduces selecting a transcript just before close moves it.
     symlink("gone", pi.join("session.jsonl")).unwrap();

@@ -49,6 +49,17 @@ fn terminal_normal_and_stale_completions_disarm_and_nudge_once() {
         let project = setup(label, failure, timestamp);
         let mut memory = WatchMemory::at_start(&worker_snapshot(&project).unwrap());
         let mut sink = RecordingSink::default();
+        if label == "provider-refusal" {
+            // The previous worker went idle with the same check-in deadline.
+            memory.reports_only = true;
+            sink.activity = Some(SessionState::Waiting);
+            tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();
+            let dir = worker_dir(&project, "impl");
+            let mut meta = worker::meta::read_meta_if_exists(&dir).unwrap().unwrap();
+            meta.created_at = at(1);
+            store::write_json(&dir.join("meta.json"), &meta).unwrap();
+            sink.activity = None;
+        }
         tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();
         assert_eq!(status(&project, "impl"), status_line, "{label}");
         assert_eq!(sink.sent, [nudge], "{label}");

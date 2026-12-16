@@ -9,6 +9,7 @@ mod model_id;
 pub(crate) use model_id::ModelId;
 pub(crate) mod picker;
 mod system_prompt;
+pub(crate) use system_prompt::MAX_EXEC_BYTES;
 #[cfg(test)]
 mod tests;
 

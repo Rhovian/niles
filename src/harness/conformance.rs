@@ -1,6 +1,6 @@
 //! Shared adapter-boundary assertions using real tmux panes and ACP peers.
 use super::{operations::*, *};
-use crate::agents::{AgentSpec, ModelCatalogue};
+use crate::agents::{AgentSpec, ModelCatalogue, profile_for};
 use crate::test_support::assert_err_contains;
 use anyhow::{Context, ensure};
 use camino::Utf8Path;
@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-mod acp;
+pub(super) mod acp;
 mod native;
 
 trait Fixture {
@@ -174,7 +174,7 @@ fn check_lifecycle<F: Fixture>(
 
 fn fixture_spec(family: &str) -> AgentSpec {
     let catalogue = ModelCatalogue::fixture();
-    let profile = crate::agents::profile_for(family).unwrap();
+    let profile = profile_for(family).unwrap();
     let (name, model) = catalogue.models(profile).0.into_iter().next().unwrap();
     AgentSpec::from_parts(family, &name, model.efforts.first().map(String::as_str)).unwrap()
 }

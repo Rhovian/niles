@@ -1,16 +1,17 @@
-use super::State;
+use super::{Choice, Decision, DecisionResult, Permission, State};
 use crate::harness::operations::PermissionAnswer;
 use crate::harness::{Capabilities, SessionFailure, StopReason, Turn, TurnState};
 use crate::telemetry::transcript::{TextBlock, TextRole, TextTurn};
-use crate::{agents::AcpProfile, store, util, wake};
+use crate::{agents::AcpProfile, store, telemetry, util, wake};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
 use sdk::v1::{Responder, schema as acp};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::io::{self, Write};
 use std::mem;
+use uuid::Uuid;
 
 type PermissionResponder = Responder<acp::RequestPermissionResponse>;
 pub(super) struct View {
@@ -19,19 +20,21 @@ pub(super) struct View {
     pub(super) state: State,
     pub(super) replaying: bool,
     pub(super) cancelling: bool,
-    permissions: BTreeMap<String, (Vec<acp::PermissionOption>, PermissionResponder)>,
+    permissions: BTreeMap<String, (Permission, PermissionResponder)>,
     questions: BTreeMap<String, Responder<acp::CreateElicitationResponse>>,
+    tools: HashMap<acp::ToolCallId, acp::ToolCall>,
     // Schema 1.18.0 v1/client.rs ContentChunk is a delta. The shared transcript
     // needs a complete message block, while the window streams each delta.
     reply: String,
 }
 impl View {
     pub(super) fn open(dir: &Utf8Path, profile: AcpProfile) -> Result<Self> {
-        let state = match store::read_optional_json(&dir.join("acp-state.json"))? {
+        let state = match super::read_state(dir)? {
             Some(state) => state,
             None => State {
                 session: None,
                 assignment_submitted: false,
+                permission_pending: false,
                 capabilities: Capabilities::default(),
                 turn: Turn {
                     state: TurnState::Running,
@@ -47,6 +50,7 @@ impl View {
             cancelling: false,
             permissions: BTreeMap::new(),
             questions: BTreeMap::new(),
+            tools: HashMap::new(),
             reply: String::new(),
         })
     }
@@ -80,34 +84,70 @@ impl View {
         }
         Ok(())
     }
-    pub(super) fn answer(&mut self, id: &str, answer: PermissionAnswer) -> Result<()> {
-        let Entry::Occupied(entry) = self.permissions.entry(id.into()) else {
-            bail!("permission is no longer pending");
+    pub(super) fn permissions(&self) -> Vec<&Permission> {
+        self.permissions
+            .values()
+            .filter(|(_, responder)| !responder.cancellation().is_cancelled())
+            .map(|(request, _)| request)
+            .collect()
+    }
+    pub(super) fn decide(&mut self, decision: Decision) -> Result<DecisionResult> {
+        let Some((id, (request, _))) = self
+            .permissions
+            .iter()
+            .find(|(_, (request, _))| request.instance == decision.instance)
+        else {
+            return Ok(DecisionResult::Stale);
         };
-        if let PermissionAnswer::Selected(option) = &answer {
-            ensure!(
-                entry
-                    .get()
-                    .0
-                    .iter()
-                    .any(|o| o.option_id.to_string() == *option),
-                "unknown permission option"
-            );
-        }
+        let answer = match decision.answer {
+            PermissionAnswer::Cancelled => PermissionAnswer::Cancelled,
+            PermissionAnswer::Selected(index) => {
+                let Some(option) = request.options.get(index) else {
+                    return Ok(DecisionResult::UnknownOption);
+                };
+                PermissionAnswer::Selected(option.id.clone())
+            }
+        };
+        self.answer(id.clone(), Some(answer))
+    }
+    pub(super) fn answer(
+        &mut self,
+        id: String,
+        answer: Option<PermissionAnswer>,
+    ) -> Result<DecisionResult> {
+        let Entry::Occupied(entry) = self.permissions.entry(id) else {
+            return Ok(DecisionResult::Stale);
+        };
+        let (request, responder) = entry.get();
+        // SDK 5.6.1 jsonrpc.rs Responder::cancellation is cooperative. A
+        // socket answer may precede the notification, which itself can arrive
+        // after ID reuse. Only the marker on this responder can withdraw it.
+        let (result, answer) = if responder.cancellation().is_cancelled() {
+            (DecisionResult::Stale, PermissionAnswer::Cancelled)
+        } else if let Some(answer) = answer {
+            (DecisionResult::Answered, answer)
+        } else {
+            return Ok(DecisionResult::Stale);
+        };
         let outcome = match answer {
             PermissionAnswer::Cancelled => acp::RequestPermissionOutcome::Cancelled,
             PermissionAnswer::Selected(id) => {
+                if !request.options.iter().any(|option| option.id == id) {
+                    return Ok(DecisionResult::UnknownOption);
+                }
                 acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(id))
             }
         };
-        entry
-            .remove()
-            .1
-            .respond(acp::RequestPermissionResponse::new(outcome))?;
-        if self.permissions.is_empty() && self.questions.is_empty() {
-            self.set_state(TurnState::Running)?;
+        let (_, responder) = entry.remove();
+        responder.respond(acp::RequestPermissionResponse::new(outcome))?;
+        if self.permissions.is_empty() {
+            self.set_state(if self.questions.is_empty() {
+                TurnState::Running
+            } else {
+                TurnState::RequiresAction
+            })?;
         }
-        Ok(())
+        Ok(result)
     }
     pub(super) fn permission(
         &mut self,
@@ -144,7 +184,20 @@ impl View {
                 display.push_str(&format!("  {}: {}\n", option.option_id, option.name));
             }
             display.push_str(&format!("Use :approve {id} <option-id>\n"));
-            self.permissions.insert(id, (request.options, responder));
+            let permission = Permission {
+                instance: Uuid::new_v4().to_string(),
+                title: clean(title),
+                options: request
+                    .options
+                    .into_iter()
+                    .map(|option| Choice {
+                        id: option.option_id.to_string(),
+                        name: clean(&option.name),
+                        kind: option.kind,
+                    })
+                    .collect(),
+            };
+            self.permissions.insert(id, (permission, responder));
             self.attention(display)?;
         }
         Ok(())
@@ -225,7 +278,7 @@ impl View {
         match response {
             Ok(response) => {
                 if let Some(usage) = response.usage {
-                    crate::telemetry::record_acp_usage(&self.dir, usage)?;
+                    telemetry::record_acp_usage(&self.dir, usage)?;
                 }
                 self.show_state(response.stop_reason.into())
             }
@@ -287,6 +340,32 @@ impl View {
         Ok(())
     }
     fn tool(&mut self, update: acp::ToolCallUpdate) -> Result<()> {
+        // ToolCall::update merges sparse fields. Keep only identity through completion
+        // and leave interleaved assistant chunks together for Markdown filtering.
+        // https://docs.rs/agent-client-protocol-schema/1.22.0/agent_client_protocol_schema/struct.ToolCall.html#method.update
+        let id = &update.tool_call_id;
+        let fields = &update.fields;
+        self.tools
+            .entry(id.clone())
+            .or_insert_with(|| acp::ToolCall::new(id.clone(), ""))
+            .update(
+                acp::ToolCallUpdateFields::new()
+                    .kind(fields.kind)
+                    .title(fields.title.clone()),
+            );
+        if let Some(status @ (acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)) =
+            fields.status
+            && let Some(call) = self.tools.remove(id)
+            && call.kind == acp::ToolKind::Execute
+        {
+            self.record(
+                TextRole::Assistant,
+                TextBlock::CommandOutcome {
+                    title: clean(&call.title),
+                    failed: status == acp::ToolCallStatus::Failed,
+                },
+            )?;
+        }
         let output = self.profile.terminal_output(&update).map(str::to_owned);
         let title = match update.fields.title {
             Some(title) => title,
@@ -314,6 +393,7 @@ impl View {
             self.flush_reply()?;
         }
         self.state.turn.state = state;
+        self.state.permission_pending = !self.permissions.is_empty();
         store::write_json(&self.dir.join("acp-state.json"), &self.state)
     }
     fn render(&self, text: String) -> Result<()> {
@@ -354,8 +434,66 @@ impl View {
     }
 }
 
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
+}
+
+#[tokio::test]
+async fn withdrawal_beats_a_selection_before_the_notification_is_processed() {
+    use crate::{
+        agents,
+        harness::SessionId,
+        test_support::{only, temp_dir},
+    };
+    use futures::{StreamExt, channel::mpsc};
+    use sdk::TransportFrame::Single;
+    use serde_json::json;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let (transport, mut peer) = sdk::Channel::duplex();
+    let (tx, mut requests) = mpsc::unbounded();
+    let client = sdk::Client.v1().on_receive_request(
+        async move |request: acp::RequestPermissionRequest, responder, _| {
+            tx.unbounded_send((request, responder)).unwrap();
+            Ok(())
+        },
+        sdk::on_receive_request!(),
+    );
+    let run = client.connect_with(transport, async move |_| {
+        let send = |message| {
+            let frame = Single(serde_json::from_value(message).unwrap());
+            peer.tx.unbounded_send(frame).unwrap();
+        };
+        send(
+            json!({"jsonrpc":"2.0", "id":1, "method":"session/request_permission", "params":{
+            "sessionId":"s", "toolCall":{"toolCallId":"cmd"},
+            "options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}),
+        );
+        let (request, responder) = requests.next().await.unwrap();
+        let marker = responder.cancellation();
+        let dir = temp_dir("withdrawal");
+        let profile = agents::profile_for("claude").unwrap().acp.unwrap();
+        let mut view = View::open(&dir, profile).unwrap();
+        view.state.session = Some(SessionId::new("s".into()).unwrap());
+        view.permission(request, responder, true).unwrap();
+        let instance = only(&view.permissions()).instance.clone();
+        send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}));
+        marker.cancelled().await;
+        let decision = Decision {
+            instance,
+            answer: PermissionAnswer::Selected(0),
+        };
+        assert!(matches!(
+            view.decide(decision).unwrap(),
+            DecisionResult::Stale
+        ));
+        let expected = json!({"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"cancelled"}}});
+        let reply = peer.rx.next().await.unwrap();
+        assert!(matches!(reply, Single(msg) if json!(msg) == expected));
+        Ok(())
+    });
+    timeout(Duration::from_secs(3), run).await.unwrap().unwrap();
 }

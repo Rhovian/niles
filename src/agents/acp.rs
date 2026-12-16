@@ -1,4 +1,5 @@
 use super::families::{AcpAdapter, AcpProfile};
+use crate::{agent_window::shell_quote, store::atomic_write};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, ensure};
 use sdk::v1::schema as acp;
@@ -111,14 +112,13 @@ pub(crate) struct CommandFile {
 }
 impl CommandFile {
     pub(super) fn install(self, args: &mut Vec<String>, file: &camino::Utf8Path) -> Result<()> {
-        crate::store::atomic_write(file, self.body)?;
+        atomic_write(file, self.body)?;
         args.extend([self.flag.into(), file.to_string()]);
         Ok(())
     }
 }
 impl SessionConfig {
     pub(crate) fn prepare(&mut self, dir: &camino::Utf8Path) -> Result<()> {
-        use crate::{agent_window::shell_quote, store::atomic_write};
         use std::{fs, os::unix::fs::PermissionsExt};
         if let Some(mut child) = self.child.take() {
             child

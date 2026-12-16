@@ -3,6 +3,7 @@ use super::list::print_json;
 use super::meta::{WorkerMeta, meta_path, read_meta_if_exists, report_path};
 use super::resolve::window_state;
 use super::snapshot::worker_snapshot;
+use crate::agents::gateway;
 use crate::skills::SkillName;
 use crate::telemetry::{self, Buckets, SessionState};
 use crate::tmux::{TargetState, TmuxTarget, WindowTarget};
@@ -16,7 +17,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub(crate) struct SessionUsage {
     #[serde(skip)]
-    pub(crate) route: Option<crate::agents::gateway::Route>,
+    pub(crate) route: Option<gateway::Route>,
     pub(crate) id: String,
     pub(crate) skill: SkillName,
     pub(crate) entry: bool,
@@ -54,7 +55,7 @@ pub fn usage() -> Result<()> {
         if let Some(usage) = &mut session.usage
             && let Some(route) = &session.route
         {
-            match crate::agents::gateway::estimate(&session.agent, route, usage) {
+            match gateway::estimate(&session.agent, route, usage) {
                 Ok(cost) => usage.estimated_cost_usd = cost,
                 Err(error) => eprintln!("{} cost unknown: {error:#}", session.id),
             }

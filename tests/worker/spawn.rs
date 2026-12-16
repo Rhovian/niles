@@ -181,6 +181,13 @@ fn spawn_rejects_invalid_input_before_writing_a_worker() {
     let missing = env.root.join("missing");
     for (id, skill, flags, error, bare) in [
         (
+            "escape",
+            "solo",
+            &["--handoff-from", "../other"][..],
+            "worker id may only contain",
+            true,
+        ),
+        (
             "billing",
             "solo",
             &["--mode", "headless"][..],

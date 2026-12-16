@@ -21,8 +21,9 @@ pub(super) fn check_due(
         {
             continue;
         }
+        let planned = checkin.planned_for(worker);
         let state = match memory.activity.get(&worker.id) {
-            Some((deadline, state)) if *deadline == checkin.deadline => *state,
+            Some((arm, state)) if *arm == planned => *state,
             _ => match sink.activity(worker, now) {
                 Ok(activity) => {
                     if let Some(blocker) = &activity.blocker {
@@ -49,14 +50,12 @@ pub(super) fn check_due(
                 }
             },
         };
-        memory
-            .activity
-            .insert(worker.id.clone(), (checkin.deadline, state));
+        memory.activity.insert(worker.id.clone(), (planned, state));
         if let Some(held) = checkin.held(now, state)? {
             with_planned_checkin(
                 &worker.id,
                 &worker.worker_dir,
-                &checkin,
+                &planned,
                 sink,
                 |dir, sink| {
                     if let Err(err) = held.write(dir) {

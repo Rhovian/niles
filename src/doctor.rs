@@ -1,4 +1,4 @@
-use crate::agents::AgentSpec;
+use crate::agents::{AgentSpec, gateway};
 use crate::util::{self, current_dir_utf8, find_on_path};
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{build_info, workspace_manifest};
@@ -27,7 +27,7 @@ pub(crate) fn doctor(selection: Option<&SetupSelection>) -> Result<()> {
     }
     println!("workspace: {workspace}");
     print_dev_mode(&workspace)?;
-    crate::agents::gateway::diagnose()?;
+    gateway::diagnose()?;
     print_setup(&workspace, selection)?;
     Ok(())
 }

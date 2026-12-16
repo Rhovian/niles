@@ -1,7 +1,7 @@
 use super::*;
 use crate::remote::{
     oidc::tests::{WEB_RESOURCE, principal, web_auth},
-    tests::authenticated_request,
+    tests::json_request,
 };
 use crate::test_support::{TempDir, array, assert_err_contains, json_field, only, temp_dir};
 use base64::Engine;
@@ -31,17 +31,10 @@ fn fixture() -> (TempDir, Store, Subscription) {
     (root, store, subscription)
 }
 
-fn session(id: &str, family: &str) -> Session {
-    Session {
+fn session(id: &str) -> Destination {
+    Destination {
         id: id.into(),
         project: "p".into(),
-        agent: super::super::Agent {
-            model: None,
-            family: family.into(),
-            entry_skill: "solo".into(),
-        },
-        waiting: true,
-        worker_count: 0,
     }
 }
 #[test]
@@ -175,7 +168,7 @@ fn prunes_only_gone_endpoints_and_keeps_other_delivery_failures_nonfatal() {
 }
 #[tokio::test]
 async fn push_routes_authorize_validate_and_never_cache() {
-    use axum::body::{Body, to_bytes};
+    use axum::body::to_bytes;
     use tower::ServiceExt;
     let (_root, store, subscription) = fixture();
     let api = super::super::tests::Fixture::new(0);
@@ -211,10 +204,7 @@ async fn push_routes_authorize_validate_and_never_cache() {
             422,
         ),
     ] {
-        let request = authenticated_request(method, path, login)
-            .header("Content-Type", "application/json")
-            .body(Body::from(body.to_owned()))
-            .unwrap();
+        let request = json_request(method, path, login, body);
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(
             response.status().as_u16(),
@@ -250,7 +240,7 @@ fn shared_key_and_subscription_deliver_host_qualified_payloads_after_restart() {
     .unwrap();
     let second = Store::load(second_root.clone()).unwrap();
     assert_eq!(first.public_key().unwrap(), second.public_key().unwrap());
-    let session = session("same-session", "codex");
+    let session = session("same-session");
     let mut topics = Vec::new();
     for (store, id) in [(&first, "desk"), (&second, "laptop")] {
         let registration: store::Registration = serde_json::from_value(serde_json::json!({
@@ -268,12 +258,9 @@ fn shared_key_and_subscription_deliver_host_qualified_payloads_after_restart() {
         let devices = store.subscriptions().unwrap();
         let device = only(&devices);
         let topic = device.topic(&session).unwrap();
-        assert_ne!(
-            topic,
-            device.topic(&self::session("other", "codex")).unwrap()
-        );
+        assert_ne!(topic, device.topic(&self::session("other")).unwrap());
         topics.push(topic.clone());
-        for reason in [Reason::Waiting, Reason::OperatorMessage] {
+        for reason in [Reason::Waiting, Reason::OperatorMessage, Reason::Permission] {
             let payload = device.payload(&session, reason).unwrap();
             let value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             assert_eq!(

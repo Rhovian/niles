@@ -1,5 +1,6 @@
 use super::sessions_dir;
 use super::startup::startup_context;
+use crate::agents::gateway::Route;
 use crate::skills::SkillName;
 use crate::store::{self, atomic_write};
 use crate::telemetry::SessionLink;
@@ -22,7 +23,7 @@ pub(crate) struct SessionMeta {
     pub id: String,
     pub agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) route: Option<crate::agents::gateway::Route>,
+    pub(crate) route: Option<Route>,
     pub entry_skill: SkillName,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_family: Option<String>,

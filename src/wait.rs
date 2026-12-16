@@ -3,10 +3,12 @@
 //! Worker cursor locks serialize acknowledgement with `send`.
 
 use crate::duration::parse_duration;
+use crate::util;
 use crate::wake::{self, WakeKind};
-use crate::worker;
+use crate::watch::Checkin;
 use anyhow::{Context, Result};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Metadata};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -17,9 +19,9 @@ pub(crate) mod delivery;
 mod exit;
 mod liveness;
 mod workspace;
-use cursor::{cursor_path, open_lock_file, read_cursor, write_cursor};
+use cursor::{cursor_path, lock_exclusive, read_cursor, write_cursor};
 pub(crate) use exit::{Outcome, format_duration};
-pub(crate) use workspace::wait;
+pub(crate) use workspace::{check_exit, try_delivery_lock, wait, with_worker_change};
 
 pub const EXIT_WAKE: u8 = 0;
 pub const EXIT_SUPERSEDED: u8 = 11;
@@ -29,11 +31,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAX_INTERVAL: Duration = Duration::from_secs(60 * 60);
 // Includes the newline added at delivery.
 const MAX_LINE_BYTES: usize = 4096;
-
-/// Returns pre-send wakes to the sender while advancing the cursor under its lock.
-pub(crate) fn advance_cursor(worker_id: &str) -> Result<Vec<String>> {
-    Target::resolve(worker_id.to_owned())?.skip_to_end()
-}
 
 struct Target {
     id: String,
@@ -54,18 +51,12 @@ impl From<&Metadata> for Identity {
 }
 
 struct Report {
-    kind: WakeKind,
     line: String,
     end: u64,
     log: fs::File,
 }
 
 impl Target {
-    fn resolve(id: String) -> Result<Self> {
-        let dir = worker::worker_dir(&id)?;
-        Ok(Self::new(id, dir))
-    }
-
     fn new(id: String, dir: Utf8PathBuf) -> Self {
         let status = wake::status_log_path(&dir);
         Self {
@@ -78,7 +69,7 @@ impl Target {
             liveness: liveness::Liveness::default(),
         }
     }
-    /// Reads only the bytes appended since the last scan and returns the first actionable line
+    /// Reads only the bytes appended since the last scan and returns the first selected wake
     /// with the offset just past it. A trailing partial line is left for the next poll.
     /// Logs are append-only: an in-place rewrite that regrows to or beyond the cached offset
     /// between polls cannot be distinguished from an append and its rewritten prefix is skipped.
@@ -86,7 +77,12 @@ impl Target {
         clippy::arithmetic_side_effects,
         reason = "take caps consumed bytes at metadata length"
     )]
-    fn next_actionable(&mut self, persisted: u64) -> Result<Option<Report>> {
+    fn scan(
+        &mut self,
+        persisted: u64,
+        mut select: impl FnMut(WakeKind, &str) -> bool,
+    ) -> Result<Option<Report>> {
+        self.scanned = self.scanned.max(persisted);
         let mut file = match fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
@@ -147,9 +143,8 @@ impl Target {
             }
             if let Some(kind) = WakeKind::parse_line(&line) {
                 self.observe(kind);
-                if kind.wakes() {
+                if kind.wakes() && select(kind, &line) {
                     return Ok(Some(Report {
-                        kind,
                         line: render(&line),
                         end: self.scanned + end as u64,
                         log: file,
@@ -169,61 +164,73 @@ impl Target {
     }
 
     fn next_report(&mut self, persisted: u64) -> Result<Option<Report>> {
-        self.scanned = self.scanned.max(persisted);
-        while let Some(report) = self.next_actionable(persisted)? {
-            if report.kind != WakeKind::Closed {
-                return Ok(Some(report));
-            }
-            self.scanned = report.end;
-        }
-        Ok(None)
+        self.scan(persisted, |kind, _| kind != WakeKind::Closed)
     }
+}
 
-    /// Consumes every actionable line currently in the log and persists the end position.
-    fn skip_to_end(&mut self) -> Result<Vec<String>> {
-        let path = cursor_path(&self.dir);
-        let mut cursor = open_lock_file(&path)?;
-        cursor
-            .lock()
-            .with_context(|| format!("failed to lock {path}"))?;
-        let persisted = read_cursor(&mut cursor, &path)?;
-        self.scanned = self.scanned.max(persisted);
-
-        let mut skipped = Vec::new();
-        while let Some(report) = self.next_actionable(persisted)? {
-            skipped.push(report.line);
-            self.scanned = report.end;
+/// Return the assignment lock for the dispatch marker. Connect after diagnostics
+/// so a slow reader cannot exhaust the ACP runner's read_control deadline.
+pub(crate) fn prepare_send<T>(
+    id: &str,
+    dir: &Utf8Path,
+    created_at: DateTime<Utc>,
+    mut skipped: impl FnMut(&str) -> Result<()>,
+    connect: impl Fn() -> Result<T>,
+) -> Result<(fs::File, T)> {
+    let mut target = Target::new(id.to_owned(), dir.to_owned());
+    let path = cursor_path(dir);
+    loop {
+        let assignment = Checkin::lock_current(dir, Some(created_at))?
+            .with_context(|| format!("worker {id} changed before send"))?;
+        let mut lines = Vec::new();
+        // Ack skips busy cursors. Every scan must release its cursor before
+        // releasing the workspace gate, even when no advance is committed.
+        let ready = with_worker_change(dir, || {
+            let mut cursor = path
+                .try_exists()?
+                .then(|| lock_exclusive(&path))
+                .transpose()?;
+            let persisted = cursor
+                .as_mut()
+                .map_or(Ok(0), |file| read_cursor(file, &path))?;
+            let found = target.scan(persisted, |_, line| {
+                lines.push(render(line));
+                false
+            })?;
+            debug_assert!(found.is_none());
+            if !lines.is_empty() {
+                return Ok(None);
+            }
+            // Under the gate: connect must not block, nor may anything after it wait.
+            let harness = connect()?;
+            let mut file = match cursor {
+                Some(file) => file,
+                None => cursor::open_lock_file(&path)?,
+            };
+            write_cursor(&mut file, &path, target.scanned)?;
+            Ok(Some(harness))
+        })?;
+        if let Some(harness) = ready {
+            return Ok((assignment, harness));
         }
-        // A failed scan leaves `scanned` just past the last complete line, which is where the
-        // next wait should resume from.
-        write_cursor(&mut cursor, &path, self.scanned)?;
-        drop(cursor);
-        Ok(skipped)
+        drop(assignment);
+        for line in lines {
+            skipped(&line)?;
+        }
     }
 }
 
 /// Escapes control characters so a status line cannot rewrite the manager's terminal, and caps
 /// the length so it cannot flood it.
 fn render(line: &str) -> String {
-    let mut rendered = String::with_capacity(line.len());
-    for character in line.chars() {
-        if character.is_control() {
-            rendered.extend(character.escape_debug());
-        } else {
-            rendered.push(character);
-        }
-    }
-
+    let mut rendered = util::escape_controls(line);
     if rendered.len() < MAX_LINE_BYTES {
         return rendered;
     }
-    let mut cut = MAX_LINE_BYTES
+    let cut = MAX_LINE_BYTES
         .saturating_sub(1)
         .saturating_sub("... (truncated)".len());
-    while cut > 0 && !rendered.is_char_boundary(cut) {
-        cut = cut.saturating_sub(1);
-    }
-    rendered.truncate(cut);
+    util::truncate_utf8(&mut rendered, cut);
     rendered.push_str("... (truncated)");
     rendered
 }

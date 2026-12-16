@@ -94,9 +94,10 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
             .unwrap()
             .success()
     );
-    let hook = r#"if [ ! -e "$RACES" ]; then
-        touch "$RACES"
-        (TMUX_SEND_HOOK= SEND_STARTED=1 "$NILES_TEST_BIN" send auth-fix beta > "$RACES" 2>&1; echo finished > "$FINISHED") > /dev/null 2>&1 &
+    let hook = r#"if [ ! -e "$RACES.close" ]; then
+        if "$NILES_TEST_BIN" close auth-fix > "$RACES.close" 2>&1; then exit 1; fi
+        # Let read see EOF if the second sender fails before looking up the pane.
+        (TMUX_SEND_HOOK= SEND_STARTED=1 "$NILES_TEST_BIN" send auth-fix beta 3>"$STARTED" > "$RACES" 2>&1; echo finished > "$FINISHED") > /dev/null 2>&1 &
         read started < "$STARTED"
     fi"#;
     let send = env
@@ -109,7 +110,9 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
         .env("TMUX_PANE_FILE", &pane_file)
         .output()
         .unwrap();
-    assert!(send.status.success());
+    let close = fs::read_to_string(env.root.join("races.close")).unwrap();
+    assert!(close.contains("is busy"), "{close}");
+    assert_command_success("send", &send);
     assert_eq!(fs::read_to_string(&finished).unwrap(), "finished\n");
     let races = fs::read_to_string(env.root.join("races")).unwrap();
     assert!(races.contains("sent: auth-fix"), "{races}");
