@@ -1,6 +1,6 @@
-use anyhow::Result;
-
 use super::{SessionName, TmuxTarget, WindowTarget, run, session};
+use crate::util;
+use anyhow::Result;
 
 const PANEL_SESSION: &str = "niles+panels";
 
@@ -21,7 +21,7 @@ pub(crate) fn open_panel(name: &str, flags: &[&str]) -> Result<WindowTarget> {
         }
     }
     let window = WindowTarget::new(session, name)?;
-    let executable = crate::util::executable()?;
+    let executable = util::executable()?;
     let target = window.target_arg();
     let mut command = vec![
         "respawn-window",

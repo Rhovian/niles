@@ -5,7 +5,7 @@ use crate::store::{self, atomic_write};
 use crate::telemetry::SessionLink;
 use crate::util::{read_dir_utf8_paths, render_template, timestamp_id};
 use crate::workspace_manifest::setup::Setup;
-use crate::{agents, workspace_manifest};
+use crate::{agents, mux, workspace_manifest};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
@@ -65,7 +65,7 @@ pub(super) fn prepare_manager_session(
         created_at: now,
         workspace: workspace.to_path_buf(),
         brief: path,
-        lead_pane: crate::mux::backend().current_pane()?,
+        lead_pane: mux::backend().current_pane()?,
         session_link: agents::session_link(agent.family(), &dir),
     };
     Ok(ManagerSession {
@@ -117,7 +117,7 @@ fn session_meta_path(workspace: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
 }
 
 pub(crate) fn live_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
-    let Some(pane) = crate::mux::backend().current_pane()? else {
+    let Some(pane) = mux::backend().current_pane()? else {
         return Ok(None);
     };
     Ok(latest_lead(workspace)?.filter(|meta| meta.lead_pane.as_deref() == Some(&pane)))
