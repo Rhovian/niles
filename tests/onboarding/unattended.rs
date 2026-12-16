@@ -1,7 +1,6 @@
 use super::{environment, manifest, support};
 use crate::common::{atomic_write, *};
-use std::fs;
-use std::sync::LazyLock;
+use std::{fs, process::Command, sync::LazyLock};
 
 static FIXTURE: LazyLock<serde_json::Value> =
     LazyLock::new(|| serde_saphyr::from_str(setup_manifest_body()).unwrap());
@@ -178,4 +177,69 @@ fn explicit_setup_refuses_manifest_created_during_skill_fetch() {
         .output()
         .unwrap();
     assert_failure_contains("concurrent manifest", &output, "manifest already exists");
+}
+
+#[test]
+#[ignore = "requires Herdr 0.9.5 on PATH"]
+fn herdr_preserves_indented_scrollback_after_the_worker_exits() {
+    let env = TestEnv::new("herdr");
+    atomic_write(env.home.join(".niles/config.yaml"), "backend: herdr\n").unwrap();
+    let cli = env.bin.join("claude");
+    let original = env.bin.join("catalogue");
+    fs::create_dir(&original).unwrap();
+    fs::rename(&cli, original.join("claude")).unwrap();
+    write_executable(
+        &cli,
+        r#"#!/bin/sh
+if [ "$1" = -p ]; then exec "${0%/*}/catalogue/claude" "$@"; fi
+if [ -z "$NILES_AGENT_DIR" ]; then
+    "$TEST_NILES" spawn --skill worker --agent claude:sonnet:high long task || exit 1
+    exec cat
+fi
+awk 'BEGIN { for (i = 1; i <= 1500; i++) print " row", i }'
+"#,
+    );
+    let run = |args: &[&str]| {
+        env.niles(&env.root, args)
+            .env_remove("TMUX")
+            .env("TEST_NILES", env!("CARGO_BIN_EXE_niles"))
+            .env("XDG_CONFIG_HOME", &env.home)
+            .env("XDG_STATE_HOME", &env.home)
+            .output()
+            .unwrap()
+    };
+    let start = run(&args());
+    let wake = run(&["wait", "--timeout", "15s"]);
+    let peek = run(&["peek", "long", "--lines", "0"]);
+    let stop = Command::new("herdr")
+        .env("HERDR_SOCKET_PATH", env.home.join(".niles/herdr.sock"))
+        .args(["server", "stop"])
+        .output()
+        .unwrap();
+    assert_command_success("start", &start);
+    assert_success_contains("wait", &wake, "long gone:");
+    assert_command_success("peek", &peek);
+    assert_command_success("stop", &stop);
+    assert!(
+        stdout_of(&peek)
+            .lines()
+            .eq((1..=1500).map(|i| format!(" row {i}")))
+    );
+    assert!(!env.tmux_log.exists());
+}
+
+#[test]
+fn herdr_keeps_the_worker_addressable_across_a_lost_reply_and_view_changes() {
+    let env = TestEnv::new("herdr");
+    write_executable(&env.bin.join("herdr"), "#!/bin/sh\nexit 1\n");
+    let output = Command::new("python3")
+        .args(["-c", include_str!("herdr.py"), env!("CARGO_BIN_EXE_niles")])
+        .args(args())
+        .current_dir(&env.root)
+        .env_clear()
+        .env("PATH", path_with_bin(&env.bin))
+        .env("HOME", &env.home)
+        .output()
+        .unwrap();
+    assert_command_success("Herdr socket", &output);
 }

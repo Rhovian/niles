@@ -1,7 +1,7 @@
 use super::*;
 use crate::agents::InvocationDefaults;
 use crate::harness::native::NativeTui;
-use crate::tmux::{SessionName, TmuxTarget};
+use crate::mux::{self, SessionName, Target};
 use crate::{agent_window, agents, store::atomic_write, test_support};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::{
@@ -68,18 +68,19 @@ fn launch(root: &Utf8Path, agent: &str, cli: &Utf8Path, first: &str) -> Launch {
     }
     let brief = root.join("brief.md");
     atomic_write(&brief, first).unwrap();
-    let target = agent_window::launch_worker_window(
-        &SessionName::new("conformance").unwrap(),
-        &format!("probe-{}", uuid::Uuid::new_v4()),
-        root,
+    let id = format!("probe-{}", uuid::Uuid::new_v4());
+    let (target, command) = agent_window::prepare_worker(
+        SessionName::new("conformance").unwrap(),
+        &id,
         &invocation,
-        &agent_window::WorkerPaths {
-            brief: &brief,
-            launch: &root.join("launch.sh"),
-            status: &root.join("status.log"),
-        },
+        &brief,
+        &root.join("launch.sh"),
+        &root.join("status.log"),
     )
     .unwrap();
+    mux::backend()
+        .launch_worker(&target, root, &command, root, &id, mux::WorkerStart::Spawn)
+        .unwrap();
     let pane = tmux_output(&[
         "display-message",
         "-p",
@@ -132,7 +133,7 @@ impl Fixture for Native {
     }
     fn connect(pane: &Self::Generation) -> Result<impl Adapter + '_> {
         Ok(NativeTui {
-            target: TmuxTarget::pane(pane)?,
+            target: Target::pane(pane)?,
         })
     }
     fn received(&self) -> String {

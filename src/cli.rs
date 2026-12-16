@@ -89,6 +89,8 @@ pub enum CommandName {
         #[command(subcommand)]
         command: AgentCommand,
     },
+    #[command(name = "__agent-exit", hide = true)]
+    AgentExit { code: u8 },
     #[command(hide = true)]
     Status {
         #[command(subcommand)]
@@ -127,7 +129,7 @@ pub enum CommandName {
         #[command(subcommand)]
         panel: Panel,
     },
-    /// Report binary identity, tmux, agent CLI versions and gateway reachability
+    /// Report binary identity, multiplexer and agent CLI versions, and gateway reachability
     Doctor,
     /// Configure this project without the interactive wizard (does not overwrite).
     Setup(Box<Options>),
@@ -149,7 +151,7 @@ pub enum CommandName {
         #[arg(long)]
         apply: bool,
     },
-    /// Spawn a worker agent in a tmux window
+    /// Spawn a worker agent in a new window
     ///
     /// Launch an installed primary skill.
     #[command(verbatim_doc_comment)]
@@ -191,9 +193,9 @@ pub enum CommandName {
     },
     /// Print a worker's durable report file.
     Report(Target),
-    /// Capture the tail of a worker tmux pane.
+    /// Capture the tail of a worker pane.
     Peek(Peek),
-    /// Send a message to a worker tmux pane
+    /// Send a message to a worker pane
     ///
     /// Advances the worker's wake cursor first, so a status line written before the message
     /// cannot satisfy the wait that follows it. Any actionable line stepped over is printed.

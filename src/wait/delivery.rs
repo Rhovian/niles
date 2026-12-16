@@ -113,6 +113,8 @@ impl Receipt {
                 write_cursor(&mut cursor, &path, self.end)?;
             }
         }
-        Ok(())
+        cursor
+            .unlock()
+            .with_context(|| format!("failed to unlock {path}"))
     }
 }

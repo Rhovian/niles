@@ -1,15 +1,11 @@
 use crate::store::Scope;
-use crate::tmux::TmuxTarget;
 use anyhow::{Context, Result, bail};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
-const PANE_IDENTITY: &str = "#{socket_path}:#{pane_id}";
-const SEND_LINE_SUBMIT_KEY: &str = "C-m";
-
 /// Pane rows captured while watching a send land. The composer sits at the bottom of the pane, so
 /// this only has to be deep enough to see it fill and empty.
-const SEND_WATCH_LINES: usize = 50;
+pub(crate) const SEND_WATCH_LINES: usize = 50;
 
 struct Timings {
     now: fn() -> Instant,
@@ -38,52 +34,32 @@ const REAL_TIMINGS: Timings = Timings {
     submit_timeout: Duration::from_secs(3),
 };
 
-trait Pane: fmt::Display {
+pub(crate) trait Pane: fmt::Display {
     fn leave_copy_mode(&self) -> Result<()>;
     fn capture_watched_lines(&self) -> Result<String>;
     fn paste_literal(&self, line: &str) -> Result<()>;
     fn send_submit_key(&self) -> Result<()>;
 }
 
-impl Pane for TmuxTarget {
-    fn leave_copy_mode(&self) -> Result<()> {
-        super::run(&["copy-mode", "-q", "-t", self.as_str()])
-    }
-
-    fn capture_watched_lines(&self) -> Result<String> {
-        super::capture_pane(self, SEND_WATCH_LINES)
-    }
-
-    fn paste_literal(&self, line: &str) -> Result<()> {
-        if line.contains('\x1b') {
-            bail!("message contains an escape character; cannot deliver it as a bracketed paste");
-        }
-        // tmux 3.4 cmd-paste-buffer.c adds framing with -p only when the pane requests it;
-        // format.c exposes no bracket_paste_flag, so that state cannot be checked there.
-        // Frame explicitly to avoid an unframed fallback on every supported tmux version.
-        // https://github.com/tmux/tmux/blob/3.4/cmd-paste-buffer.c
-        let paste = format!("\x1b[200~{line}\x1b[201~");
-        super::run(&["send-keys", "-t", self.as_str(), "-l", &paste])
-    }
-
-    fn send_submit_key(&self) -> Result<()> {
-        super::run(&["send-keys", "-t", self.as_str(), SEND_LINE_SUBMIT_KEY])
-    }
-}
-
 /// Pastes a message to a pane and watches for a submit acknowledgement.
 ///
-/// The paste and the submit key are separate tmux calls, and a TUI still ingesting a few KB of
+/// The paste and the submit key are separate calls, and a TUI still ingesting a few KB of
 /// pasted text swallows a `C-m` that arrives mid-reflow: the message then sits unsent in the
 /// composer while niles reports success, which is the one direction this must never fail in. So
 /// the pane is watched rather than timed. The paste is given until it renders and goes quiet
 /// before the submit is sent, and the pane must change after it — a submit that changes nothing
 /// is an error, not a `sent:`.
-pub(crate) fn send_line(target: &TmuxTarget, line: &str) -> Result<()> {
-    let identity = ["display", "-pt", target.as_str(), PANE_IDENTITY];
-    let pane = super::query(&identity)?;
-    let _lock = Scope::Pane(pane.trim()).reserve()?;
-    send_line_to_pane(target, line, &REAL_TIMINGS)
+pub(crate) fn send_line(pane: &impl Pane, identity: &str, line: &str) -> Result<()> {
+    if line.contains('\x1b') {
+        bail!("message contains an escape character; cannot deliver it as a bracketed paste");
+    }
+    // tmux paste-buffer -p and Herdr pane.send_input depend on the application's mode.
+    // Both adapters send literal bytes so the same framing also reaches a starting TUI.
+    // https://github.com/tmux/tmux/blob/3.4/cmd-paste-buffer.c
+    // https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api_helpers.rs#L25
+    let paste = format!("\x1b[200~{line}\x1b[201~");
+    let _lock = Scope::Pane(identity).reserve()?;
+    send_line_to_pane(pane, &paste, &REAL_TIMINGS)
 }
 
 fn send_line_to_pane<P: Pane>(pane: &P, line: &str, timings: &Timings) -> Result<()> {

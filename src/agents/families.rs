@@ -386,6 +386,7 @@ fn pi_models(body: Value) -> Result<Models> {
 #[cfg(test)]
 mod tests {
     use super::PROFILES;
+    use crate::{herdr, tmux};
 
     #[test]
     fn readme_lists_tested_versions() {
@@ -393,6 +394,15 @@ mod tests {
         for profile in PROFILES {
             let tested_version = format!("| {} |", profile.tested_version);
             assert!(readme.contains(&tested_version), "{}", profile.id);
+        }
+        for (name, version) in [
+            ("tmux", tmux::TESTED_VERSION),
+            ("Herdr", herdr::TESTED_VERSION),
+        ] {
+            assert!(
+                readme.contains(&format!("| {name} | {version} |")),
+                "{name}"
+            );
         }
     }
 }

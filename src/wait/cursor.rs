@@ -10,6 +10,10 @@ pub(crate) fn cursor_path(dir: &Utf8Path) -> Utf8PathBuf {
     dir.join(CURSOR_FILE)
 }
 
+pub(crate) fn resume_lock_path(dir: &Utf8Path) -> Utf8PathBuf {
+    dir.join("resume.lock")
+}
+
 /// Presence is separate from the delivery lock so probing cannot replace a wait.
 pub(crate) fn wait_running(workspace: &Utf8Path) -> Result<bool> {
     locked(&store::workers_dir(workspace)?.join("wait.running"))
@@ -26,7 +30,10 @@ pub(crate) fn locked(path: &Utf8Path) -> Result<bool> {
         Err(err) => return Err(err).with_context(|| format!("failed to open {path}")),
     };
     match file.try_lock() {
-        Ok(()) => Ok(false),
+        Ok(()) => {
+            file.unlock()?;
+            Ok(false)
+        }
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(err)) => Err(err).with_context(|| format!("failed to lock {path}")),
     }

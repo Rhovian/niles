@@ -177,6 +177,7 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
     if report.is_none()
         && (target.unreported || persisted == 0)
         && target.liveness.due(Instant::now())
+        && !locked(&resume_lock_path(&target.dir))?
     {
         let health = worker::wait_health(&target.dir, chrono::Utc::now())
             .with_context(|| format!("failed to probe worker {}", target.id))?;
@@ -189,15 +190,12 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
             }
         }
     }
-    if let Some(report) = report
+    let wake = if let Some(report) = report
         && let Some(meta) = worker::meta::read_meta_if_exists(&target.dir)?
     {
         let metadata = report.log.metadata()?;
         let line = render(&format!("{} {}", target.id, report.line));
-        // A concurrent fork can retain this descriptor until exec. Release
-        // the lock before acknowledgement tries to acquire it again.
-        cursor.unlock()?;
-        return Ok(Some((
+        Some((
             line,
             Receipt {
                 id: target.id.clone(),
@@ -206,9 +204,13 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
                 end: report.end,
                 reset_from: (persisted > metadata.len()).then_some(persisted),
             },
-        )));
-    }
-    Ok(None)
+        ))
+    } else {
+        None
+    };
+    // A concurrent fork can retain the descriptor until exec, even on an empty poll.
+    cursor.unlock()?;
+    Ok(wake)
 }
 
 #[cfg(test)]

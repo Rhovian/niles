@@ -1,7 +1,7 @@
+use crate::mux::{self, SessionName, WindowTarget};
 #[cfg(test)]
 use crate::store::atomic_write;
 use crate::store::{Scope, paths};
-use crate::tmux::{self, SessionName, WindowTarget};
 use crate::util::{self, read_dir_utf8_paths, utf8_path};
 use crate::worker;
 use anyhow::{Context, Result, bail};
@@ -46,8 +46,8 @@ impl Entry {
     pub(super) fn has_live_session(&self) -> Result<bool> {
         let session = self.name.session()?;
         Ok(
-            tmux::project_session(&session)?.as_deref() == Some(self.path.as_str())
-                && tmux::lead_running(&session)?,
+            mux::backend().project_session(&session)?.as_deref() == Some(self.path.as_str())
+                && mux::backend().lead_running(&session)?,
         )
     }
 }
@@ -105,8 +105,8 @@ pub(super) fn deregister(entry: &Entry) -> Result<()> {
     }
     let _lock = Scope::Deregister(&entry.path).reserve()?;
     let session = entry.name.session()?;
-    if tmux::project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
-        tmux::kill_session(&session)?;
+    if mux::backend().project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
+        mux::backend().kill_session(&session)?;
     }
     worker::remove_project_worktrees(&entry.path)?;
     util::remove_dir_all_if_exists(&paths::project_dir(&entry.path)?)?;

@@ -8,9 +8,9 @@ use crate::harness::{
     acp::{self, Headless},
     native::NativeTui,
 };
+use crate::mux::{self, WindowTarget};
 use crate::store::Scope;
 use crate::telemetry::SessionLink;
-use crate::tmux::{self, WindowTarget};
 use crate::wake::{self, FOLLOWUP_STARTED};
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{util, wait, watch, worker};
@@ -37,7 +37,7 @@ impl WorkerPane {
             Harness::negotiate(Headless::connect(&self.dir)?)
         } else {
             Harness::negotiate(NativeTui {
-                target: tmux::TmuxTarget::window(&self.target),
+                target: mux::Target::window(&self.target),
             })
         }
     }
@@ -50,7 +50,7 @@ pub fn peek(id: String, lines: usize, quiet: bool, output: &mut Output<'_>) -> R
         write!(
             output.out,
             "{}",
-            tmux::capture_pane(&tmux::TmuxTarget::window(&target.target), lines)?
+            mux::backend().capture_pane(&mux::Target::window(&target.target), lines)?
         )?;
     }
     if quiet {
@@ -116,8 +116,12 @@ pub fn send(
 fn worker_target(id: String) -> Result<WorkerPane> {
     let dir = worker_dir(&id)?;
     let meta = read_meta(&dir)?;
-    let target = WindowTarget::parse(&meta.window)
-        .with_context(|| format!("worker {id} metadata has invalid tmux window target"))?;
+    let target = WindowTarget::parse(&meta.window).with_context(|| {
+        format!(
+            "worker {id} metadata has invalid {} window target",
+            mux::backend().binary()
+        )
+    })?;
     Ok(WorkerPane {
         id,
         created_at: meta.created_at,
@@ -136,25 +140,30 @@ pub(crate) fn cancel(id: String, output: &mut Output<'_>) -> Result<()> {
 }
 
 pub(crate) fn resume(id: String) -> Result<()> {
+    let project = util::current_dir_utf8()?;
+    let _project = Scope::Project(&project).reserve()?;
+    let _worker = Scope::Worker(&project, &id).reserve()?;
     let target = worker_target(id)?;
     let meta = read_meta(&target.dir)?;
     if let Some(route) = &meta.route {
         route.authorize(&meta.agent)?;
     }
-    if target.headless
-        && matches!(
-            super::resolve::window_state(&meta),
-            tmux::TargetState::PaneExited
-        )
-    {
+    if target.headless && mux::backend().can_relaunch(&super::resolve::window_state(&meta)) {
         ensure!(
             acp::capabilities(&target.dir)?.resume,
             "harness does not support resume"
         );
-        tmux::resume_window(
+        // Pause liveness checks during relaunch while wait can still deliver and acknowledge wakes.
+        let _resume = wait::with_worker_change(&target.dir, || {
+            wait::cursor::lock_exclusive(&wait::cursor::resume_lock_path(&target.dir))
+        })?;
+        mux::backend().launch_worker(
             &target.target,
             meta.agent_dir(),
             &format!("sh {}", shell_quote(meta.launch.as_str())),
+            &target.project,
+            &target.id,
+            mux::WorkerStart::Resume,
         )?;
     } else {
         let mut harness = target.harness()?;

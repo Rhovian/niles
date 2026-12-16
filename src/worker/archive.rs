@@ -1,5 +1,4 @@
 use crate::store::{self, atomic_write};
-use crate::tmux::{self, WindowTarget};
 use crate::util::timestamp_id;
 use crate::{wait, watch};
 use anyhow::{Context, Result};
@@ -7,25 +6,16 @@ use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use std::fs;
 
-const FINAL_PANE_CAPTURE_LINES: usize = 2000;
 const FINAL_PANE_FILE: &str = "final-pane.txt";
 pub(super) fn final_pane_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
     worker_dir.join(FINAL_PANE_FILE)
 }
 
-pub(super) fn capture_final_pane(
-    worker_dir: &Utf8Path,
-    target: &WindowTarget,
-) -> Result<Option<Utf8PathBuf>> {
-    if !worker_dir.exists() {
-        return Ok(None);
-    }
-
-    let text = tmux::capture_pane(&tmux::TmuxTarget::window(target), FINAL_PANE_CAPTURE_LINES)?;
+pub(super) fn save_final_pane(archive: &Utf8Path, text: String) -> Result<Option<Utf8PathBuf>> {
     if text.is_empty() {
         return Ok(None);
     }
-    let path = final_pane_path(worker_dir);
+    let path = final_pane_path(archive);
     atomic_write(&path, text)?;
     Ok(Some(path))
 }

@@ -1,10 +1,11 @@
+use crate::mux::TargetState;
+#[cfg(feature = "remote")]
+use crate::mux::WindowTarget;
 use crate::skills::SkillName;
 use crate::store::{self, WorkerListEntry};
 #[cfg(feature = "remote")]
 use crate::telemetry::transcript::TranscriptSource;
 use crate::telemetry::{SessionState, Usage};
-#[cfg(feature = "remote")]
-use crate::tmux::{TargetState, WindowTarget};
 #[cfg(feature = "remote")]
 use anyhow::Context;
 
@@ -111,7 +112,11 @@ pub(crate) fn wait_health(
     let Some(meta) = meta::read_meta_if_exists(dir)? else {
         return Ok(None);
     };
-    if resolve::window_state(&meta).is_gone() {
+    let window = resolve::window_state(&meta);
+    if matches!(window, TargetState::LaunchPending { .. }) {
+        return Ok(Some(WaitHealth::Unknown));
+    }
+    if window.is_gone() {
         return Ok(Some(WaitHealth::Gone));
     }
     let mut snapshot = WorkerSnapshot::new(meta.id.clone(), dir.to_path_buf(), None);
@@ -152,7 +157,8 @@ pub(crate) fn chat_target(dir: &camino::Utf8Path) -> anyhow::Result<Option<ChatT
     let window = match resolve::window_state(&meta) {
         TargetState::Live => Some(WindowTarget::parse(&meta.window)?),
         TargetState::OrphanRecovered { actual } => Some(actual),
-        TargetState::PaneExited
+        TargetState::LaunchPending { .. }
+        | TargetState::PaneExited
         | TargetState::WindowDead
         | TargetState::OrphanGone
         | TargetState::Unknown { .. } => None,

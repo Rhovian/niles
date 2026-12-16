@@ -71,7 +71,7 @@ fn a_replacement_worker_is_new_even_without_an_empty_tick() {
             assert!(!dir.join("status.cursor").exists());
             let checkins = read_checkins(&exiting, &mut sink);
             let plan = memory.plan(&exiting, &checkins, at(1001)).unwrap();
-            apply(&plan, &mut memory, &mut sink, &running());
+            apply(&plan, &mut memory, &mut sink, at(1001), &running()).unwrap();
             assert_eq!(Checkin::read(&dir).unwrap(), Some(fresh));
         }
         append_log(&root, "impl", DONE);

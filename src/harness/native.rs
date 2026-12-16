@@ -1,10 +1,10 @@
 use super::{Adapter, Capabilities, Prompt, operations::InputDisposition};
-use crate::tmux::{self, TmuxTarget};
+use crate::mux::{self, Target};
 use anyhow::Result;
 
 /// Native CLIs expose prompt delivery without structured lifecycle negotiation.
 pub(crate) struct NativeTui {
-    pub(crate) target: TmuxTarget,
+    pub(crate) target: Target,
 }
 
 impl Adapter for NativeTui {
@@ -12,7 +12,7 @@ impl Adapter for NativeTui {
         Ok(Capabilities::default())
     }
     fn prompt(&mut self, prompt: Prompt) -> Result<InputDisposition> {
-        tmux::send_line(&self.target, &prompt.0)?;
+        mux::backend().send_line(&self.target, &prompt.0)?;
         Ok(InputDisposition::Unconfirmed)
     }
 }

@@ -87,7 +87,7 @@ pub(crate) struct Close {
 pub(crate) struct Peek {
     /// Worker task id.
     id: String,
-    /// Number of lines to capture. Use 0 for full tmux history.
+    /// Number of lines to capture. Use 0 for full pane history.
     #[arg(short, long, default_value_t = crate::worker::DEFAULT_PEEK_LINES)]
     lines: usize,
     /// Disarm this worker's check-in after successfully capturing the pane.

@@ -2,7 +2,7 @@ use crate::agents::{AgentSpec, ModelCatalogue};
 use crate::skills::{self, SkillName};
 use crate::theme::Theme;
 use crate::workspace_manifest::{self, Tiers, WorkspaceManifest};
-use crate::{tmux, util};
+use crate::{mux, util};
 use anyhow::{Result, ensure};
 use clap::Args;
 use std::iter;
@@ -21,7 +21,7 @@ pub(crate) struct Options {
     /// Installed or fetchable default skills; unknown names list the choices.
     #[arg(long, value_name = "SKILL", value_delimiter = ',')]
     starter_skills: Vec<SkillName>,
-    /// Register this project and launch its entry agent in a detached tmux session.
+    /// Register this project and launch its entry agent in a detached session.
     #[arg(long, value_name = "PROJECT")]
     start: Option<String>,
 }
@@ -89,8 +89,9 @@ pub(crate) fn run(options: Options) -> Result<()> {
         .transpose()?;
     if project.is_some() {
         ensure!(
-            util::find_on_path("tmux").is_some(),
-            "CLI not found on PATH: tmux"
+            util::find_on_path(mux::backend().binary()).is_some(),
+            "CLI not found on PATH: {}",
+            mux::backend().binary()
         );
     }
     let written = super::finish(&cwd, &global, &mut manifest, &options.starter_skills)?;
@@ -104,7 +105,7 @@ pub(crate) fn run(options: Options) -> Result<()> {
             Some(entry) => entry,
             None => super::register::register(name.as_str(), &cwd)?,
         };
-        super::super::lifecycle::start_entry(&entry, tmux::LeadStart::Unattended, &Theme::load()?)?;
+        super::super::lifecycle::start_entry(&entry, mux::LeadStart::Unattended, &Theme::load()?)?;
         println!("entry session: {} (open with niles)", name.as_str());
     }
     Ok(())

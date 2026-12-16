@@ -71,7 +71,7 @@ fn by_id_commands_do_not_reach_worker_in_another_workspace() {
     let status_body = fs::read_to_string(&status).unwrap();
     assert!(!status_body.contains("closed: shared"));
     // A command run from another workspace must not have touched this worker's wake state.
-    assert!(!worker_dir.join("status.cursor").exists());
+    assert_eq!(fs::read(worker_dir.join("status.cursor")).unwrap(), b"");
     assert!(!state_dir(&workspace_b).join("worker/archive").exists());
     assert!(worker_dir.exists());
     let close = run(&workspace_b, &["close", "shared"]);

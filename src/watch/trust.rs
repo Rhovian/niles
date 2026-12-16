@@ -5,7 +5,7 @@
 
 use super::Sink;
 use super::checkin::Checkin;
-use crate::tmux::{TmuxTarget, WindowTarget};
+use crate::mux::{Target, WindowTarget};
 use crate::wake::{self, WakeKind};
 use crate::worker::WorkerSnapshot;
 use anyhow::Result;
@@ -44,7 +44,7 @@ fn inspect_worker(worker: &WorkerSnapshot, now: DateTime<Utc>, sink: &mut dyn Si
     if status.metadata()?.len() != 0 {
         return Ok(());
     }
-    let screen = sink.capture_visible(&TmuxTarget::window(&window))?;
+    let screen = sink.capture_visible(&Target::window(&window))?;
     if !is_workspace_trust_prompt(&screen, project) {
         return Ok(());
     }
@@ -53,7 +53,8 @@ fn inspect_worker(worker: &WorkerSnapshot, now: DateTime<Utc>, sink: &mut dyn Si
     else {
         return Ok(());
     };
-    // Re-check after capture so a worker report that arrived while tmux was read wins.
+    // Re-check after capture so a worker report that arrived during the pane read wins.
+    status.lock()?;
     if status.metadata()?.len() != 0 {
         return Ok(());
     }

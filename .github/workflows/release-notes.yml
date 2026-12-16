@@ -18,11 +18,11 @@ jobs:
       - uses: actions/checkout@v7
       - run: |
           gh release view "$TAG" --json body -q .body > body.md
-          if grep -q '^## Tested agent CLIs' body.md; then exit 0; fi
+          if grep -Eq '^## Tested (agent and multiplexer|agent) CLIs$' body.md; then exit 0; fi
           gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
             -f tag_name="$TAG" -q .body > changes.md
           {
-            printf '## Tested agent CLIs\n\n'
+            printf '## Tested agent and multiplexer CLIs\n\n'
             awk '/^\| CLI \| Tested version \|/{t=1} t&&/^\|/{print;next} t{exit}' README.md
             printf '\n'
             cat changes.md

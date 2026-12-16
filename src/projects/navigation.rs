@@ -3,7 +3,7 @@ use super::{registry, rows, windows::LEAD_WINDOW};
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
 use crate::worker::usage::SessionUsage;
-use crate::{session, tmux, worker};
+use crate::{mux, session, worker};
 use anyhow::Result;
 use camino::Utf8PathBuf;
 use serde::{Serialize, Serializer};
@@ -103,8 +103,9 @@ fn records(
         .filter(|entry| allows(entry.name.as_str()))
     {
         let live = entry.path.is_dir() && entry.has_live_session()?;
+        let session = entry.name.session()?;
         let windows = if live {
-            tmux::windows(&entry.name.session()?)?
+            mux::backend().windows(&session)?
         } else {
             None
         };
@@ -140,9 +141,9 @@ fn records(
                         dir: snapshot.worker_dir,
                     });
                 }
-                let lost = !windows.iter().any(|window| {
-                    meta.window == format!("{}:{}", entry.name.as_str(), window.name)
-                });
+                let lost = !windows
+                    .iter()
+                    .any(|window| meta.window == mux::recorded(&session, &window.name));
                 workers.push(Worker::Readable {
                     id: snapshot.id,
                     model: match meta.model {

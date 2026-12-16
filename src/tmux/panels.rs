@@ -1,6 +1,6 @@
+use super::{BACKEND_ENV, SessionName, TmuxTarget, WindowTarget, run, session};
+use crate::util;
 use anyhow::Result;
-
-use super::{SessionName, TmuxTarget, WindowTarget, run, session};
 
 const PANEL_SESSION: &str = "niles+panels";
 
@@ -21,14 +21,16 @@ pub(crate) fn open_panel(name: &str, flags: &[&str]) -> Result<WindowTarget> {
         }
     }
     let window = WindowTarget::new(session, name)?;
-    let executable = session::executable()?;
+    let executable = util::executable()?;
     let target = window.target_arg();
     let mut command = vec![
         "respawn-window",
         "-k",
         "-t",
         &target,
-        &executable,
+        "env",
+        BACKEND_ENV,
+        executable.as_str(),
         "panel",
         name,
     ];

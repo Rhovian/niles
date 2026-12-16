@@ -5,7 +5,7 @@ use crate::harness::{
     Harness, Prompt,
     acp::{Decision, DecisionResult},
 };
-use crate::tmux::{self, TmuxTarget};
+use crate::mux::{self, Target};
 use anyhow::{Result, ensure};
 use axum::Json;
 use axum::http::StatusCode;
@@ -60,7 +60,10 @@ pub(super) fn send(
     let Some(chat) = chat else {
         return Ok(StatusCode::NOT_FOUND);
     };
-    Ok(match deliver(chat, message, sender, tmux::send_line)? {
+    let delivery = deliver(chat, message, sender, |target, text| {
+        mux::backend().send_line(target, text)
+    })?;
+    Ok(match delivery {
         Delivery::Sent => StatusCode::OK,
         Delivery::PaneUnavailable => StatusCode::SERVICE_UNAVAILABLE,
     })
@@ -93,7 +96,7 @@ pub(super) fn deliver(
     session: Chat,
     message: Message,
     sender: Option<Sender>,
-    paste: impl FnOnce(&TmuxTarget, &str) -> Result<()>,
+    paste: impl FnOnce(&Target, &str) -> Result<()>,
 ) -> Result<Delivery> {
     let origin = match (sender, message.sender_device) {
         (Some(sender), Some(device)) => Some((

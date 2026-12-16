@@ -4,7 +4,7 @@ use ratatui::layout::Rect;
 
 pub(super) fn explorer() -> Explorer {
     Explorer {
-        pane: TmuxTarget::pane("%1").unwrap(),
+        pane: Target::pane("%1").unwrap(),
         cwd: "/tmp".into(),
         tree: Tree::default(),
         list_state: ListState::default(),

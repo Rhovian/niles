@@ -47,12 +47,18 @@ fn respawn_after_successful_close_from_same_cwd_gets_fresh_worker_dir() {
 fn worker_close_does_not_write_or_advertise_empty_final_pane() {
     let env = TestEnv::new("niles-worker-empty-pane-close");
 
-    let close = close_auth_fix(
-        &env,
-        "niles:niles-auth-fix",
-        b"working: close requested",
-        &[("TMUX_CAPTURE_EMPTY", "1")],
-    );
+    let dir = write_worker(&env.root, "auth-fix", "niles:niles-auth-fix", None, b"");
+    let mut command = env.niles(&env.root, &["close", "auth-fix"]);
+    command.env("TMUX_WINDOWS", "niles-auth-fix\t0");
+    let status = dir.join("status.log");
+    fs::remove_file(&status).unwrap();
+    fs::create_dir(&status).unwrap();
+    let refused = command.output().unwrap();
+    assert_failure_contains("unwritable log", &refused, "failed to append");
+    assert!(!env.tmux_log().contains("kill-window"));
+    fs::remove_dir(&status).unwrap();
+    atomic_write(status, "working: close requested").unwrap();
+    let close = command.env("TMUX_CAPTURE_EMPTY", "1").output().unwrap();
     assert_command_success("close empty pane worker", &close);
     let stdout = stdout_of(&close);
     assert!(!stdout.contains("pane:"));

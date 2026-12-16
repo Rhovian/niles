@@ -1,6 +1,7 @@
-use super::{SessionName, TmuxTarget, WindowTarget, open_panel, query, run, session};
+use super::{BACKEND_ENV, SessionName, TmuxTarget, WindowTarget, open_panel, query, run, session};
 use crate::agent_window::shell_quote;
 use crate::theme::{StyleKey, StyleRender, Theme};
+use crate::util;
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use ratatui::crossterm::terminal;
@@ -25,7 +26,10 @@ pub(crate) fn focus_explorer() -> Result<()> {
 }
 
 pub(crate) fn install_home_bindings() -> Result<()> {
-    let popup = shell_quote(&session::executable()?);
+    let popup = format!(
+        "{BACKEND_ENV} {}",
+        shell_quote(util::executable()?.as_str())
+    );
     let condition = format!("#{{==:#{{session_name}},{HOME_SESSION}}}");
     let mut args = vec![
         "bind-key".to_owned(),
@@ -83,7 +87,9 @@ pub(crate) fn open_home(cwd: &Utf8Path) -> Result<SessionName> {
         HOME_SESSION,
         "-c",
         cwd.as_str(),
-        &session::executable()?,
+        "env",
+        BACKEND_ENV,
+        util::executable()?.as_str(),
         "explorer",
         ";",
         "set-option",

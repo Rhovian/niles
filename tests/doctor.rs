@@ -184,13 +184,34 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
     write_executable(&env.bin.join("pi"), "#!/bin/sh\nprintf 'Pi CLI 1.0.0\\n'\n");
 
     let url = gateway::models("{}");
-    env.routes(&format!(
-        "claude:a: {{via: {url}}}, pi:b: {{via: {url}/v1}}, codex:c: {{via: http://127.0.0.1:0}}"
-    ));
-    let output = env.run(&["doctor"]);
+    atomic_write(env.home.join(".niles/config.yaml"), format!(
+        "backend: tmux\nroutes: {{claude:a: {{via: {url}}}, pi:b: {{via: {url}/v1}}, codex:c: {{via: http://127.0.0.1:0}}}}\n"
+    )).unwrap();
+    write_executable(
+        &env.bin.join("herdr"),
+        "#!/bin/sh\n[ \"$*\" = --version ] || exit 42\nprintf 'herdr 0.9.4\\n'\n",
+    );
+    let output = env
+        .niles(&env.root, &["doctor"])
+        .env("NILES_BACKEND", "herdr")
+        .output()
+        .unwrap();
 
     assert_command_success("doctor agents", &output);
     let stdout = stdout_of(&output);
+    assert!(stdout.contains("backend: herdr\n"), "{stdout}");
+    for (name, installed) in [("tmux", "tmux 3.5"), ("Herdr", "herdr 0.9.4")] {
+        let prefix = format!("| {name} | ");
+        let tested = include_str!("../README.md")
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.strip_suffix(" |"))
+            .unwrap();
+        let binary = name.to_ascii_lowercase();
+        assert!(
+            stdout.contains(&format!("{binary}: {installed}; tested {tested}\n")),
+            "{stdout}"
+        );
+    }
     assert_eq!(
         stdout.matches(&format!("gateway {url}:")).count(),
         1,
@@ -201,7 +222,6 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
         stdout.contains("gateway http://127.0.0.1:0: unreachable"),
         "{stdout}"
     );
-    assert!(stdout.contains("tmux: tmux 3.5\n"), "{stdout}");
     assert!(stdout.contains(&format!(
         "agent claude: {} — Claude CLI 1.0.0; tested ",
         env.bin.join("claude").display()
@@ -241,6 +261,7 @@ fn doctor_reports_missing_and_unavailable_builtin_versions() {
     );
     let stdout = stdout_of(&output);
     assert!(stdout.contains("agent codex: not found on PATH"));
+    assert!(stdout.contains("herdr: not found on PATH; tested "));
     assert!(!stdout.contains("agent lead:"));
 }
 

@@ -1,24 +1,24 @@
-use super::archive::{archive_worker_dir, capture_final_pane, final_pane_path};
-use super::meta::{meta_path, read_meta_if_exists};
+use super::archive::{archive_worker_dir, save_final_pane};
+use super::meta::{WorkerMeta, meta_path, read_meta_if_exists};
 use super::resolve::{no_live_worker_message, resolve_worker_if_exists};
 use super::validation::validate_task_label;
 use super::worktree;
 use crate::commands::Output;
-#[cfg(test)]
-use crate::store::atomic_write;
+use crate::mux::{self, TargetState, WindowTarget};
 use crate::store::{self, Scope};
-use crate::tmux::{self, TargetState, WindowTarget};
-use crate::util::{self, append_line};
+use crate::util;
 use crate::wake::{self, WakeKind};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
+use std::fs;
+
+const FINAL_PANE_CAPTURE_LINES: usize = 2000;
 
 struct WorkerCloseOutcome {
     id: String,
     archive_dir: Utf8PathBuf,
-    pane_path: Option<Utf8PathBuf>,
-    pane_error: Option<String>,
+    pane: Result<Option<Utf8PathBuf>>,
     tree: Option<String>,
     window: WindowCloseOutcome,
 }
@@ -41,8 +41,8 @@ enum WindowCloseOutcome {
     },
 }
 
-/// Tear down spawned workers. The tmux window may already be gone, so window
-/// close errors are reported but do not strand metadata.
+/// Tear down spawned workers. Keep the reporting path until the backend
+/// permits archival, including its recovery rules for missing windows.
 pub fn worker_close(
     id: Option<String>,
     task_label: Option<String>,
@@ -87,7 +87,7 @@ fn close_all_workers(output: &mut Output<'_>) -> Result<()> {
 struct WorkerCloseSelection {
     ids: Vec<String>,
     /// Workers whose `meta.json` could not be read at all. They cannot be matched or skipped by
-    /// label, and niles cannot reach them (the tmux target lives only in `meta.json`), so they are
+    /// label, and niles cannot reach them (the target lives only in `meta.json`), so they are
     /// surfaced for manual removal rather than treated as outside the requested task label.
     unreadable: Vec<(String, String)>,
 }
@@ -152,15 +152,14 @@ fn select_worker_ids_by_task(label: &str) -> Result<WorkerCloseSelection> {
 }
 
 fn print_single_close_outcome(outcome: &WorkerCloseOutcome, output: &mut Output<'_>) -> Result<()> {
-    if let Some(path) = &outcome.pane_path {
-        writeln!(output.out, "pane: {path}")?;
-    }
-    if let Some(err) = &outcome.pane_error {
-        writeln!(
+    match &outcome.pane {
+        Ok(Some(path)) => writeln!(output.out, "pane: {path}")?,
+        Ok(None) => {}
+        Err(err) => writeln!(
             output.out,
             "pane not captured for worker {}: {err}",
             outcome.id
-        )?;
+        )?,
     }
     print_window_close_detail(outcome, output)?;
     if let Some(tree) = &outcome.tree {
@@ -177,10 +176,10 @@ fn print_group_close_success(outcome: &WorkerCloseOutcome, output: &mut Output<'
         "  {},closed,{}",
         outcome.id, outcome.archive_dir
     )?;
-    if let Some(err) = &outcome.pane_error {
+    if let Err(err) = &outcome.pane {
         writeln!(output.out, "  {},pane-not-captured,{err}", outcome.id)?;
     }
-    if let Some(err) = outcome.window.kill_error() {
+    if let Some((_, err)) = outcome.window.kill_failure() {
         writeln!(output.out, "  {},window-not-closed,{err}", outcome.id)?;
     }
     if let Some(state) = outcome.window.state() {
@@ -198,55 +197,19 @@ fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
     let _worker_lock = Scope::Worker(&project, id).reserve()?;
     let worker_dir = resolve_worker_if_exists(id)?.with_context(|| no_live_worker_message(id))?;
     let meta = read_meta_if_exists(&worker_dir)?.with_context(|| no_live_worker_message(id))?;
+    mux::local_name(&meta.window)?;
     let tree = meta
         .tree
         .as_deref()
         .map(|tree| Scope::Tree(tree).reserve().map(|lock| (tree, lock)))
         .transpose()?;
-    let status_path = wake::status_log_path(&worker_dir);
-    append_closed_sentinel(&status_path, id)?;
-
-    let window = match WindowTarget::parse(&meta.window) {
-        Ok(recorded) => match tmux::target_state(&recorded, &meta.project, &meta.id) {
-            TargetState::Live | TargetState::PaneExited => {
-                WindowCloseOutcome::Recorded(KilledWindow {
-                    target: recorded,
-                    error: None,
-                })
-            }
-            TargetState::OrphanRecovered { actual } => WindowCloseOutcome::Recovered {
-                recorded,
-                actual: KilledWindow {
-                    target: actual,
-                    error: None,
-                },
-            },
-            TargetState::WindowDead => WindowCloseOutcome::WindowDead,
-            TargetState::OrphanGone => WindowCloseOutcome::OrphanGone,
-            TargetState::Unknown { error } => WindowCloseOutcome::Unknown { error },
-        },
-        Err(err) => WindowCloseOutcome::Unknown {
-            error: format!("worker {id} metadata has invalid tmux window target: {err:#}"),
-        },
-    };
-
-    let (pane_path, pane_error) = match window.kill_target() {
-        Some(target) => match capture_final_pane(&worker_dir, target) {
-            Ok(path) => (path, None),
-            Err(err) => (None, Some(err.to_string())),
-        },
-        None => (None, None),
-    };
-    let captured_pane = pane_path.is_some();
-
-    let window = window.kill();
-
+    let (window, capture) = close_window(&meta, &worker_dir)?;
     let finished_at = Utc::now();
     let archive_dir = archive_worker_dir(&project, id, &worker_dir, finished_at)?;
-    let pane_path = captured_pane.then(|| final_pane_path(&archive_dir));
+    let pane = capture.and_then(|text| save_final_pane(&archive_dir, text));
     let tree = match tree {
         Some(_)
-            if window.kill_error().is_some()
+            if window.kill_failure().is_some()
                 || matches!(window, WindowCloseOutcome::Unknown { .. }) =>
         {
             Some("kept: worker window may still be running".to_owned())
@@ -258,11 +221,64 @@ fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
     Ok(WorkerCloseOutcome {
         id: id.to_owned(),
         archive_dir,
-        pane_path,
-        pane_error,
+        pane,
         tree,
         window,
     })
+}
+
+fn close_window(
+    meta: &WorkerMeta,
+    worker_dir: &Utf8Path,
+) -> Result<(WindowCloseOutcome, Result<String>)> {
+    let id = &meta.id;
+    let status = wake::status_log_path(worker_dir);
+    let line = wake::line(WakeKind::Closed, id);
+    let kill = |target, recovered_from| {
+        // Include reports that arrive during capture in the locked capacity check.
+        let capture =
+            mux::backend().capture_pane(&mux::Target::window(&target), FINAL_PANE_CAPTURE_LINES);
+        let error = util::append_on_success(&status, &line, || {
+            mux::backend().close_worker_window(&target)
+        })?;
+        let actual = KilledWindow { target, error };
+        let window = match recovered_from {
+            Some(recorded) => WindowCloseOutcome::Recovered { recorded, actual },
+            None => WindowCloseOutcome::Recorded(actual),
+        };
+        Ok((window, capture))
+    };
+    let mut pending = None;
+    let window = match WindowTarget::parse(&meta.window) {
+        Ok(recorded) => match mux::backend().target_state(&recorded, &meta.project, id)? {
+            TargetState::Live | TargetState::PaneExited => return kill(recorded, None),
+            TargetState::OrphanRecovered { actual } => return kill(actual, Some(recorded)),
+            TargetState::WindowDead => WindowCloseOutcome::WindowDead,
+            TargetState::LaunchPending { ticket } => {
+                ensure!(ticket.starts_with(worker_dir), "foreign launch for {id}");
+                pending = Some(ticket);
+                WindowCloseOutcome::WindowDead
+            }
+            TargetState::OrphanGone => WindowCloseOutcome::OrphanGone,
+            TargetState::Unknown { error } => WindowCloseOutcome::Unknown { error },
+        },
+        Err(err) => WindowCloseOutcome::Unknown {
+            error: format!(
+                "worker {id} metadata has invalid {} window target: {err:#}",
+                mux::backend().binary()
+            ),
+        },
+    };
+
+    util::append_on_success(&status, &line, || {
+        if let Some(ticket) = pending {
+            fs::remove_dir(ticket).with_context(|| {
+                format!("could not cancel pending launch for {id}, retry close")
+            })?;
+        }
+        Ok(())
+    })?;
+    Ok((window, Ok(String::new())))
 }
 
 fn print_window_close_detail(outcome: &WorkerCloseOutcome, output: &mut Output<'_>) -> Result<()> {
@@ -293,43 +309,9 @@ fn print_window_close_detail(outcome: &WorkerCloseOutcome, output: &mut Output<'
 }
 
 impl WindowCloseOutcome {
-    fn kill_target(&self) -> Option<&WindowTarget> {
-        match self {
-            Self::Recorded(killed) => Some(&killed.target),
-            Self::Recovered { actual, .. } => Some(&actual.target),
-            Self::WindowDead | Self::OrphanGone | Self::Unknown { .. } => None,
-        }
-    }
-
-    fn kill(mut self) -> Self {
-        match &mut self {
-            Self::Recorded(killed) => {
-                killed.error = tmux::kill_window(&killed.target)
-                    .err()
-                    .map(|err| err.to_string())
-            }
-            Self::Recovered { actual, .. } => {
-                actual.error = tmux::kill_window(&actual.target)
-                    .err()
-                    .map(|err| err.to_string())
-            }
-            Self::WindowDead | Self::OrphanGone | Self::Unknown { .. } => {}
-        }
-        self
-    }
-
-    fn kill_error(&self) -> Option<&str> {
-        match self {
-            Self::Recorded(killed) => killed.error.as_deref(),
-            Self::Recovered { actual, .. } => actual.error.as_deref(),
-            Self::WindowDead | Self::OrphanGone | Self::Unknown { .. } => None,
-        }
-    }
-
     fn kill_failure(&self) -> Option<(&WindowTarget, &str)> {
         match self {
-            Self::Recorded(killed) => killed.error.as_deref().map(|err| (&killed.target, err)),
-            Self::Recovered { actual, .. } => {
+            Self::Recorded(actual) | Self::Recovered { actual, .. } => {
                 actual.error.as_deref().map(|err| (&actual.target, err))
             }
             Self::WindowDead | Self::OrphanGone | Self::Unknown { .. } => None,
@@ -353,32 +335,4 @@ fn close_all_worker_ids() -> Result<Vec<String>> {
         .filter(|entry| meta_path(&entry.worker_dir).exists())
         .map(|entry| entry.id)
         .collect())
-}
-
-fn append_closed_sentinel(path: &Utf8Path, id: &str) -> Result<()> {
-    append_line(path, &wake::line(WakeKind::Closed, id))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::temp_test_path;
-    use std::fs;
-
-    #[test]
-    fn closed_sentinel_starts_on_its_own_line() {
-        let dir = temp_test_path("worker-sentinel");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("status.log");
-        atomic_write(&path, "working: close requested").unwrap();
-
-        append_closed_sentinel(&path, "auth-fix").unwrap();
-
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "working: close requested\nclosed: auth-fix\n"
-        );
-
-        fs::remove_dir_all(&dir).unwrap();
-    }
 }
