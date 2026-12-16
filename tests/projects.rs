@@ -126,11 +126,12 @@ fn home_bindings_install_on_a_real_server() {
     let start = ["new-session", "-d", "-s", "niles+home"];
     assert_ok("start tmux", &tmux(&start));
     fs::create_dir_all(env.home.join(".niles")).unwrap();
-    let config = "tmux: {bindings: true}";
+    let config = "backend: herdr\ntmux: {bindings: true}";
     atomic_write(env.home.join(".niles/config.yaml"), config).unwrap();
     let mut niles = env.niles(&env.root, &[]);
     niles.envs([
         ("HOME", env.home.to_str().unwrap()),
+        ("NILES_BACKEND", "tmux"),
         ("TMUX_REAL", &real_tmux),
         ("TMUX_SOCKET", socket.to_str().unwrap()),
     ]);
@@ -139,7 +140,10 @@ fn home_bindings_install_on_a_real_server() {
     assert_ok("stop tmux", &tmux(&["kill-server"]));
     assert_ok("bare niles", &result);
     let keys = stdout_of(&installed);
-    let popup = format!("display-popup -E \"'{}'\"", env!("CARGO_BIN_EXE_niles"));
+    let popup = format!(
+        "display-popup -E \"NILES_BACKEND=tmux '{}'\"",
+        env!("CARGO_BIN_EXE_niles")
+    );
     let line = |key| {
         keys.lines()
             .find(|l| l.split_whitespace().nth(3) == Some(key))

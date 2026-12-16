@@ -58,10 +58,7 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
-    mux::select(matches!(
-        cli.command,
-        None | Some(CommandName::Setup(_) | CommandName::Remote { .. } | CommandName::Doctor)
-    ))?;
+    mux::select()?;
     let selection = || {
         cli.setup
             .as_deref()

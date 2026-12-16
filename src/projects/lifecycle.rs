@@ -119,6 +119,7 @@ pub(crate) fn close_worker(name: &str, id: &str, run: &Run) -> Result<Closed> {
 pub(crate) fn niles_in(project: &Utf8Path, args: &[&str]) -> Result<String> {
     let output = Command::new(env::current_exe().context("failed to find niles executable")?)
         .args(args)
+        .envs(mux::environment())
         .current_dir(project)
         .stdin(Stdio::null())
         .output()

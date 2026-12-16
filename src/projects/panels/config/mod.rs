@@ -28,7 +28,11 @@ mod tests;
 fn items(project: Option<&ProjectName>) -> Result<Vec<Item>> {
     let entries = registry::entries()?;
     let Some(name) = project else {
-        return Ok(items::global(&user::path()?, &entries));
+        return Ok(items::global(
+            &user::path()?,
+            &entries,
+            (mux::backend().binary(), mux::source()),
+        ));
     };
     let entry = entries
         .iter()

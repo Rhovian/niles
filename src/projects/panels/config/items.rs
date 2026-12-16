@@ -5,6 +5,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::{
     agents::{self, ModelCatalogue},
     config::user::{DEFAULT_BINDINGS, DEFAULT_THEME, FileConfig},
+    mux,
     projects::registry,
     watch,
     workspace_manifest::{self, MISSING, WorkspaceManifest, clamp, manifest_tiers},
@@ -75,11 +76,23 @@ pub(super) enum Step {
 
 pub(super) use crate::workspace_manifest::Tier;
 
-pub(super) fn global(config: &Utf8Path, registry: &[registry::Entry]) -> Vec<Item> {
+pub(super) fn global(
+    config: &Utf8Path,
+    registry: &[registry::Entry],
+    (backend, source): (&str, &'static str),
+) -> Vec<Item> {
     let mut items = vec![Item::Section(CONFIG_YAML.to_owned())];
     match FileConfig::load(config) {
         Ok(file) => items.extend(
             [
+                Setting {
+                    note: if source == BUILTIN {
+                        Note::None
+                    } else {
+                        Note::Builtin(mux::DEFAULT_BACKEND.to_owned())
+                    },
+                    ..plain("backend", backend, source)
+                },
                 setting(
                     "theme",
                     file.theme.map(|theme| theme.slug().to_owned()),

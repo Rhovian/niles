@@ -15,6 +15,7 @@ invoking it authorizes fetching missing skills and writing the default project m
 The caller owns consent and CLI authentication; setup does not accept harness trust prompts.
 
 The selected multiplexer can run commands, read pane contents and type into agent sessions.
+Niles uses tmux by default. The user config and the process environment can select Herdr.
 Trust the executables on `PATH`, the server and its socket, including any `HERDR_SOCKET_PATH`
 you supply. Keep socket and session files private. A managed Herdr server reads generated
 configuration under `~/.niles` and executes `niles status home` for the tab bar. Herdr may

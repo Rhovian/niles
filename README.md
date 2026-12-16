@@ -26,9 +26,9 @@ keeps that time small.
 On Unix, install tmux or [Herdr](https://herdr.dev/) (0.9.5 or later), plus at least one agent CLI.
 Put them on `PATH` and log in to the agent CLI. Cargo installs also need Rust 1.89+.
 
-From a plain terminal, `niles` prefers Herdr when installed and otherwise uses tmux.
-Run `NILES_BACKEND=tmux niles` to keep using tmux. See [backend selection](docs/setup.md#backend-selection)
-for existing sessions and services.
+Both backends ship in every binary. Niles uses tmux by default. Set `backend: herdr` in
+`~/.niles/config.yaml` to opt in, or set `NILES_BACKEND=herdr` for one invocation.
+See [backend selection](docs/setup.md#backend-selection) for sessions and services.
 
 The following versions are tested. Include your version when reporting a problem.
 
@@ -37,6 +37,8 @@ The following versions are tested. Include your version when reporting a problem
 | Claude Code | 2.1.334 |
 | Codex | 0.172.0 |
 | pi coding agent | 1.7.0 |
+| tmux | 3.8a |
+| Herdr | 0.9.5 |
 
 ## Quickstart
 

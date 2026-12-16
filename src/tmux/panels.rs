@@ -1,4 +1,4 @@
-use super::{SessionName, TmuxTarget, WindowTarget, run, session};
+use super::{BACKEND_ENV, SessionName, TmuxTarget, WindowTarget, run, session};
 use crate::util;
 use anyhow::Result;
 
@@ -28,6 +28,8 @@ pub(crate) fn open_panel(name: &str, flags: &[&str]) -> Result<WindowTarget> {
         "-k",
         "-t",
         &target,
+        "env",
+        BACKEND_ENV,
         executable.as_str(),
         "panel",
         name,

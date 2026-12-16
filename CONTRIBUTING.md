@@ -28,8 +28,9 @@ change, including adding, removing, or renaming commands or flags, changing `--j
 a removed or renamed flag or a manifest format change, the release notes say what to update.
 Major releases are reserved for a fundamental change in what niles is; there is no fixed trigger.
 
-1. Bump `version` in `Cargo.toml` through a normal PR, and update the tested agent CLI versions
-   in `src/agents/families.rs` and the README following [Agent CLI compatibility](#agent-cli-compatibility).
+1. Bump `version` in `Cargo.toml` through a normal PR. Update the tested versions and the README
+   together after qualification. Follow [Agent CLI compatibility](#agent-cli-compatibility) and
+   [Multiplexer CLI compatibility](#multiplexer-cli-compatibility).
 2. After merge, tag `vX.Y.Z` on `main` and push the tag.
 3. The release workflow builds the binaries, publishes the GitHub release, then publishes the crate
    to crates.io. It then adds the tested CLI versions from the README to the release notes.
@@ -47,14 +48,14 @@ and `doctor` identify the nightly build correctly.
 
 ## Agent CLI compatibility
 
-Follow this procedure when asked what changed in new agent CLI releases or what Niles should
-change. `gh` must be installed and authenticated. Release checks run manually; the
-interactive fixture tests described below run in CI.
+Follow this procedure for new CLI releases. `gh` must be installed and authenticated. Release
+checks run manually. The interactive fixture tests described below run in CI.
 
 1. Run `scripts/cli-versions.sh`. It prints TSV fields `cli`, `installed`, `tested`, `latest`,
    `repo`, `result`. Exit 0 means report “all covered” and stop; exit 2 means report stderr and
    stop. Exit 1 means inspect each `newer` row. Latest versions come from release names;
-   missing installations still get release lookups.
+   missing installations still get release lookups. For `tmux` and `herdr` rows, use
+   [Multiplexer CLI compatibility](#multiplexer-cli-compatibility) after step 2.
 2. Read what changed: `gh release list --repo <repo> --exclude-pre-releases --limit 100
    --json name,tagName,publishedAt`, selecting releases after the name carrying the tested
    version. Use each release's exact `tagName` for `gh release view <tagName> --repo <repo>
@@ -74,7 +75,7 @@ interactive fixture tests described below run in CI.
    form-elicitation payloads, prompt errors, cancellation confirmation, and session/load replay.
    For pi also check `agents/acp.rs` readiness metadata and `agents/pi-subscription.js`
    request-time OAuth enforcement, including a credential change during a running session.
-4. Run `scripts/cli-versions.sh --plan`, show it to the operator and ask for approval. Only on
+4. For agent updates, run `scripts/cli-versions.sh --plan`, show it to the operator and ask for approval. Only on
    their yes, run `scripts/cli-versions.sh --update`, then re-run the script: every target row
    must show `installed` = `latest`. Planning preflights all three installations; unsupported
    ownership fails before updates. npm uses pinned versions in its existing global prefix
@@ -108,6 +109,27 @@ scripts. `--update` changes host installations once the plan is approved, and pa
 and runs commands as argument arrays, never evaluating feed or CLI output as shell code.
 `niles compat` runs real agents with approval-bypass flags and your logins; its temporary
 directory keeps evidence, not a sandbox.
+
+### Multiplexer CLI compatibility
+
+The check tracks both backends, including missing installations. tmux release names include
+`tmux 3.8a`, with tag `3.8a`. Herdr uses `v0.9.5` for both its release name and tag.
+The script orders a tmux maintenance suffix after the unsuffixed release.
+`--plan`, `--update`, and `niles compat` cover agent CLIs. Qualify each changed multiplexer
+with the candidate binary on `PATH` and run its real-server smoke tests:
+
+```sh
+cargo test --test projects home_bindings_install_on_a_real_server -- --exact
+cargo test --test projects live_projects_survive_a_service_environment -- --exact
+cargo test --test onboarding unattended::herdr_preserves_indented_scrollback_after_the_worker_exits -- --ignored --exact
+```
+
+These tests start private servers and use fixture agents. Run only the commands for the
+backend being qualified. Use `niles doctor` to record the installed and tested versions and
+the selected backend. On pass, update `TESTED_VERSION` in `src/tmux.rs` or `src/herdr.rs` and
+the matching README table row in the same PR. Keep Herdr's runtime protocol minimum in
+`src/herdr.rs` tied to the API Niles needs. A newer tested release by itself leaves that
+minimum unchanged. Release notes copy the README table.
 
 ## Legal and security
 

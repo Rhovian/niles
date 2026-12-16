@@ -255,7 +255,8 @@ impl Herdr {
             "niles-pane"
         };
         let claim = ticket.map_or("-", Utf8Path::as_str);
-        let mut command = vec!["sh", "-c", RUN, role, &tag, claim];
+        let socket = format!("HERDR_SOCKET_PATH={}", self.socket);
+        let mut command = vec!["sh", "-c", RUN, role, &tag, claim, "env", &socket];
         command.extend(argv);
         let label = format!("{}:{}", target.session(), target.window());
         let reply = Self::request::<Applied>(

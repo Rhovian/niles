@@ -80,8 +80,11 @@ pub fn run() -> Result<()> {
     result?;
     mouse_restored?;
     // Replacing the process keeps its pane, so the operator's layout survives an upgrade.
-    Err(Command::new(&explorer.binary).arg("explorer").exec())
-        .context("failed to restart the explorer")
+    Err(Command::new(&explorer.binary)
+        .arg("explorer")
+        .envs(mux::environment())
+        .exec())
+    .context("failed to restart the explorer")
 }
 
 fn modified(binary: &Path) -> Result<SystemTime> {

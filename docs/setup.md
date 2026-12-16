@@ -2,18 +2,17 @@
 
 ## Backend selection
 
-From a plain terminal, `niles` and `niles setup --start` use Herdr if it is on `PATH`, otherwise
-tmux. Inside tmux, Niles stays in tmux. Inside Herdr, it uses the server identified by
-`HERDR_SOCKET_PATH`. Run `niles` to open the explorer and start projects there. Use a Niles
-project pane for `niles start` and `niles spawn`.
+Both backends ship in every binary. Niles uses tmux by default. To opt in to Herdr, put
+`backend: herdr` in `~/.niles/config.yaml`. Set `NILES_BACKEND=tmux` or `NILES_BACKEND=herdr`
+to override the file for one invocation and the sessions it starts. These are the two valid
+values. Installed tools, sockets and the enclosing multiplexer do not select a backend.
 
-Set `NILES_BACKEND=tmux` or `NILES_BACKEND=herdr` to override detection. Use the same setting
-for your shell and remote service, especially when both tools are installed. Commands outside
-a multiplexer look for the running Niles Herdr socket before using tmux. Set
-`HERDR_SOCKET_PATH` to an absolute socket path to target your own server. Niles leaves that
-server's configuration and startup to you. A connection failure never switches backends.
-Close running projects before switching backends. A Herdr worker's recorded socket determines
-which server can receive messages or close its pane.
+Once you select Herdr, set `HERDR_SOCKET_PATH` to an absolute path to use your own server.
+Niles leaves that server's configuration and startup to you. A connection failure stops the
+command. Use the same backend for your shell and remote service. Close running projects before
+switching. A Herdr worker's recorded socket determines which server can receive messages or close
+its pane. Run `niles` to open the explorer and start projects there. Use a Niles project pane for
+`niles start` and `niles spawn`.
 
 If Niles cannot connect to launch a worker, you can retry immediately. After an uncertain
 reply, Niles checks for the new pane and retains the files if the outcome is still unknown.
@@ -96,10 +95,15 @@ Change settings in the CONFIG panel or in `~/.niles/config.yaml`. An unknown key
 error that names the file.
 
 ```yaml
+backend: tmux
 theme: tokyo-night
 tmux:
   bindings: true
 ```
+
+`backend` is read-only in CONFIG. The panel shows the backend of its own process and how it was
+selected. Niles-launched panes carry their backend in `NILES_BACKEND` so edits take effect on a
+new invocation from your shell.
 
 `theme` picks the palette, `tokyo-night` by default: `dracula`, `one-dark-pro`, `nord`,
 `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`, `gruvbox-light`, `tokyo-night`,

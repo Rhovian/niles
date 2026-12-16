@@ -1,7 +1,7 @@
 use crate::agents::AgentSpec;
 use crate::util::{self, current_dir_utf8, find_on_path};
 use crate::workspace_manifest::setup::SetupSelection;
-use crate::{build_info, mux, workspace_manifest};
+use crate::{build_info, herdr, mux, tmux, workspace_manifest};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use chrono::{DateTime, Utc};
@@ -32,10 +32,15 @@ pub(crate) fn doctor(selection: Option<&SetupSelection>) -> Result<()> {
 }
 
 fn print_setup(workspace: &Utf8Path, selection: Option<&SetupSelection>) -> Result<()> {
-    let binary = mux::backend().binary();
-    match find_on_path(binary) {
-        Some(path) => println!("{binary}: {}", version_line(&path, "-V")),
-        None => println!("{binary}: not found on PATH"),
+    println!("backend: {}", mux::backend().binary());
+    for (binary, flag, tested) in [
+        ("tmux", "-V", tmux::TESTED_VERSION),
+        ("herdr", "--version", herdr::TESTED_VERSION),
+    ] {
+        match find_on_path(binary) {
+            Some(path) => println!("{binary}: {}; tested {tested}", version_line(&path, flag)),
+            None => println!("{binary}: not found on PATH; tested {tested}"),
+        }
     }
 
     let Some(manifest) = workspace_manifest::load(workspace, selection)? else {

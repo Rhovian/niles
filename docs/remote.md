@@ -13,6 +13,11 @@ stage and apply a release, migrate legacy authentication, enroll a host, or reco
 a previous deployment. The guide ships with the imported `remote-setup` skill, so
 operators can use it from the skill cache.
 
+Use the same multiplexer backend in the host service and your local Niles sessions. Put the
+persistent choice in the service account's user config, or set `NILES_BACKEND` in the service
+environment. For an external Herdr server, set `HERDR_SOCKET_PATH` there as well.
+See [backend selection](setup.md#backend-selection).
+
 ### Configure tsidp
 
 The remote setup skill imports the companion at the same revision. Use the

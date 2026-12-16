@@ -22,6 +22,9 @@ mod socket;
 mod terminal;
 mod view;
 
+pub(crate) const TESTED_VERSION: &str = "0.9.5";
+const MIN_PROTOCOL: u32 = 22;
+
 pub(crate) struct Herdr {
     pub(crate) socket: Utf8PathBuf,
     namespace: String,

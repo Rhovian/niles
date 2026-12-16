@@ -69,7 +69,7 @@ def reply(method, p):
         listed = list(panes.values())
         if phase == "claim":
             phase = "claimed"
-            subprocess.run(delayed[-1], env=dict(inside, PATH=str(Path.cwd() / "bin")), check=True, timeout=5)
+            subprocess.run(delayed[-1], env=inside, check=True, timeout=5)
             panes[pending] = pane(pending, delayed[-1])
         if phase == "moving":
             # The explorer parks the old tab after listing and before export.
@@ -174,7 +174,7 @@ class Handler(StreamRequestHandler):
         self.wfile.write((json.dumps(dict(id=request["id"], **response)) + "\n").encode())
 
 
-inside = dict(os.environ, HERDR_SOCKET_PATH=socket, HERDR_PANE_ID=lead)
+inside = dict(os.environ, NILES_BACKEND="herdr", HERDR_SOCKET_PATH=socket, HERDR_PANE_ID=lead)
 
 
 def run(*args, fails=False, prefix=(), **extra):
@@ -232,10 +232,11 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     del panes[pending]
     phase = "connected"
     assert "kept worker c" in run(*retry, fails=True)
-    (directory / "launch.sh").write_text(": > reused-script")
+    (directory / "launch.sh").write_text('printf "%s" "$HERDR_SOCKET_PATH" > reused-script')
     for argv, current in [(delayed[-2], False), (delayed[-1], True)]:
-        subprocess.run(argv, env=inside, check=True, timeout=5)
+        subprocess.run(argv, env=dict(inside, HERDR_SOCKET_PATH=socket + "2"), check=True, timeout=5)
         assert Path("reused-script").exists() == Path("stranded-holder").exists() == current
+    assert Path("reused-script").read_text() == socket
     run("close", "c")
     peek = ("peek", "a", "--lines", "2")
     assert run(*peek).strip() == "two extra rows"

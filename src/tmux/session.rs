@@ -1,5 +1,6 @@
 use super::{
-    LeadStart, SessionName, TmuxTarget, Window, WindowPresence, run, session_output, target,
+    BACKEND_ENV, LeadStart, SessionName, TmuxTarget, Window, WindowPresence, run, session_output,
+    target,
 };
 use crate::{
     agent_window::shell_quote,
@@ -97,7 +98,7 @@ pub(crate) fn configure_status(session: &SessionName, theme: &Theme) -> Result<(
 /// A status-format job that runs `niles status <line>`.
 pub(super) fn status_command(line: &str) -> Result<String> {
     let quoted = shell_quote(executable()?.as_str()).replace('#', "##");
-    Ok(format!("#({quoted} status {line})"))
+    Ok(format!("#({BACKEND_ENV} {quoted} status {line})"))
 }
 
 pub(super) fn set_options(session: &SessionName, options: &[(&str, &str)]) -> Result<()> {
@@ -112,17 +113,17 @@ pub(super) fn set_options(session: &SessionName, options: &[(&str, &str)]) -> Re
 
 pub(crate) fn open_session(session: &SessionName, path: &Utf8Path, start: LeadStart) -> Result<()> {
     let executable = executable()?;
-    let command = match start {
-        LeadStart::Attended => vec!["env", "-u", "NILES_SETUP", executable.as_str(), "start"],
-        LeadStart::Unattended => vec![
-            "env",
-            "-u",
-            "NILES_SETUP",
-            executable.as_str(),
-            "start",
-            "--keep-skills",
-        ],
-    };
+    let mut command = vec![
+        "env",
+        "-u",
+        "NILES_SETUP",
+        BACKEND_ENV,
+        executable.as_str(),
+        "start",
+    ];
+    if start == LeadStart::Unattended {
+        command.push("--keep-skills");
+    }
     let launch = |before: &[&str], after: &[&str]| run(&[before, &command, after].concat());
     let name = session.as_str();
     let window = format!("{}:=niles", target::exact(name));

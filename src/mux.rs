@@ -1,43 +1,86 @@
-use crate::{herdr::Herdr, theme::Theme, tmux::Tmux, util};
+use crate::{config::user, herdr::Herdr, theme::Theme, tmux::Tmux};
 use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8Path;
 use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 use std::{env, fmt, sync::OnceLock, time::Duration};
 
 pub(crate) mod send;
 mod target;
 pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, local_name, recorded};
 
-static HERDR: OnceLock<Herdr> = OnceLock::new();
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Name {
+    Tmux,
+    Herdr,
+}
 
-/// A watcher, explorer or service must keep using the same socket even if PATH changes.
-pub(crate) fn select(prefer_installed: bool) -> Result<()> {
-    let explicit = match env::var("NILES_BACKEND") {
-        Ok(name) if name == "tmux" => return Ok(()),
-        Ok(name) if name == "herdr" => true,
-        Ok(name) => bail!("invalid NILES_BACKEND {name:?}, expected tmux or herdr"),
-        Err(env::VarError::NotPresent) => false,
+pub(crate) const DEFAULT_BACKEND: &str = "tmux";
+
+struct Selection {
+    herdr: Option<Herdr>,
+    source: &'static str,
+}
+
+static SELECTED: OnceLock<Selection> = OnceLock::new();
+static BUILTIN: Selection = Selection {
+    herdr: None,
+    source: "builtin",
+};
+
+pub(crate) fn select() -> Result<()> {
+    let (name, source) = match env::var("NILES_BACKEND") {
+        Ok(name) => (
+            match name.as_str() {
+                DEFAULT_BACKEND => Name::Tmux,
+                "herdr" => Name::Herdr,
+                _ => bail!("invalid NILES_BACKEND {name:?}, expected tmux or herdr"),
+            },
+            "NILES_BACKEND",
+        ),
+        Err(env::VarError::NotPresent) => match user::load_backend()? {
+            Some(name) => (name, "config.yaml"),
+            None => (Name::Tmux, BUILTIN.source),
+        },
         Err(err) => return Err(err).context("invalid NILES_BACKEND"),
     };
-    if !explicit && env::var_os("TMUX").is_some() {
-        return Ok(());
-    }
-    let socket = env::var_os("HERDR_SOCKET_PATH");
-    if !explicit && socket.is_none() && util::find_on_path("herdr").is_none() {
-        return Ok(());
-    }
-    let server = Herdr::new(socket.as_deref())?;
-    if explicit || socket.is_some() || prefer_installed || server.socket.try_exists()? {
-        ensure!(HERDR.set(server).is_ok(), "backend already selected");
-    }
+    let herdr = match name {
+        Name::Tmux => None,
+        Name::Herdr => Some(Herdr::new(env::var_os("HERDR_SOCKET_PATH").as_deref())?),
+    };
+    ensure!(
+        SELECTED.set(Selection { herdr, source }).is_ok(),
+        "backend already selected"
+    );
     Ok(())
 }
 
+fn selected() -> &'static Selection {
+    match SELECTED.get() {
+        Some(selection) => selection,
+        None => &BUILTIN,
+    }
+}
+
 pub(crate) fn backend() -> &'static dyn Backend {
-    match HERDR.get() {
+    match &selected().herdr {
         Some(server) => server,
         None => &Tmux,
     }
+}
+
+pub(crate) fn source() -> &'static str {
+    selected().source
+}
+
+/// Pin backend and socket for children even if the config file changes.
+pub(crate) fn environment() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let socket = selected()
+        .herdr
+        .as_ref()
+        .map(|server| ("HERDR_SOCKET_PATH", server.socket.as_str()));
+    std::iter::once(("NILES_BACKEND", backend().binary())).chain(socket)
 }
 
 #[derive(Clone, Copy, PartialEq)]

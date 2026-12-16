@@ -183,6 +183,7 @@ fn explicit_setup_refuses_manifest_created_during_skill_fetch() {
 #[ignore = "requires Herdr 0.9.5 on PATH"]
 fn herdr_preserves_indented_scrollback_after_the_worker_exits() {
     let env = TestEnv::new("herdr");
+    atomic_write(env.home.join(".niles/config.yaml"), "backend: herdr\n").unwrap();
     let cli = env.bin.join("claude");
     let original = env.bin.join("catalogue");
     fs::create_dir(&original).unwrap();

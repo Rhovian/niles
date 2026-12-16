@@ -1,6 +1,6 @@
 //! Herdr 0.9.5, protocol 22. The CLI has no layout.apply/export subcommands.
 //! https://github.com/herdrdev/herdr/blob/v0.9.5/src/api/schema.rs
-use super::{Herdr, layout::Tags};
+use super::{Herdr, MIN_PROTOCOL, layout::Tags};
 use crate::{agent_window::shell_quote, store, util};
 use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8PathBuf;
@@ -72,7 +72,11 @@ impl Herdr {
         if self.managed && !self.listening()? {
             let dir = self.socket.parent().context("missing socket directory")?;
             fs::create_dir_all(dir)?;
-            let status = format!("{} status home", shell_quote(util::executable()?.as_str()));
+            let status = format!(
+                "NILES_BACKEND=herdr HERDR_SOCKET_PATH={} {} status home",
+                shell_quote(self.socket.as_str()),
+                shell_quote(util::executable()?.as_str())
+            );
             let config = format!(
                 r#"onboarding = false
 [update]
@@ -126,7 +130,7 @@ resume_agents_on_restore = false
         }
         let ping: Ping = self.call("ping", json!({}))?;
         ensure!(
-            ping.protocol >= 22,
+            ping.protocol >= MIN_PROTOCOL,
             "Herdr 0.9.5 or later is required (server protocol {})",
             ping.protocol
         );

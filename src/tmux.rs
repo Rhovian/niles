@@ -20,6 +20,9 @@ use target::{LIVE_WINDOW_FORMAT, TmuxTarget, WindowPresence, window_presence};
 
 pub(crate) struct Tmux;
 
+pub(crate) const TESTED_VERSION: &str = "3.8a";
+const BACKEND_ENV: &str = "NILES_BACKEND=tmux";
+
 /// Runs a tmux command whose output nobody reads.
 ///
 /// Captured rather than inherited: the watcher types into the lead's pane from inside the lead's
@@ -307,6 +310,7 @@ impl Backend for Tmux {
         id: &str,
         start: WorkerStart,
     ) -> Result<()> {
+        let command = format!("{BACKEND_ENV} {command}");
         if start == WorkerStart::Resume {
             return run(&[
                 "respawn-window",
@@ -315,7 +319,7 @@ impl Backend for Tmux {
                 &target.target_arg(),
                 "-c",
                 cwd.as_str(),
-                command,
+                &command,
             ]);
         }
         let session = target.session();
@@ -332,7 +336,7 @@ impl Backend for Tmux {
             window_name,
             "-c",
             cwd.as_str(),
-            command,
+            &command,
         ])?;
         for (option, value) in [
             ("@niles-project", project.as_str()),

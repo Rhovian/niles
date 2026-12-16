@@ -145,6 +145,9 @@ pub fn spawn(
     invocation
         .env
         .push(("NILES_AGENT_DIR".to_owned(), dir.to_string()));
+    invocation
+        .env
+        .extend(mux::environment().map(|(key, value)| (key.to_owned(), value.to_owned())));
     let setup = manifest.source.as_ref();
     if let Some(setup) = setup {
         writeln!(output.out, "setup: {setup}")?;
