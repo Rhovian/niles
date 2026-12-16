@@ -1,6 +1,6 @@
 use super::Project;
-use super::replacement::{Batch, ModelId};
-use crate::agents::{AgentSpec, ModelCatalogue, picker};
+use super::replacement::Batch;
+use crate::agents::{AgentSpec, ModelCatalogue, ModelId, picker};
 use crate::projects::registry::{self, ProjectName};
 use crate::selection::Selection;
 use crate::theme::{StyleKey, Theme};
@@ -181,13 +181,12 @@ fn replace(
     };
     let target = AgentSpec::parse(&target)?;
     let available = catalogue
-        .inventory(target.family())?
-        .and_then(|models| models.get(target.model()))
+        .lookup(&target)?
         .context("chosen model disappeared from the catalogue")?;
     let mut efforts = BTreeMap::new();
     for effort in original {
         let keep = match &effort {
-            Some(value) => available.efforts.contains(value),
+            Some(value) => available.accepts(&target, value),
             None => available.efforts.is_empty(),
         };
         let replacement = if keep {
@@ -222,15 +221,16 @@ fn replace(
         efforts.insert(effort, replacement);
     }
     let old = source.spec(None)?;
-    let provider_changed = old.provider() != target.provider();
-    let heading = if provider_changed {
+    let previous = catalogue.provider(&old)?;
+    let next = catalogue.provider(&target)?;
+    let heading = if previous != next {
         format!(
             "Review provider change · {} → {}",
-            describe_provider(&old),
-            describe_provider(&target)
+            describe_provider(previous),
+            describe_provider(next)
         )
     } else {
-        format!("Review model replacement · {}", describe_provider(&target))
+        format!("Review model replacement · {}", describe_provider(next))
     };
     let preview = batch.preview(&source, &ModelId::from(&target), &efforts);
     let mut rows = preview.rows().peekable();
@@ -252,8 +252,8 @@ fn replace(
     Ok(preview.apply())
 }
 
-fn describe_provider(spec: &AgentSpec) -> &str {
-    match spec.provider() {
+fn describe_provider(provider: Option<&str>) -> &str {
+    match provider {
         Some(provider) => provider,
         None => "unknown provider",
     }

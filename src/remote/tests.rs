@@ -41,6 +41,7 @@ impl Fixture {
                 setup: None,
                 id: "session".into(),
                 agent: "pi:model:high".into(),
+                route: None,
                 agent_family: None,
                 entry_skill: "solo".parse().unwrap(),
                 model: Some("test-model".into()),
@@ -438,15 +439,7 @@ async fn mobile_sse_filters_snapshot_and_live_turns_before_delivery() {
     .unwrap();
     let mut body = fixture.events("alice", LEAD).await;
     let (_, snapshot) = event(&mut body).await;
-    assert_eq!(
-        snapshot
-            .pointer("/turns")
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(json_field(&snapshot, "/turns").as_array().unwrap().len(), 1);
     assert_eq!(
         json_field(&snapshot, "/turns/0/text"),
         "Summary\n\n\n\nDone."

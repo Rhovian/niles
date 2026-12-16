@@ -30,7 +30,8 @@ Both backends ship in every binary. Niles uses tmux by default. Set `backend: he
 `~/.niles/config.yaml` to opt in, or set `NILES_BACKEND=herdr` for one invocation.
 See [backend selection](docs/setup.md#backend-selection) for sessions and services.
 
-The following versions are tested. Include your version when reporting a problem.
+The following versions are tested. Magpie is an optional [gateway](docs/configuration.md#local-magpie-example).
+Include your version when reporting a problem.
 
 | CLI | Tested version |
 | --- | --- |
@@ -39,6 +40,7 @@ The following versions are tested. Include your version when reporting a problem
 | pi coding agent | 1.7.0 |
 | tmux | 3.8a |
 | Herdr | 0.9.5 |
+| Magpie | 0.1.6636 |
 
 ## Quickstart
 
@@ -102,6 +104,10 @@ project-wide model tiers usable by every skill. Write specs as
 `family:model:effort`, or as `family:model` when `niles models` lists the model without effort levels.
 Update older entries such as `claude:haiku` to include a listed effort, for example
 `claude:haiku:high`.
+
+You can [route models through a gateway](docs/configuration.md#gateway-routes) in native and
+headless sessions. The gateway supplies the catalogue and handles request failover. Project
+tiers still control which agents can launch.
 
 ## Skills in this repository
 

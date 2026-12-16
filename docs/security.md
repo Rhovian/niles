@@ -61,7 +61,7 @@ What Niles launches:
 | Global state | State under `~/.niles/`, outside the clone | Opens state files with `O_NOFOLLOW`; validates worker IDs and labels; uses fixed-length SHA-256 workspace keys with a reserved state leaf to isolate projects. | Parent directories aren't protected; locks don't authenticate writers. |
 | Worker handoffs | `spawn --handoff-from <id>` in the same workspace | Reserves the source ID through launch, checks the metadata and opening brief (including the launch ID for Codex), escapes path controls and reads complete transcript records. Quotes bounded history in the new user prompt and filters that section from remote chat. The destination still needs manifest admission. | The destination family receives potentially sensitive text, command lines and transcript paths. Quoting cannot prevent prompt injection. |
 | Status lines and pane text | Worker status lines and captured pane text | Declares the orchestration contract independently of skills; `niles agent status` rejects invalid kinds and details before appending, and checks reports and staging for `done`. A follow-up dispatch resets the stage requirement and round budget. Escapes control characters in `niles wait`, caps lines at 4,096 bytes, never copies status text into nudges, and sends text with bracketed paste, refusing ESC. | Same-user writers can bypass submission checks by editing the log directly; malformed lines are still skipped by wait. `niles workers`, `report` and `peek` print stored text unsanitized. Any text can still mislead an agent or you. |
-| Headless ACP | Adapter JSON-RPC and local command socket | Keeps one runner per state directory under a lock; uses a private per-user socket directory, checks session identity and offered permission options, binds form answers to pending requests, and strips terminal controls from rendered text. Verifies declared subscription identity before opening a session and on subsequent auth updates. | Same-user writers can forge configuration/state or connect to the socket. An approved tool executes with the agent's permissions; worker bypass remains enabled. |
+| Headless ACP | Adapter JSON-RPC and local command socket | Keeps one runner per state directory under a lock; uses a private per-user socket directory, checks session identity and offered permission options, binds form answers to pending requests, and strips terminal controls from rendered text. For direct connections, verifies declared subscription identity before opening a session and on subsequent auth updates. | Same-user writers can forge configuration/state or connect to the socket. An approved tool executes with the agent's permissions; worker bypass remains enabled. |
 | Agent execution | Launch values and files an agent reads | Passes launch values as separate arguments or shell-quoted; passes models and efforts to the CLI for validation. | Agents act with your full permissions. |
 | Remote API | HTTPS browser and proxy traffic with OIDC bearer tokens | Each web listener verifies the signature, issuer and host audience and applies project grants. | Bearer replay, relay compromise and agent execution as the host user. See [Remote API](#remote-api). |
 | Remote MCP | HTTPS proxy requests with OIDC bearer tokens | Verifies issuer, audience and signature and applies per-project grants to every request. | Bearer replay and agent execution as the host user. See [Remote MCP](#remote-mcp). |
@@ -82,13 +82,30 @@ and any new reports again. Native sends share a worker reservation through submi
 close and respawn cannot redirect a paste to a reused window name.
 
 Headless adapter configuration is generated in agent state, leaving user/project configuration
-files untouched. Codex ACP clears API-key and alternate-provider environment overrides and
+files untouched. For direct launches, Codex ACP clears API-key and alternate-provider environment overrides and
 requests ChatGPT authentication explicitly. Claude ACP also removes API-key/provider environment
 overrides and requires a reported Claude.ai subscription identity. Pi ACP requires pi's own
 `openai` OAuth readiness and pins the selected model in a private launch wrapper.
 A process-local native pi extension rejects API-key authentication at request time,
 including after credential changes or session/load; it does not copy credentials.
 Pi-acp has no ongoing auth-status notification.
+
+[Gateway routes](configuration.md#gateway-routes) are user-wide trust decisions. Each configured
+endpoint receives model requests, including code and prompts, and any configured gateway key.
+Use HTTPS outside a trusted local network. Niles stores the endpoint and key variable name
+in launch state. Worker and lead metadata record the launch route for pricing and context.
+The ACP runner checks the saved route against current user configuration before resolving
+any gateway credential, including on restart. Shell scripts and adapters resolve the credential
+at runtime. The gateway
+controls upstream credentials, billing and request failover. ACP checks that the requested
+billing matches the configured route. It cannot verify how the gateway pays upstream.
+Keep gateway configuration, the multiplexer environment and local agent state private.
+
+The route catalogue and diagnostic probes use bounded HTTP requests with redirects disabled.
+Only the configured catalogue endpoint receives its configured credential. The models.dev
+fallback requests the public dataset without credentials or project identifiers. Catalogue
+results can affect suggestions and estimates. Launch permission still requires the exact
+manifest tier spec. Usage counters and transcripts stay local to the existing telemetry path.
 
 Worker launch, replacement and close reserve IDs outside movable worker directories. Shared project
 reservations exclude deregistration; joining through metadata publication and retirement share tree

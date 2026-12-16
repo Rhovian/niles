@@ -10,15 +10,20 @@ use std::iter;
 pub(super) struct Family {
     pub name: String,
     pub installed: bool,
-    pub models: Result<Vec<Model>, String>,
+    pub models: Vec<Model>,
+    pub error: Option<String>,
 }
 
 impl Family {
     pub(super) fn catalogue_issue(&self) -> Option<&'static str> {
-        match &self.models {
-            Err(_) => Some("catalogue error"),
-            Ok(models) if self.installed && models.is_empty() => Some("no models"),
-            Ok(_) => None,
+        if self.error.is_some() {
+            Some(if self.models.is_empty() {
+                "catalogue error"
+            } else {
+                "partial catalogue"
+            })
+        } else {
+            (self.installed && self.models.is_empty()).then_some("no models")
         }
     }
 }
@@ -33,21 +38,18 @@ pub(super) fn families(catalogue: &ModelCatalogue) -> Vec<Family> {
     agents::profiles()
         .map(|profile| {
             let name = profile.id;
-            let models = catalogue
-                .models(name)
-                .map(|models| {
-                    models
-                        .map(|(name, efforts)| Model {
-                            name: name.to_owned(),
-                            efforts: efforts.to_vec(),
-                        })
-                        .collect()
-                })
-                .map_err(|error| error.to_string());
+            let (models, errors) = catalogue.models(profile);
             Family {
                 name: name.to_owned(),
                 installed: find_on_path(profile.binary).is_some(),
-                models,
+                models: models
+                    .into_iter()
+                    .map(|(name, model)| Model {
+                        name,
+                        efforts: model.efforts,
+                    })
+                    .collect(),
+                error: (!errors.is_empty()).then(|| errors.join("\n")),
             }
         })
         .collect()
@@ -186,12 +188,9 @@ impl Columns {
                 .as_deref()
                 .map(agents::parts)
                 .filter(|(name, _, _)| *name == family.name);
-            match &family.models {
-                Ok(models) => choices(models.iter().cloned(), |model| {
-                    current.is_some_and(|(_, name, _)| name == model.name)
-                }),
-                Err(_) => None,
-            }
+            choices(family.models.iter().cloned(), |model| {
+                current.is_some_and(|(_, name, _)| name == model.name)
+            })
         });
         self.select_effort();
     }

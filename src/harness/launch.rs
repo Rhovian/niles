@@ -1,16 +1,11 @@
 use super::acp;
 use crate::agent_window::shell_quote;
+use crate::agents::gateway::Billing;
 use crate::{agents, telemetry::SessionLink, util};
 use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 use std::env;
-
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-enum Billing {
-    Subscription,
-    ApiKey,
-}
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum Mode {
@@ -37,12 +32,10 @@ impl LaunchArgs {
         };
         match (mode, self.billing) {
             (Mode::NativeTui, None) => Ok(Launch::NativeTui {}),
-            (Mode::Headless, Some(Billing::Subscription)) => Ok(Launch::Headless {
-                billing: HeadlessBilling::Subscription,
-            }),
+            (Mode::Headless, Some(billing)) => Ok(Launch::Headless { billing }),
             (Mode::Headless, None) if default.is_headless() => Ok(default),
-            (Mode::NativeTui, Some(_)) | (Mode::Headless, None | Some(Billing::ApiKey)) => bail!(
-                "headless launch requires --billing subscription; API-key adapters are not qualified yet"
+            (Mode::NativeTui, Some(_)) | (Mode::Headless, None) => bail!(
+                "headless launch requires --billing subscription or a configured API-key gateway with --billing api-key"
             ),
         }
     }
@@ -52,22 +45,27 @@ impl LaunchArgs {
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Launch {
     NativeTui {},
-    Headless { billing: HeadlessBilling },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum HeadlessBilling {
-    Subscription,
+    Headless { billing: Billing },
 }
 
 impl Launch {
     pub(crate) fn is_headless(self) -> bool {
         matches!(self, Self::Headless { .. })
     }
-    pub(crate) fn qualify(self, spec: &agents::AgentSpec) -> Result<()> {
-        if self.is_headless() {
-            let profile = spec
+    pub(crate) fn qualify(self, invocation: &agents::AgentInvocation) -> Result<()> {
+        if let Self::Headless { billing } = self {
+            match &invocation.route {
+                Some(route) => ensure!(
+                    route.billing == billing,
+                    "headless billing disagrees with the configured route"
+                ),
+                None => ensure!(
+                    billing == Billing::Subscription,
+                    "API-key adapters are not qualified without a gateway"
+                ),
+            }
+            let profile = invocation
+                .spec
                 .profile()
                 .acp
                 .context("this agent has no qualified headless ACP adapter")?;
@@ -99,19 +97,21 @@ impl Launch {
         primary: &str,
         worker: bool,
     ) -> Result<()> {
-        if let Self::Headless {
-            billing: HeadlessBilling::Subscription,
-        } = self
-        {
+        invocation.configure_route(dir, self.is_headless())?;
+        if self.is_headless() {
             let mut session = invocation
                 .spec
                 .profile()
                 .acp
                 .context("missing ACP profile")?
                 .adapter
-                .configure(&invocation.spec, primary, worker)?;
-            session.env.extend(invocation.env.clone());
-            acp::prepare(dir, invocation.spec.family(), session)?;
+                .configure(&invocation.spec, invocation.route.as_ref(), primary, worker)?;
+            if invocation.route.is_some() {
+                session.env.splice(..0, invocation.env.clone());
+            } else {
+                session.env.extend(invocation.env.clone());
+            }
+            acp::prepare(dir, &invocation.spec, invocation.route.take(), session)?;
             let executable = env::current_exe()?;
             invocation.binary = "sh";
             invocation.args = vec![

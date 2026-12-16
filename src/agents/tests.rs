@@ -3,6 +3,10 @@ use crate::test_support::assert_err_contains;
 
 #[test]
 fn parses_agent_model_effort_specs() {
+    let routed = ModelCatalogue::partial_fixture();
+    let spec = AgentSpec::parse("codex:unknown").unwrap();
+    let model = routed.lookup(&spec).unwrap().unwrap();
+    assert!(!model.accepts(&spec, "off") && model.accepts(&spec, "high"));
     let max = Some("MAX");
     let haiku = "claude-haiku-4-5-20251001";
     for (input, family, model, effort) in [
@@ -102,7 +106,12 @@ fn invocations_map_models_efforts_and_order_headless_defaults() {
         if invocation.spec.family() == "claude" && !matches!(defaults, Headless) {
             let adapter = invocation.spec.profile().acp.unwrap().adapter;
             let session = adapter
-                .configure(&invocation.spec, "instructions", matches!(defaults, Worker))
+                .configure(
+                    &invocation.spec,
+                    None,
+                    "instructions",
+                    matches!(defaults, Worker),
+                )
                 .unwrap();
             assert_eq!(
                 session.mode.unwrap().to_string(),
@@ -147,10 +156,10 @@ fn pi_acp_wrapper_preserves_rpc_arguments_and_pins_subscription_configuration() 
     let profile = profile_for("pi").unwrap().acp.unwrap();
     let adapter = profile.adapter;
     let other_provider = AgentSpec::parse("pi:tencent/hy3:low").unwrap();
-    assert!(adapter.configure(&other_provider, "", true).is_err());
+    assert!(adapter.configure(&other_provider, None, "", true).is_err());
     let spec = AgentSpec::parse("pi:openai/gpt-6.1-sol:high").unwrap();
     let primary = "instructions 'quoted'\n$(false)";
-    let mut config = adapter.configure(&spec, primary, true).unwrap();
+    let mut config = adapter.configure(&spec, None, primary, true).unwrap();
     assert!(
         serde_json::to_string(&config)
             .unwrap_err()

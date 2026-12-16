@@ -1,3 +1,4 @@
+use crate::agents::gateway::Route;
 use crate::skills::SkillName;
 use crate::store;
 use crate::telemetry::SessionLink;
@@ -23,6 +24,8 @@ pub(crate) struct WorkerMeta {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) on_stage: Vec<SkillName>,
     pub(crate) agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) route: Option<Route>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agent_family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

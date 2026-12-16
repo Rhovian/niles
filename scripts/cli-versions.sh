@@ -23,11 +23,17 @@ tested_version() {
     case $agent in
         tmux|herdr)
             file="$root/src/$agent.rs"
-            id=$agent
-            in_profiles=1
             version_pattern='^pub\(crate\) const TESTED_VERSION: &str = "([^"]+)";$'
             ;;
+        magpie)
+            file="$root/src/doctor.rs"
+            version_pattern='^const MAGPIE_TESTED_VERSION: &str = "([^"]+)";$'
+            ;;
     esac
+    if [[ $file != "$profiles" ]]; then
+        id=$agent
+        in_profiles=1
+    fi
     while IFS= read -r line; do
         if [[ $line == 'const PROFILES: &[AgentProfile] = &[' ]]; then
             in_profiles=1
@@ -145,6 +151,7 @@ extract_version() {
     case $cli in
         tmux) pattern="^(tmux )(${number}\\.${number}[a-z]?)$" ;;
         herdr) pattern="^(herdr |v)(${number}\\.${number}\\.${number})$" ;;
+        magpie) pattern="^(magpie v?|v)(${number}\\.${number}\\.${number})$" ;;
         *) pattern='(^|[[:space:]])v?([0-9]+\.[0-9]+\.[0-9]+([-+][[:alnum:].+-]+)?)' ;;
     esac
     if [[ $text =~ $pattern ]]; then
@@ -156,7 +163,7 @@ extract_version() {
 exit_code=0
 printf 'cli\tinstalled\ttested\tlatest\trepo\tresult\n'
 clis=(codex claude pi)
-if [[ $mode == check ]]; then clis+=(tmux herdr); fi
+if [[ $mode == check ]]; then clis+=(tmux herdr magpie); fi
 for cli in "${clis[@]}"; do
     version_flag=--version
     case $cli in
@@ -165,6 +172,7 @@ for cli in "${clis[@]}"; do
         pi) repo=earendil-works/pi ;;
         tmux) repo=tmux/tmux; version_flag=-V ;;
         herdr) repo=herdrdev/herdr ;;
+        magpie) repo=yetone/magpie ;;
     esac
     installed=missing
     output=''

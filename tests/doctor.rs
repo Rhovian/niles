@@ -173,20 +173,23 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
         "claude:opus:high",
         "claude",
     );
-    write_executable(
-        &env.bin.join("claude"),
-        "#!/bin/sh\nprintf 'Claude CLI 1.0.0\\nsecond line\\n'\n",
-    );
-    write_executable(
-        &env.bin.join("codex"),
-        "#!/bin/sh\nprintf 'Codex CLI 1.0.0\\n'\n",
-    );
-    write_executable(&env.bin.join("pi"), "#!/bin/sh\nprintf 'Pi CLI 1.0.0\\n'\n");
+    for (binary, version) in [
+        ("claude", "Claude CLI 1.0.0"),
+        ("codex", "Codex CLI 1.0.0"),
+        ("pi", "Pi CLI 1.0.0"),
+        ("herdr", "herdr 0.9.4"),
+        ("magpie", "magpie 0.1.6636"),
+    ] {
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = --version ] || exit 42\nprintf '%s\\n' '{version}' 'second line'\n"
+        );
+        write_executable(&env.bin.join(binary), &script);
+    }
 
-    write_executable(
-        &env.bin.join("herdr"),
-        "#!/bin/sh\n[ \"$*\" = --version ] || exit 42\nprintf 'herdr 0.9.4\\n'\n",
-    );
+    let url = gateway::models("{}");
+    atomic_write(env.home.join(".niles/config.yaml"), format!(
+        "backend: tmux\nroutes: {{claude:a: {{via: {url}}}, pi:b: {{via: {url}/v1}}, codex:c: {{via: http://127.0.0.1:0}}}}\n"
+    )).unwrap();
     let output = env
         .niles(&env.root, &["doctor"])
         .env("NILES_BACKEND", "herdr")
@@ -196,7 +199,11 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
     assert_command_success("doctor agents", &output);
     let stdout = stdout_of(&output);
     assert!(stdout.contains("backend: herdr\n"), "{stdout}");
-    for (name, installed) in [("tmux", "tmux 3.5"), ("Herdr", "herdr 0.9.4")] {
+    for (name, installed) in [
+        ("tmux", "tmux 3.5"),
+        ("Herdr", "herdr 0.9.4"),
+        ("Magpie", "magpie 0.1.6636"),
+    ] {
         let prefix = format!("| {name} | ");
         let tested = include_str!("../README.md")
             .lines()
@@ -208,15 +215,21 @@ fn doctor_reports_manifest_binaries_once_with_versions() {
             "{stdout}"
         );
     }
-    assert!(stdout.contains(&format!(
-        "agent claude: {} — Claude CLI 1.0.0; tested ",
-        env.bin.join("claude").display()
-    )));
-    assert!(stdout.contains(&format!(
-        "agent codex: {} — Codex CLI 1.0.0; tested ",
-        env.bin.join("codex").display()
-    )));
-    assert!(stdout.contains("agent pi:"), "{stdout}");
+    let endpoint = format!("gateway {url}:");
+    assert_eq!(stdout.matches(&endpoint).count(), 1, "{stdout}");
+    assert!(stdout.contains(&format!("{endpoint} reachable")));
+    assert!(
+        stdout.contains("gateway http://127.0.0.1:0: unreachable"),
+        "{stdout}"
+    );
+    for (binary, display) in [("claude", "Claude"), ("codex", "Codex"), ("pi", "Pi")] {
+        let path = env.bin.join(binary);
+        let report = format!(
+            "agent {binary}: {} — {display} CLI 1.0.0; tested ",
+            path.display()
+        );
+        assert!(stdout.contains(&report), "{stdout}");
+    }
     assert_eq!(stdout.matches("agent claude:").count(), 1);
     assert!(!stdout.contains("second line"));
 }
@@ -248,6 +261,7 @@ fn doctor_reports_missing_and_unavailable_builtin_versions() {
     let stdout = stdout_of(&output);
     assert!(stdout.contains("agent codex: not found on PATH"));
     assert!(stdout.contains("herdr: not found on PATH; tested "));
+    assert!(stdout.contains("magpie: not found on PATH; tested "));
     assert!(!stdout.contains("agent lead:"));
 }
 

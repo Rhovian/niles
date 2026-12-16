@@ -33,11 +33,22 @@ pub(crate) fn prepare_worker(
     // Pin the log before the agent runs. ID reuse can replace its path
     // before exit. Keep descriptor 3 in the launcher only.
     body.push_str("{\ncode=0\n");
+    let credential = invocation.credential();
+    if let Some((target, key)) = credential {
+        // A missing key aborts the subshell, leaving the worker's exit reporter alive.
+        body.push_str(&format!(
+            "(export {target}=\"${{{key}:?missing gateway key}}\"\nexec "
+        ));
+    }
     body.push_str(&shell_quote(invocation.binary));
     for arg in &invocation.args {
         body.push_str(&format!(" {}", shell_quote(arg)));
     }
-    body.push_str(" \"$(cat \"$BRIEF\")\" 3>&-");
+    body.push_str(" \"$(cat \"$BRIEF\")\"");
+    if credential.is_some() {
+        body.push(')');
+    }
+    body.push_str(" 3>&-");
     // `|| code=$?` rather than a bare call: `set -e` would otherwise abort the script on a failing
     // agent, which is precisely the case the report below exists for.
     body.push_str(" || code=$?\n");

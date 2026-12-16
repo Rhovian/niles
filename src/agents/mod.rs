@@ -4,6 +4,9 @@ mod acp;
 pub(crate) use acp::{AuthSource, SessionConfig, SubscriptionStatus};
 pub(crate) mod catalogue;
 mod families;
+pub(crate) mod gateway;
+mod model_id;
+pub(crate) use model_id::ModelId;
 pub(crate) mod picker;
 mod system_prompt;
 pub(crate) use system_prompt::MAX_EXEC_BYTES;
@@ -27,6 +30,7 @@ pub struct AgentInvocation {
     pub args: Vec<String>,
     pub system_prompt: SystemPromptArg,
     pub spec: AgentSpec,
+    pub(crate) route: Option<gateway::Route>,
     pub env: Vec<(String, String)>,
 }
 
@@ -46,7 +50,12 @@ impl Eq for AgentSpec {}
 
 pub fn invocation(agent: &str, defaults: InvocationDefaults) -> Result<AgentInvocation> {
     let spec = AgentSpec::parse(agent)?;
-    Ok(AgentInvocation::new(spec, defaults))
+    let route = gateway::Registry::load()?
+        .resolve(&ModelId::from(&spec))
+        .cloned();
+    let mut invocation = AgentInvocation::new(spec, defaults);
+    invocation.route = route;
+    Ok(invocation)
 }
 
 impl AgentInvocation {
@@ -70,6 +79,7 @@ impl AgentInvocation {
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
+            route: None,
             spec,
         }
     }

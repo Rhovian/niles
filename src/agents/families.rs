@@ -1,19 +1,19 @@
-use super::acp::{AuthSource, ChildCommand, CommandFile, Readiness, SessionConfig};
+use super::acp::{AuthSource, Readiness};
 use super::catalogue::{Catalogue, Model, Models, StdinRequest, Upgrade};
-use super::{AgentInvocation, AgentSpec, InvocationDefaults};
 use crate::telemetry::SessionLink;
 use anyhow::Result;
 use camino::Utf8Path;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use uuid::Uuid;
 
+mod launch;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AcpProfile {
     pub(crate) binary: &'static str,
-    pub(crate) subscription: &'static str,
     pub(crate) auth: AuthSource,
     pub(crate) adapter: AcpAdapter,
     pub(crate) remove_env: &'static [&'static str],
@@ -32,6 +32,7 @@ pub struct AgentProfile {
     pub(crate) acp: Option<AcpProfile>,
     pub binary: &'static str,
     pub(crate) catalogue: Catalogue,
+    pub(crate) gateway_efforts: &'static [&'static str],
     pub(crate) provider: Option<&'static str>,
     pub tested_version: &'static str,
     pub foreground_args: &'static [&'static str],
@@ -86,6 +87,7 @@ pub(crate) fn session_link(family: &str, dir: &Utf8Path) -> Option<SessionLink> 
 const PROFILES: &[AgentProfile] = &[
     AgentProfile {
         id: "codex",
+        gateway_efforts: &["none", "minimal", "low", "medium", "high", "xhigh"],
         provider: Some("openai"),
         catalogue: Catalogue {
             args: &["debug", "models"],
@@ -96,7 +98,6 @@ const PROFILES: &[AgentProfile] = &[
         acp: Some(AcpProfile {
             binary: "codex-acp",
             adapter: AcpAdapter::Codex,
-            subscription: "ChatGPT subscription",
             auth: AuthSource::Notification("account"),
             remove_env: &[
                 "CODEX_API_KEY",
@@ -128,6 +129,7 @@ const PROFILES: &[AgentProfile] = &[
     },
     AgentProfile {
         id: "claude",
+        gateway_efforts: &["low", "medium", "high", "xhigh", "max"],
         provider: Some("anthropic"),
         catalogue: Catalogue {
             args: &[
@@ -152,7 +154,6 @@ const PROFILES: &[AgentProfile] = &[
         acp: Some(AcpProfile {
             binary: "claude-agent-acp",
             adapter: AcpAdapter::Claude,
-            subscription: "Claude.ai subscription",
             auth: AuthSource::Notification("account"),
             remove_env: &[
                 "ANTHROPIC_API_KEY",
@@ -181,6 +182,7 @@ const PROFILES: &[AgentProfile] = &[
     },
     AgentProfile {
         id: "pi",
+        gateway_efforts: &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         provider: None,
         catalogue: Catalogue {
             args: &["--mode", "rpc", "--no-session", "--no-extensions"],
@@ -194,7 +196,6 @@ const PROFILES: &[AgentProfile] = &[
         acp: Some(AcpProfile {
             binary: "pi-acp",
             adapter: AcpAdapter::Pi,
-            subscription: "ChatGPT subscription (pi openai OAuth)",
             auth: AuthSource::Command(Readiness {
                 binary: "pi",
                 args: &["auth", "check", "--provider", "openai", "--json"],
@@ -281,6 +282,7 @@ fn codex_models(body: Value) -> Result<Models> {
             (
                 model.slug,
                 Model {
+                    route: None,
                     efforts: model
                         .supported_reasoning_levels
                         .into_iter()
@@ -315,6 +317,7 @@ fn claude_models(body: Value) -> Result<Models> {
             (
                 model.value,
                 Model {
+                    route: None,
                     efforts: model.supported_effort_levels,
                     context_window: None,
                     hidden: false,
@@ -369,6 +372,7 @@ fn pi_models(body: Value) -> Result<Models> {
             (
                 format!("{}/{}", model.provider, model.id),
                 Model {
+                    route: None,
                     efforts,
                     context_window: model.context_window,
                     hidden: false,
@@ -377,94 +381,6 @@ fn pi_models(body: Value) -> Result<Models> {
             )
         })
         .collect())
-}
-
-impl AcpAdapter {
-    // codex-acp 2.9.0 src/index.ts and CodexAcpServer.ts consume this session config.
-    pub(crate) fn configure(
-        self,
-        spec: &AgentSpec,
-        primary: &str,
-        worker: bool,
-    ) -> Result<SessionConfig> {
-        Ok(match self {
-            Self::Codex => {
-                let mut config = Map::from_iter([
-                    ("forced_login_method".into(), "chatgpt".into()),
-                    ("model_provider".into(), "openai".into()),
-                    ("developer_instructions".into(), primary.into()),
-                    ("approvals_reviewer".into(), "user".into()),
-                    ("model".into(), spec.model().into()),
-                ]);
-                config.extend(
-                    spec.effort()
-                        .map(|effort| ("model_reasoning_effort".into(), effort.into())),
-                );
-                SessionConfig {
-                    env: vec![
-                        ("CODEX_CONFIG".into(), Value::Object(config).to_string()),
-                        (
-                            "INITIAL_AGENT_MODE".into(),
-                            if worker {
-                                "agent-full-access"
-                            } else {
-                                "workspace-write"
-                            }
-                            .into(),
-                        ),
-                    ],
-                    ..Default::default()
-                }
-            }
-            // claude-agent-acp 0.109.1 new-session-meta.ts / session-mode.ts.
-            // permissionMode in SDK options is ignored; use ACP session/set_mode.
-            Self::Claude => {
-                let mut options = Map::from_iter([("model".into(), spec.model().into())]);
-                options.extend(spec.effort().map(|value| ("effort".into(), value.into())));
-                SessionConfig {
-                    meta: Some(Map::from_iter([
-                        (
-                            "systemPrompt".into(),
-                            serde_json::json!({"type":"preset", "preset":"claude_code", "append":primary}),
-                        ),
-                        ("claudeCode".into(), serde_json::json!({"options": options})),
-                    ])),
-                    mode: Some(
-                        if worker {
-                            "bypassPermissions"
-                        } else {
-                            "default"
-                        }
-                        .into(),
-                    ),
-                    ..Default::default()
-                }
-            }
-            Self::Pi => {
-                anyhow::ensure!(
-                    spec.model().starts_with("openai/"),
-                    "headless pi requires an explicit openai/<model> and pi's own ChatGPT login"
-                );
-                let mut invocation =
-                    AgentInvocation::new(spec.clone(), InvocationDefaults::Foreground);
-                invocation
-                    .args
-                    .extend(["--provider".into(), "openai".into()]);
-                invocation.pass_primary(primary)?;
-                SessionConfig {
-                    child: Some(ChildCommand {
-                        env_key: "PI_ACP_PI_COMMAND",
-                        invocation,
-                        file: CommandFile {
-                            flag: "--extension",
-                            body: include_str!("pi-subscription.js"),
-                        },
-                    }),
-                    ..Default::default()
-                }
-            }
-        })
-    }
 }
 
 #[cfg(test)]

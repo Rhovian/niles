@@ -24,7 +24,16 @@ Run `niles spawn <id> --skill <skill> <task>` as usual. Each worker uses the man
 
 When a worker reports, Niles starts a turn in the lead's existing ACP session. If the lead is busy, Niles groups the reports still pending when it becomes idle into one prompt. Only reports available through `niles wait` start a turn. Each batch contains at most one wake per worker. The lead runs `niles wait --timeout 0`, handles the batch and repeats with `--ack <token>` until the queue is empty (exit 22) or another wait takes over (exit 11).
 
-Headless mode requires an explicit `subscription` billing declaration in the manifest or on the command line. Niles removes Codex API-key overrides and refuses account identity mismatches. Workers retain permission bypass.
+For a [gateway route](configuration.md#gateway-routes), declare the same billing as the route.
+For example, use `--mode headless --billing api-key` or `workers: {mode: headless, billing: api-key}`.
+The gateway owns upstream authentication. Niles can verify agreement with your route declaration
+only. The adapter login requirements above apply to direct launches.
+
+A restart checks the saved route against your current configuration before reading the key.
+Rotating the key in the same variable works. If you remove or change the route, start a new
+session. Archived workers retain their own local usage history even if you reuse the ID.
+
+Direct headless mode requires an explicit `subscription` billing declaration in the manifest or on the command line. Niles removes Codex API-key overrides and refuses account identity mismatches. Workers retain permission bypass.
 Claude shares its native login, supports both modes in one workspace, and respects user and project permission restrictions. Pi requires its own login and an explicit `pi:openai/<model>[:thinking]` spec.
 
 ## Window commands

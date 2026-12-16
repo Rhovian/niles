@@ -13,11 +13,10 @@ pub(crate) fn reason(value: &str, catalogue: &ModelCatalogue) -> Option<&'static
         return None;
     }
     // An unavailable catalogue cannot establish that a saved model requires effort.
-    let Ok(Some(models)) = catalogue.inventory(spec.family()) else {
+    let Ok(model) = catalogue.lookup(&spec) else {
         return None;
     };
-    models
-        .get(spec.model())
+    model
         .filter(|model| !model.hidden && !model.efforts.is_empty())
         .map(|_| "missing effort")
 }

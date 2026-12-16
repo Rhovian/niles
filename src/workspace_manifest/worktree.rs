@@ -1,5 +1,6 @@
 #[cfg(test)]
 use crate::store::parse_yaml;
+use crate::util;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -20,13 +21,7 @@ fn environment<'de, D: Deserializer<'de>>(
     // Serde 1.0.229 implements map deserialization, not process-environment constraints:
     // https://docs.rs/serde/1.0.229/src/serde/core/de/impls.rs.html
     for (key, value) in &env {
-        let mut chars = key.chars();
-        if !chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-            || value.contains('\0')
-        {
+        if !util::shell_identifier(key) || value.contains('\0') {
             return Err(D::Error::custom(
                 "worktree env requires shell identifiers and NUL-free values",
             ));

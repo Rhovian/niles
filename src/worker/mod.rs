@@ -6,6 +6,7 @@ use crate::store::{self, WorkerListEntry};
 #[cfg(feature = "remote")]
 use crate::telemetry::transcript::TranscriptSource;
 use crate::telemetry::{SessionState, Usage};
+#[cfg(feature = "remote")]
 use anyhow::Context;
 
 pub(crate) mod agent_status;
@@ -53,26 +54,21 @@ pub(crate) struct StatusWorker {
 }
 
 pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<StatusWorker>> {
-    worker_snapshot(workspace)?
-        .into_iter()
-        .map(|worker| {
-            let record = usage::worker_session(&worker, chrono::Utc::now())?;
-            let meta = worker.meta.as_ref().with_context(|| {
-                format!(
-                    "worker {} metadata is unreadable: {:?}",
-                    worker.id, worker.read_error
-                )
-            })?;
-            Ok(StatusWorker {
-                id: worker.id.clone(),
-                skill: meta.skill.clone(),
-                window: meta.window.clone(),
-                created_at: meta.created_at,
-                usage: record.usage,
-                state: record.state,
-            })
-        })
-        .collect()
+    let mut workers = Vec::new();
+    for worker in worker_snapshot(workspace)? {
+        let Some((meta, record)) = usage::current_session(&worker)? else {
+            continue;
+        };
+        workers.push(StatusWorker {
+            skill: meta.skill.clone(),
+            window: meta.window.clone(),
+            created_at: meta.created_at,
+            usage: record.usage,
+            state: record.state,
+            id: worker.id,
+        });
+    }
+    Ok(workers)
 }
 
 /// Live worker directory identities and their recorded windows, without activity or logs.

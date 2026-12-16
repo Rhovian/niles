@@ -1,7 +1,9 @@
 use super::operations::{InputDisposition, PermissionAnswer};
 use super::{Adapter, Capabilities, Prompt, SessionId, Turn};
+use crate::agents::gateway::Route;
+use crate::agents::{AgentSpec, SessionConfig};
 use crate::telemetry::transcript::{TextBlock, TextTurn};
-use crate::{agents::SessionConfig, store, util, wake};
+use crate::{store, util, wake};
 use agent_client_protocol::v1::schema::{CreateElicitationResponse, PermissionOptionKind};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -24,15 +26,21 @@ mod view;
 pub(crate) use runner::run;
 pub(crate) use view::clean;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 enum Billing {
+    #[default]
     Subscription,
-    ApiKey,
+    Gateway {
+        agent: String,
+        route: Route,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
 struct Config {
     family: String,
+    // Saved configurations from before gateway routing were subscription-only.
+    #[serde(default)]
     billing: Billing,
     #[serde(flatten)]
     session: SessionConfig,
@@ -47,13 +55,21 @@ struct State {
     capabilities: Capabilities,
     turn: Turn,
 }
-pub(crate) fn prepare(dir: &Utf8Path, family: &str, mut session: SessionConfig) -> Result<()> {
+pub(crate) fn prepare(
+    dir: &Utf8Path,
+    spec: &AgentSpec,
+    route: Option<Route>,
+    mut session: SessionConfig,
+) -> Result<()> {
     session.prepare(dir)?;
     store::write_json(
         &dir.join("acp.json"),
         &Config {
-            family: family.into(),
-            billing: Billing::Subscription,
+            family: spec.family().into(),
+            billing: route.map_or(Billing::Subscription, |route| Billing::Gateway {
+                agent: spec.canonical(),
+                route,
+            }),
             session,
         },
     )

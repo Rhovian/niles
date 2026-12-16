@@ -1,3 +1,4 @@
+use crate::agents::gateway::Routes;
 use crate::{mux, theme::Theme};
 use crate::{store, util};
 use anyhow::{Context, Result};
@@ -39,6 +40,8 @@ pub(crate) struct FileConfig {
     pub(crate) tmux: FileTmux,
     #[serde(skip_serializing_if = "remote_is_empty")]
     pub(crate) remote: FileRemote,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) routes: Routes,
 }
 
 fn backend<'de, D: Deserializer<'de>>(input: D) -> Result<Option<mux::Name>, D::Error> {
@@ -185,6 +188,13 @@ mod tests {
             Some(ThemeName::Nord.palette().success)
         );
         assert!(config.tmux.bindings);
+        let config: FileConfig =
+            store::parse_yaml("backend: herdr\nroutes: {claude:m: {via: https://example.test/team/v1/v1}, pi:m: {via: https://example.test/team//v1}}")
+                .unwrap();
+        let saved: FileConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert!(matches!(saved.backend, Some(mux::Name::Herdr)));
+        assert_eq!(saved.routes, config.routes);
     }
 
     #[test]
@@ -201,6 +211,13 @@ mod tests {
     #[test]
     fn rejects_unknown_names_and_keys() {
         for text in [
+            "routes: {'claude:a,b': {via: https://example.test}}",
+            "routes: {\"claude:a\\nb\": {via: https://example.test}}",
+            "routes: {'claude:a\u{202e}b': {via: https://example.test}}",
+            "routes: {unknown:root: {via: http://localhost}}",
+            "routes: {claude:m: {via: file:///tmp}}",
+            "routes: {pi:m: {via: https://key@example.test}}",
+            "routes: {codex:m: {via: http://localhost, key_env: invalid-name}}",
             "theme: unknown",
             "backend: screen",
             "backend: null",

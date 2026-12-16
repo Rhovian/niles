@@ -1,8 +1,9 @@
 use super::WorkerSnapshot;
 use super::list::print_json;
-use super::meta::{WorkerMeta, meta_path, report_path};
+use super::meta::{WorkerMeta, meta_path, read_meta_if_exists, report_path};
 use super::resolve::window_state;
 use super::snapshot::worker_snapshot;
+use crate::agents::gateway;
 use crate::mux::{Target, TargetState, WindowTarget};
 use crate::skills::SkillName;
 use crate::telemetry::{self, Buckets, SessionState};
@@ -15,6 +16,8 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub(crate) struct SessionUsage {
+    #[serde(skip)]
+    pub(crate) route: Option<gateway::Route>,
     pub(crate) id: String,
     pub(crate) skill: SkillName,
     pub(crate) entry: bool,
@@ -47,9 +50,18 @@ struct UsageOutput {
 
 pub fn usage() -> Result<()> {
     let workspace = current_dir_utf8()?;
-    print_json(&UsageOutput {
-        sessions: collect(&workspace, session::live_lead(&workspace)?)?,
-    })
+    let mut sessions = collect(&workspace, session::live_lead(&workspace)?)?;
+    for session in &mut sessions {
+        if let Some(usage) = &mut session.usage
+            && let Some(route) = &session.route
+        {
+            match gateway::estimate(&session.agent, route, usage) {
+                Ok(cost) => usage.estimated_cost_usd = cost,
+                Err(error) => eprintln!("{} cost unknown: {error:#}", session.id),
+            }
+        }
+    }
+    print_json(&UsageOutput { sessions })
 }
 
 pub(crate) fn collect(
@@ -59,22 +71,37 @@ pub(crate) fn collect(
     collect_snapshots(worker_snapshot(workspace)?, lead)
 }
 
+pub(super) fn current_session(
+    worker: &WorkerSnapshot,
+) -> Result<Option<(&WorkerMeta, telemetry::ResolvedSession)>> {
+    let Some(meta) = &worker.meta else {
+        let error = worker
+            .read_error
+            .as_ref()
+            .context("missing worker metadata error")?;
+        bail!(
+            "worker {} metadata is unreadable; remove its directory to recover: {error}",
+            worker.id
+        );
+    };
+    let record = meta_session(meta, Utc::now());
+    // Close can move the directory and spawn can reuse it while the transcript is read.
+    let current =
+        read_meta_if_exists(&worker.worker_dir)?.is_some_and(|m| m.created_at == meta.created_at);
+    current.then(|| record.map(|r| (meta, r))).transpose()
+}
+
 pub(crate) fn collect_snapshots(
     workers: impl IntoIterator<Item = WorkerSnapshot>,
     lead: Option<session::SessionMeta>,
 ) -> Result<Vec<SessionUsage>> {
     let mut sessions = Vec::new();
     for worker in workers {
-        let Some(meta) = worker.meta.as_ref() else {
-            let error = worker.read_error.context("missing worker metadata error")?;
-            bail!(
-                "worker {} metadata is unreadable; remove its directory to recover: {error}",
-                worker.id
-            );
+        let Some((meta, record)) = current_session(&worker)? else {
+            continue;
         };
-        let record = worker_session(&worker, Utc::now())?;
         sessions.push(SessionUsage {
-            id: worker.id,
+            route: meta.route.clone(),
             skill: meta.skill.clone(),
             entry: false,
             agent: meta.agent.clone(),
@@ -82,11 +109,13 @@ pub(crate) fn collect_snapshots(
             usage: record.usage,
             window_gone: window_state(meta).is_gone(),
             created_at: meta.created_at,
+            id: worker.id,
         });
     }
     if let Some(meta) = lead {
         let record = lead_session(&meta, Utc::now())?;
         sessions.push(SessionUsage {
+            route: meta.route,
             id: meta.id,
             skill: meta.entry_skill,
             entry: true,
@@ -119,18 +148,6 @@ pub(crate) fn lead_session(
     )
 }
 
-pub(crate) fn lead_usage(meta: &session::SessionMeta) -> Result<Option<telemetry::Usage>> {
-    match &meta.session_link {
-        Some(link) => telemetry::read(
-            link,
-            &meta.workspace,
-            meta.brief.parent().context("lead brief has no parent")?,
-            meta.created_at,
-        ),
-        None => Ok(None),
-    }
-}
-
 /// Archived workers closed at or after `since` that recorded a `session_link`.
 pub(crate) fn closed_workers(
     workspace: &Utf8Path,
@@ -142,22 +159,22 @@ pub(crate) fn closed_workers(
             continue;
         }
         let path = meta_path(&dir);
-        let Some(meta) = store::read_optional_json::<WorkerMeta>(&path)? else {
+        let Some(mut meta) = store::read_optional_json::<WorkerMeta>(&path)? else {
             continue;
         };
         let link = meta
             .session_link
-            .as_ref()
+            .take()
             .with_context(|| format!("missing session_link in {path}"))?;
-        let buckets = telemetry::closed_buckets(&dir, || {
-            let worker_dir = meta.brief.parent().context("worker brief has no parent")?;
-            telemetry::read(
-                link,
-                meta.agent_dir(),
-                &report_path(worker_dir),
-                meta.created_at,
-            )
-        })?;
+        let worker_dir = meta.brief.parent().context("worker brief has no parent")?;
+        let buckets = telemetry::closed_buckets(
+            &dir,
+            Some(worker_dir),
+            link,
+            meta.agent_dir(),
+            &report_path(worker_dir),
+            meta.created_at,
+        )?;
         closed.push(ClosedSession {
             skill: meta.skill.clone(),
             entry: false,
@@ -193,8 +210,10 @@ pub(crate) fn superseded_leads(
         let Some(meta) = session::read_session_meta(dir)? else {
             continue;
         };
-        let buckets = match &meta.session_link {
-            Some(_) => telemetry::closed_buckets(dir, || lead_usage(&meta))?,
+        let buckets = match meta.session_link {
+            Some(link) => {
+                telemetry::closed_buckets(dir, None, link, &meta.workspace, dir, meta.created_at)?
+            }
             None => Buckets::default(),
         };
         closed.push(ClosedSession {

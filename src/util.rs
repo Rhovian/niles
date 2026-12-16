@@ -269,6 +269,14 @@ pub fn remove_dir_all_if_exists(path: &Utf8Path) -> Result<()> {
     }
 }
 
+pub(crate) fn shell_identifier(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

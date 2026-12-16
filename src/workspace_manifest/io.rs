@@ -173,10 +173,7 @@ mod tests {
         }
         for (values, cause) in [
             ("mode: headless", "missing field `billing`"),
-            (
-                "mode: headless, billing: api-key",
-                "unknown variant `api-key`",
-            ),
+            ("mode: headless, billing: typo", "unknown variant `typo`"),
             (
                 "mode: native-tui, billing: subscription",
                 "unknown field `billing`",

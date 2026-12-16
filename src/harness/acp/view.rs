@@ -2,7 +2,7 @@ use super::{Choice, Decision, DecisionResult, Permission, State};
 use crate::harness::operations::PermissionAnswer;
 use crate::harness::{Capabilities, SessionFailure, StopReason, Turn, TurnState};
 use crate::telemetry::transcript::{TextBlock, TextRole, TextTurn};
-use crate::{agents::AcpProfile, store, util, wake};
+use crate::{agents::AcpProfile, store, telemetry, util, wake};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -276,7 +276,12 @@ impl View {
     pub(super) fn completed(&mut self, response: sdk::Result<acp::PromptResponse>) -> Result<()> {
         self.cancel_requests()?;
         match response {
-            Ok(response) => self.show_state(response.stop_reason.into()),
+            Ok(response) => {
+                if let Some(usage) = response.usage {
+                    telemetry::record_acp_usage(&self.dir, usage)?;
+                }
+                self.show_state(response.stop_reason.into())
+            }
             Err(err) => self.failed(err.to_string()),
         }
     }

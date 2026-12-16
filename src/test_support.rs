@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::{env, fs};
 
+pub(crate) mod gateway;
 mod process;
 mod skills;
 pub(crate) use process::write_executable as write_executable_script;

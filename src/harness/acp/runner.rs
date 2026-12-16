@@ -1,4 +1,5 @@
-use super::{Config, Control, DecisionResult, Permission, prepare_socket, view::View};
+use super::{Billing, Config, Control, DecisionResult, view::View};
+use crate::agents::gateway;
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
 use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
 use crate::wait::cursor::open_lock_file;
@@ -6,22 +7,22 @@ use crate::{agents, store, util, watch};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
 use blocking::Unblock;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use futures::{AsyncBufReadExt, StreamExt, future, io::BufReader};
 use sdk::schema::ProtocolVersion;
 use sdk::v1::{ConnectionTo, Responder, schema as acp};
-use serde::Serialize;
 use std::collections::VecDeque;
-use std::fs;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream, unix::OwnedWriteHalf};
+use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+
+mod socket;
+use socket::{Reply, read_control, send_reply};
 
 type PromptFuture = Pin<Box<dyn Future<Output = sdk::Result<acp::PromptResponse>> + Send>>;
 enum Event {
@@ -37,27 +38,6 @@ enum Event {
         Responder<acp::RequestPermissionResponse>,
     ),
 }
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Reply<'a> {
-    Input(InputDisposition),
-    Permissions(Vec<&'a Permission>),
-    Decision(DecisionResult),
-}
-
-struct SocketPath(Utf8PathBuf);
-impl Drop for SocketPath {
-    fn drop(&mut self) {
-        if let Err(err) = fs::remove_file(&self.0) {
-            eprintln!("ACP socket cleanup: {err}");
-        }
-        if let Some(parent) = self.0.parent()
-            && let Err(err) = fs::remove_dir(parent)
-        {
-            eprintln!("ACP socket directory cleanup: {err}");
-        }
-    }
-}
 pub(crate) async fn run(
     dir: &Utf8Path,
     prompt: String,
@@ -65,22 +45,40 @@ pub(crate) async fn run(
 ) -> Result<()> {
     let lock = open_lock_file(&dir.join("acp.lock"))?;
     lock.try_lock().context("ACP runner is already active")?;
-    let config: Config = store::read_optional_json(&dir.join("acp.json"))?
+    let mut config: Config = store::read_optional_json(&dir.join("acp.json"))?
         .context("missing ACP launch configuration")?;
-    let profile = agents::profile_for(&config.family)
+    let mut profile = agents::profile_for(&config.family)
         .and_then(|profile| profile.acp)
         .context("no qualified ACP adapter")?;
-    println!(
-        "Headless ACP · {} · billing: {}",
-        profile.binary, profile.subscription
-    );
-    // SDK 5.3.0 acp_agent.rs exposes env setters, not removals. env -u removes
-    // overrides after those setters, without mutating the CLI process environment.
-    let removals = profile.remove_env.iter().flat_map(|key| ["-u", *key]);
+    let adapter_binary = profile.binary;
+    if let Billing::Gateway { agent, route } = &config.billing {
+        route.authorize(agent)?;
+        profile.auth = agents::AuthSource::Gateway;
+        if let Some((target, key)) = profile.adapter.credential(route) {
+            config
+                .session
+                .env
+                .push((target.into(), gateway::Route::key(key)?));
+        }
+    }
+    println!("Headless ACP · {adapter_binary}");
+    // SDK 5.6.1 acp_agent.rs exposes env setters, not removals. env -u runs
+    // after those setters, so retain the gateway's explicit launch values.
+    let removals = profile
+        .remove_env
+        .iter()
+        .filter(|key| match &config.billing {
+            Billing::Subscription => true,
+            Billing::Gateway { route, .. } => {
+                route.key_env.as_deref() != Some(**key)
+                    && !config.session.env.iter().any(|(name, _)| name == **key)
+            }
+        })
+        .flat_map(|key| ["-u", *key]);
     let agent = sdk::AcpAgent::new(
         sdk::AcpAgentConfig::new("env")
             .args(removals)
-            .arg(profile.binary)
+            .arg(adapter_binary)
             .envs(config.session.env.clone()),
     );
     let (events, incoming) = mpsc::unbounded_channel();
@@ -127,7 +125,7 @@ pub(crate) async fn run(
             view: View::open(dir, profile)?,
             connection,
             events: incoming,
-            authenticated: matches!(profile.auth, agents::AuthSource::Command(_)),
+            authenticated: !matches!(profile.auth, agents::AuthSource::Notification(_)),
             profile,
             session: config.session,
             prompt: None,
@@ -139,6 +137,7 @@ pub(crate) async fn run(
         result.and(cleanup).map_err(Into::into)
     };
     let result = match profile.auth {
+        agents::AuthSource::Gateway => client.connect_with(agent, run).await,
         agents::AuthSource::Notification(kind) => {
             client
                 .on_receive_notification(
@@ -258,14 +257,7 @@ impl Runner {
         store::write_json(&dir.join("acp-state.json"), &self.view.state)?;
         // Bind before persisting a conversation: a bad socket must not leave an
         // empty session which restart mistakes for an already submitted assignment.
-        let path = prepare_socket(dir)?;
-        match fs::remove_file(&path) {
-            Ok(()) => (),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-            Err(err) => return Err(err.into()),
-        }
-        let listener = UnixListener::bind(&path)?;
-        let _socket = SocketPath(path);
+        let (listener, _socket) = socket::bind(dir)?;
         let submitted = self.view.state.assignment_submitted;
         // codex-acp 2.9.0 does not persist an unprompted thread (live retry probe).
         // Only a submitted assignment has a conversation to resume.
@@ -469,32 +461,4 @@ impl Runner {
         .await;
         send_reply(reply, result)
     }
-}
-async fn read_control(stream: UnixStream) -> (Result<Control>, OwnedWriteHalf) {
-    let (mut input, output) = stream.into_split();
-    let mut bytes = Vec::new();
-    let result = async {
-        timeout(Duration::from_secs(10), input.read_to_end(&mut bytes)).await??;
-        Ok(serde_json::from_slice(&bytes)?)
-    }
-    .await;
-    (result, output)
-}
-fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<Reply<'_>>) -> Result<()> {
-    if let Some(mut reply) = reply {
-        let result: Result<Reply<'_>, String> = result.map_err(|err| format!("{err:#}"));
-        // Snapshot while the responder is borrowed. A stalled reader must not
-        // block another client's answer or cancellation in the window.
-        let bytes = serde_json::to_vec(&result)?;
-        drop(tokio::spawn(async move {
-            match timeout(Duration::from_secs(10), reply.write_all(&bytes)).await {
-                Ok(Ok(())) => (),
-                Ok(Err(err)) => eprintln!("ACP command reply: {err}"),
-                Err(_) => eprintln!("ACP command reply timed out"),
-            }
-        }));
-    } else if let Err(err) = result {
-        eprintln!("ACP command: {err:#}");
-    }
-    Ok(())
 }

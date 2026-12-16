@@ -145,6 +145,9 @@ pub(crate) fn resume(id: String) -> Result<()> {
     let _worker = Scope::Worker(&project, &id).reserve()?;
     let target = worker_target(id)?;
     let meta = read_meta(&target.dir)?;
+    if let Some(route) = &meta.route {
+        route.authorize(&meta.agent)?;
+    }
     if target.headless && mux::backend().can_relaunch(&super::resolve::window_state(&meta)) {
         ensure!(
             acp::capabilities(&target.dir)?.resume,
