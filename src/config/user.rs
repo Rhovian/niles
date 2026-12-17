@@ -5,7 +5,7 @@ use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use ratatui_themes::ThemeName;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as DeserializeError};
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -59,7 +59,7 @@ fn backend<'de, D: Deserializer<'de>>(input: D) -> Result<Option<mux::Name>, D::
 fn registration_path<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Utf8PathBuf>, D::Error> {
     let path = Utf8PathBuf::deserialize(input)?;
     if !path.is_absolute() {
-        return Err(serde::de::Error::custom(
+        return Err(DeserializeError::custom(
             "registration_home must be an absolute path",
         ));
     }
@@ -120,7 +120,7 @@ pub(crate) struct FileGrant {
 fn grant_project<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
     let project = String::deserialize(input)?;
     if project.trim().is_empty() {
-        return Err(serde::de::Error::custom("grant project cannot be blank"));
+        return Err(DeserializeError::custom("grant project cannot be blank"));
     }
     Ok(Some(project))
 }

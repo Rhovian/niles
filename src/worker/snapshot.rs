@@ -2,7 +2,7 @@ use super::meta::{WorkerMeta, read_meta_if_exists};
 use crate::wait::cursor::{cursor_path, parse_cursor, wait_running};
 use crate::wait::delivery::Batch;
 use crate::wake::{self, WakeKind};
-use crate::{store, util};
+use crate::{mux, store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -160,7 +160,7 @@ pub(crate) fn metadata_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapsh
 pub(crate) fn view_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot>> {
     let mut workers = metadata_snapshot(workspace)?;
     workers.retain(|worker| match &worker.meta {
-        Some(meta) => crate::mux::local_name(&meta.window).is_ok(),
+        Some(meta) => mux::local_name(&meta.window).is_ok(),
         None => true,
     });
     Ok(workers)
