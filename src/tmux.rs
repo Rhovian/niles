@@ -386,7 +386,11 @@ impl Backend for Tmux {
     ) -> Result<TargetState> {
         Ok(target::target_state(recorded, project, id))
     }
-    fn pane_pid(&self, target: &Target) -> Result<u32> {
+    fn pane_process_root(
+        &self,
+        target: &Target,
+        _worker_launcher: Option<&Utf8Path>,
+    ) -> Result<u32> {
         pane_pid(&TmuxTarget::resolve(target))
     }
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String> {

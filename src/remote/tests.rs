@@ -225,11 +225,7 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
         );
     }
     for (subject, path, expected) in [
-        (
-            "bob",
-            "/api/sessions/project:session/events",
-            StatusCode::OK,
-        ),
+        ("bob", "/api/sessions/other:session/events", StatusCode::OK),
         (
             "alice",
             "/api/sessions/other:session/events",

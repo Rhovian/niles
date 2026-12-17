@@ -47,14 +47,14 @@ enum AgentState {
 }
 
 pub(crate) fn collect_for(allows: impl Fn(&str) -> bool) -> Result<Vec<Project>> {
-    Ok(records(allows, |_| {})?
+    Ok(records(allows, None)?
         .into_iter()
         .map(|(project, _)| project)
         .collect())
 }
 
 pub(crate) fn sessions_for(allows: impl Fn(&str) -> bool) -> Result<Vec<ForegroundSession>> {
-    records(allows, |_| {})?
+    records(allows, None)?
         .into_iter()
         .filter_map(|(_, session)| session.transpose())
         .collect()
@@ -74,7 +74,7 @@ pub(crate) struct PushSessions {
 
 pub(crate) fn push_sessions() -> Result<PushSessions> {
     let mut sessions = PushSessions::default();
-    for (_, lead) in records(|_| true, |worker| sessions.workers.push(worker))? {
+    for (_, lead) in records(|_| true, Some(&mut sessions.workers))? {
         sessions.leads.extend(lead.into_iter().flatten());
     }
     Ok(sessions)
@@ -95,7 +95,7 @@ pub(crate) fn usage(
 type Record = (Project, Result<Option<ForegroundSession>>);
 fn records(
     allows: impl Fn(&str) -> bool,
-    mut attention: impl FnMut(WorkerAttention),
+    mut attention: Option<&mut Vec<WorkerAttention>>,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for entry in registry::entries()?
@@ -120,7 +120,12 @@ fn records(
         };
         let mut workers = Vec::new();
         let mut working = false;
-        for snapshot in worker::snapshot::metadata_snapshot(&entry.path)? {
+        let snapshots = if attention.is_some() {
+            worker::snapshot::metadata_snapshot(&entry.path)?
+        } else {
+            worker::snapshot::view_snapshot(&entry.path)?
+        };
+        for snapshot in snapshots {
             let meta = match snapshot.meta {
                 Some(meta) => meta,
                 None => {
@@ -134,8 +139,10 @@ fn records(
             if let Some(windows) = &windows {
                 let record = worker::usage::meta_session(&meta, chrono::Utc::now())?;
                 working |= record.state == SessionState::Working;
-                if record.state == SessionState::NeedsAttention {
-                    attention(WorkerAttention {
+                if record.state == SessionState::NeedsAttention
+                    && let Some(attention) = &mut attention
+                {
+                    attention.push(WorkerAttention {
                         project: entry.name.as_str().to_owned(),
                         id: snapshot.id.clone(),
                         dir: snapshot.worker_dir,

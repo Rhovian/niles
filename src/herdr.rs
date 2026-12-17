@@ -17,6 +17,7 @@ use std::{env, fs, os::unix::process::CommandExt, time::Duration};
 use terminal::Terminal;
 use uuid::Uuid;
 
+mod config;
 mod layout;
 mod socket;
 mod terminal;
@@ -24,6 +25,7 @@ mod view;
 
 pub(crate) const TESTED_VERSION: &str = "0.9.5";
 const MIN_PROTOCOL: u32 = 22;
+const MANAGED_SOCKET: &str = ".niles/herdr.sock";
 
 pub(crate) struct Herdr {
     pub(crate) socket: Utf8PathBuf,
@@ -82,6 +84,8 @@ impl Backend for Herdr {
             Err(env::VarError::NotPresent) => return Ok(None),
             Err(err) => return Err(err.into()),
         };
+        // Herdr resolves inherited public pane IDs through its move aliases.
+        // https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/ids.rs#L107-L144
         let info: Info = self.call("pane.get", json!({"pane_id":id}))?;
         Ok(Some(format!("{}{}", self.namespace, info.pane.terminal_id)))
     }
@@ -296,13 +300,13 @@ impl Backend for Herdr {
         }
     }
 
-    fn pane_pid(&self, target: &Target) -> Result<u32> {
-        Ok(self
-            .layout()?
-            .resolve(target)?
-            .pane
-            .process(self)?
-            .shell_pid)
+    fn pane_process_root(
+        &self,
+        target: &Target,
+        worker_launcher: Option<&Utf8Path>,
+    ) -> Result<u32> {
+        let process = self.layout()?.resolve(target)?.pane.process(self)?;
+        Ok(process.activity_root(worker_launcher))
     }
 
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String> {
@@ -342,6 +346,7 @@ impl Backend for Herdr {
     ) -> Result<()> {
         let lock = Scope::Pane(&self.namespace).reserve()?;
         self.ensure_server()?;
+        self.refresh_config()?;
         let tree = explorer()?;
         let layout = self.layout()?;
         let existing = layout.find(&tree);
@@ -362,6 +367,7 @@ impl Backend for Herdr {
                 None,
             )?;
         }
+        self.arrange_home(&tree)?;
         drop(lock);
         let target = Target::Window(tree);
         if let Some(first) = initial {

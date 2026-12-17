@@ -49,20 +49,23 @@ devices to reach relay TCP 443, and the relay to reach each backend port, includ
 own if applicable. Use the [remote-setup skill](SKILL.md) for an attended agent session
 and for handoffs involving SSH, tailnet policy and issuer access.
 
-Agree on the issuer, host routes, and exact subject, project and `read` or `operate`
-access before writing grants. An empty grants list leaves existing grants in place.
-Entries update only the named issuer's matching subject and project. Keep project and
-subject names exact. Give every OAuth client the PWA origin followed by `/` as its
+Agree on the issuer, host routes, exact subjects and `read` or `operate` access before
+writing grants. Omit `project` to cover all current and future registered projects on that host.
+For narrower access, set `project` to the exact registered name. Null and blank are invalid.
+Grants are additive. Each plan entry replaces the grant for the same issuer, subject and
+scope. An empty grants list leaves existing grants in place. The preview shows each proposed
+scope. Give every OAuth client the PWA origin followed by `/` as its
 redirect URI. Use the host-specific API URL, including `/api`, as the token resource.
 
 Save a JSON plan for each machine. The example is a combined backend and relay plan with
-a public OAuth client. Keep the same top-level fields and complete `hosts` list on every
+a public OAuth client. Set `version` to a release that supports grants without `project` when
+using host-wide access. Keep the same top-level fields and complete `hosts` list on every
 machine, omit `relay` on a backend-only machine, and omit `backend` for a relay-only
 apply. For a backend, set `backend.id` to that machine's host ID.
 
 ```json
 {
-  "version": "1.16.0",
+  "version": "<chosen release version>",
   "origin": "https://relay.example.ts.net",
   "issuer": "https://login.example.com",
   "exchange": false,
@@ -71,7 +74,7 @@ apply. For a backend, set `backend.id` to that machine's host ID.
   ],
   "backend": {
     "id": "relay",
-    "grants": [{"subject": "operator", "project": "demo", "access": "read"}]
+    "grants": [{"subject": "operator", "access": "read"}]
   },
   "relay": {"caddy": "/opt/homebrew/bin/caddy"}
 }
@@ -110,7 +113,8 @@ config_tool="$config_root/bin/niles"
 "$config_tool" remote prepare-config --help
 ```
 
-The config tool release may differ from the backend and PWA release in the plan.
+The config tool release may differ from the backend and PWA release in the plan. For
+host-wide grants, both the config tool and backend must support omitting `project`.
 For a skill imported from an unpublished revision, supply an absolute path to a
 remote-enabled Niles built from that revision.
 

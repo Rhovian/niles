@@ -169,7 +169,8 @@ pub(crate) trait Backend {
         id: &str,
     ) -> Result<TargetState>;
     fn pane_alive(&self, target: &Target) -> Result<Option<bool>>;
-    fn pane_pid(&self, target: &Target) -> Result<u32>;
+    fn pane_process_root(&self, target: &Target, worker_launcher: Option<&Utf8Path>)
+    -> Result<u32>;
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String>;
     fn capture_visible_pane(&self, target: &Target) -> Result<String>;
     fn composer(&self, target: &Target) -> Result<(String, CursorPosition)>;

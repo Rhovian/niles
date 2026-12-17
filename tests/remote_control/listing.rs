@@ -46,12 +46,12 @@ fn prepare_config_migrates_grants_without_replacing_the_config_or_binding() {
     let opaque = format!("{jwt}/opaque");
     let path = env.home.join(".niles/config.yaml");
     let original = format!(
-        "theme: nord\ntmux: {{bindings: true}}\nremote:\n  relay_node: legacy\n  wake_hosts: {{}}\n  mcp:\n    resource: https://localhost/mcp\n    issuers:\n      '{jwt}':\n        - {{subject: ci, project: demo, access: operate}}\n",
+        "theme: nord\ntmux: {{bindings: true}}\nremote:\n  relay_node: legacy\n  wake_hosts: {{}}\n  issuers:\n    '{opaque}':\n      - {{subject: '123', project: demo, access: operate}}\n  mcp:\n    resource: https://localhost/mcp\n    issuers:\n      '{jwt}':\n        - {{subject: ci, project: demo, access: operate}}\n",
     );
     atomic_write(&path, &original).unwrap();
     let overlay = json!({
         "issuer": opaque,
-        "grants": [{"subject": "123", "project": "demo", "access": "read"}],
+        "grants": [{"subject": "123", "access": "read"}],
         "web": {"bind": "127.0.0.1", "resource": issuer::RESOURCE},
         "introspection": {
             "issuer": opaque,
@@ -88,7 +88,8 @@ fn prepare_config_migrates_grants_without_replacing_the_config_or_binding() {
             "/remote/mcp": {"resource": "https://localhost/mcp"},
             "/remote/issuers": {
                 (jwt): [{"subject": "ci", "project": "demo", "access": "operate"}],
-                (opaque): overlay.get("grants").unwrap(),
+                (opaque): [{"subject": "123", "project": "demo", "access": "operate"},
+                           {"subject": "123", "access": "read"}],
             },
             "/remote/introspection": overlay.get("introspection").unwrap(),
         }),

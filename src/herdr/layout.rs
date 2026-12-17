@@ -1,8 +1,7 @@
-//! One workspace holds the tree and the agent tabs. Moving a pane within it
-//! preserves its public ID and PTY. Labels can be changed by the operator, so
-//! only the original argv exported by Herdr identifies a Niles pane.
+//! The original argv identifies a Niles pane. Herdr keeps the terminal ID and
+//! PTY when a pane moves, even when its public pane ID changes.
 //! https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api/layouts.rs
-use super::{Herdr, SessionName, Target, WindowTarget};
+use super::{Herdr, SessionName, Target, WindowTarget, config::HomeLayout, explorer};
 use crate::mux::UnconfirmedLaunch;
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -110,7 +109,7 @@ pub(super) struct Managed {
     pub pane: Pane,
 }
 
-pub(super) struct Layout(pub Vec<Managed>);
+pub(super) struct Layout(pub Vec<Managed>, Vec<Pane>);
 
 impl Layout {
     pub fn find(&self, window: &WindowTarget) -> Option<&Managed> {
@@ -127,9 +126,22 @@ impl Layout {
     }
 
     pub fn beside(&self, tree: &Managed) -> Option<&Managed> {
+        self.0.iter().find(|m| {
+            m.pane.tab_id == tree.pane.tab_id && m.pane.terminal_id != tree.pane.terminal_id
+        })
+    }
+
+    pub(super) fn contains_other_panes(&self, workspace: &str) -> bool {
+        self.1.iter().any(|pane| pane.workspace_id == workspace)
+    }
+
+    pub(super) fn background(&self, foreground: Option<&str>) -> Option<&str> {
         self.0
             .iter()
-            .find(|m| m.pane.tab_id == tree.pane.tab_id && m.pane.pane_id != tree.pane.pane_id)
+            .map(|m| m.pane.workspace_id.as_str())
+            .find(|workspace| {
+                Some(*workspace) != foreground && !self.contains_other_panes(workspace)
+            })
     }
 
     pub fn lookup(&self, target: &Target) -> Option<&Managed> {
@@ -171,6 +183,7 @@ impl Herdr {
         let mut current = BTreeMap::new();
         let mut exported = BTreeMap::new();
         let mut managed = Vec::new();
+        let mut other = Vec::new();
         for pane in panes {
             let tag = if let Some(tag) = cache.remove(&pane.terminal_id) {
                 tag
@@ -191,6 +204,7 @@ impl Herdr {
                 if let Some(ticket) = &tag.ticket
                     && !ticket.try_exists()?
                 {
+                    other.push(pane);
                     continue;
                 }
                 let target = WindowTarget::new(SessionName::new(tag.session)?, tag.window)?;
@@ -204,13 +218,15 @@ impl Herdr {
                     ticket: tag.ticket,
                     pane,
                 });
+            } else {
+                other.push(pane);
             }
         }
         *cache = current;
         // Moving the displayed PTY changes tab order. Cycling must keep the
         // same lead and worker order across explorer refreshes.
         managed.sort_by(|a, b| a.target.window().cmp(b.target.window()));
-        Ok(Layout(managed))
+        Ok(Layout(managed, other))
     }
 
     pub(super) fn launch(
@@ -235,11 +251,20 @@ impl Herdr {
             focused_pane_id: String,
         }
 
-        let (workspace, replace) = match layout.0.first() {
-            Some(m) => (Some(&m.pane.workspace_id), None),
+        let tree = explorer()?;
+        let foreground = layout.find(&tree).map(|m| m.pane.workspace_id.as_str());
+        let first = layout.0.first().map(|m| m.pane.workspace_id.as_str());
+        let (workspace, title) = match self.home_layout()? {
+            HomeLayout::External => (first, "Niles"),
+            HomeLayout::Tabbed => (foreground.or(first), "Niles"),
+            HomeLayout::SingleTab if target == &tree => (None, "Niles"),
+            HomeLayout::SingleTab => (layout.background(foreground), "Niles agents"),
+        };
+        let (workspace, replace) = match workspace {
+            Some(workspace) => (Some(workspace), None),
             None => {
                 let created: Created =
-                    self.call("workspace.create", json!({"label":"Niles","focus":false}))?;
+                    self.call("workspace.create", json!({"label":title,"focus":false}))?;
                 (None, Some(created.root_pane.tab_id))
             }
         };
@@ -301,9 +326,23 @@ pub(super) struct Process {
 struct Foreground {
     pid: u32,
     name: String,
+    argv: Option<Vec<String>>,
 }
 
 impl Process {
+    pub fn activity_root(&self, worker_launcher: Option<&Utf8Path>) -> u32 {
+        // Start inside Niles's worker-launch wrappers. The launcher waits for the agent,
+        // so its shell is not evidence of work. Herdr provides argv without shell parsing.
+        // https://github.com/herdrdev/herdr/blob/v0.9.5/src/api/schema/panes.rs#L494-L520
+        worker_launcher
+            .and_then(|launcher| {
+                self.foreground_processes.iter().find(|process| {
+                    matches!(process.argv.as_deref(), Some([_, script]) if script == launcher.as_str())
+                })
+            })
+            .map_or(self.shell_pid, |process| process.pid)
+    }
+
     // Linux leaves argv0 empty. Both platforms supply the process name.
     // https://github.com/herdrdev/herdr/blob/v0.9.5/src/platform/linux.rs#L385
     pub fn exited(&self) -> bool {
@@ -329,7 +368,7 @@ impl Pane {
     pub fn focus(&self, server: &Herdr) -> Result<()> {
         let info: Info = server.call("pane.focus", json!({"pane_id":self.pane_id}))?;
         ensure!(
-            info.pane.pane_id == self.pane_id,
+            info.pane.terminal_id == self.terminal_id,
             "Herdr focused the wrong pane"
         );
         Ok(())

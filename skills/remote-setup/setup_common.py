@@ -129,10 +129,12 @@ class Plan:
                         "browser token exchange needs no service secret")
             scopes = set()
             for grant in self.backend["grants"]:
-                keys(grant, ("subject", "project", "access"))
-                subject, project = grant["subject"], grant["project"]
-                require(subject.strip() and project.strip() and grant["access"] in {"read", "operate"},
-                        "grant needs a subject, project and read or operate access")
+                keys(grant, ("subject", "access"), ("project",))
+                subject, project = grant["subject"], grant.get("project")
+                require("project" not in grant or (isinstance(project, str) and project.strip()),
+                        "grant project must be a nonblank name when present")
+                require(isinstance(subject, str) and subject.strip() and grant["access"] in ("read", "operate"),
+                        "grant needs a subject and read or operate access")
                 require(not self.tsidp or re.fullmatch(r"[0-9]+", subject), "tsidp subject must be a decimal user ID")
                 require((subject, project) not in scopes, "multiple proposed grants for the same subject and project")
                 scopes.add((subject, project))

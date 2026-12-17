@@ -37,6 +37,11 @@ Tailscale off, but opening one needs Tailscale. See [notification behavior](../a
 
 ## Using it
 
+On each host, a grant in `remote.issuers` without `project` covers every current and future
+registered project for that issuer and subject. Set `project` to a registered name to limit
+the grant to that project. Grants combine, so host-wide `read` can coexist with `operate`
+on selected projects. See the [shared grant configuration](remote-mcp.md).
+
 Open **Telemetry** in the PWA menu for token usage across the machines in `hosts.json`, grouped
 by machine, project, session and model over rolling windows of 1, 7 or 30 days. These are
 24-hour days, unlike the CLI panel’s local-midnight calendar ranges. The overlapping 15-minute

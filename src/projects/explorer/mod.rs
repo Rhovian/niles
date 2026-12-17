@@ -6,7 +6,7 @@ use super::register;
 use super::registry::{self, ProjectName};
 use super::rows::State;
 use super::windows::LEAD_WINDOW;
-use crate::config::user::UserConfig;
+use crate::config::user::{self, UserConfig};
 use crate::mux::{self, Target, WindowTarget};
 use crate::theme::{StyleKey, Theme};
 use crate::util::current_dir_utf8;
@@ -38,7 +38,7 @@ pub fn home() -> Result<()> {
     let config = UserConfig::load()?;
     let cwd = current_dir_utf8()?;
     let theme = Theme::load()?;
-    let target = super::onboard::first_run(&cwd)?
+    let target = super::onboard::first_run()?
         .map(|entry| start_project(&entry, &theme))
         .transpose()?;
     mux::backend().home(&cwd, target.as_ref(), &theme, REFRESH, config.tmux.bindings)
@@ -58,7 +58,6 @@ pub fn run() -> Result<()> {
     let binary = env::current_exe().context("failed to find niles executable")?;
     let mut explorer = Explorer {
         pane: Target::pane(&pane)?,
-        cwd: current_dir_utf8()?,
         tree: Tree::default(),
         list_state: ListState::default(),
         list_area: Rect::default(),
@@ -95,7 +94,7 @@ fn modified(binary: &Path) -> Result<SystemTime> {
 
 enum Mode {
     Browse,
-    Register(register::prompt::Prompt),
+    Register(register::prompt::Prompt, Utf8PathBuf),
     Menu(Menu),
     Close(Closing),
 }
@@ -129,7 +128,6 @@ impl Closing {
 
 struct Explorer {
     pane: Target,
-    cwd: Utf8PathBuf,
     tree: Tree,
     list_state: ListState,
     list_area: Rect,
@@ -198,16 +196,17 @@ impl Explorer {
                     self.footer = shown(self.open());
                 }
             }
-            (Mode::Browse, KeyCode::Char('r')) => {
-                self.mode = Mode::Register(register::prompt::Prompt::new())
-            }
+            (Mode::Browse, KeyCode::Char('r')) => match user::registration_home() {
+                Ok(root) => self.mode = Mode::Register(register::prompt::Prompt::new(), root),
+                Err(error) => self.footer = Some(format!("{error:#}")),
+            },
             (Mode::Menu(menu), KeyCode::Up | KeyCode::Down) => {
                 menu.move_highlight(code == KeyCode::Down);
             }
             (Mode::Menu(_), KeyCode::Esc) => self.mode = Mode::Browse,
-            (Mode::Register(prompt), code) => {
+            (Mode::Register(prompt, root), code) => {
                 use register::prompt::Action;
-                match prompt.key(code, &self.cwd) {
+                match prompt.key(code, root) {
                     Ok(Action::Pending) => {}
                     Ok(Action::Cancel) => self.mode = Mode::Browse,
                     Ok(Action::Register { path, name }) => match register::register(&name, &path) {
@@ -295,8 +294,8 @@ impl Explorer {
                     None => format!("closing {}", closing.name.as_str()),
                 })
             }
-            (Mode::Register(prompt), message) => {
-                let mut text = Text::raw(prompt.text(&self.cwd));
+            (Mode::Register(prompt, root), message) => {
+                let mut text = Text::raw(prompt.text(root));
                 if let Some(message) = message {
                     text.lines.insert(0, Line::raw(message.as_str()));
                 }

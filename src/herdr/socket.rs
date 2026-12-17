@@ -1,7 +1,7 @@
 //! Herdr 0.9.5, protocol 22. The CLI has no layout.apply/export subcommands.
 //! https://github.com/herdrdev/herdr/blob/v0.9.5/src/api/schema.rs
-use super::{Herdr, MIN_PROTOCOL, layout::Tags};
-use crate::{agent_window::shell_quote, store, util};
+use super::{Herdr, MANAGED_SOCKET, MIN_PROTOCOL, layout::Tags};
+use crate::{store, util};
 use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8PathBuf;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -41,7 +41,7 @@ impl Herdr {
             Some(path) => {
                 Utf8PathBuf::from(path.to_str().context("HERDR_SOCKET_PATH is not UTF-8")?)
             }
-            None => util::home_dir()?.join(".niles/herdr.sock"),
+            None => util::home_dir()?.join(MANAGED_SOCKET),
         };
         ensure!(path.is_absolute(), "HERDR_SOCKET_PATH must be absolute");
         Ok(Self {
@@ -59,10 +59,8 @@ impl Herdr {
         let mut cmd = Command::new("herdr");
         cmd.env("HERDR_SOCKET_PATH", &self.socket);
         if self.managed {
-            cmd.env("HERDR_SESSION", "niles").env(
-                "HERDR_CONFIG_PATH",
-                self.socket.with_extension("generated.toml"),
-            );
+            cmd.env("HERDR_SESSION", "niles")
+                .env("HERDR_CONFIG_PATH", self.config_path());
         }
         cmd
     }
@@ -72,26 +70,7 @@ impl Herdr {
         if self.managed && !self.listening()? {
             let dir = self.socket.parent().context("missing socket directory")?;
             fs::create_dir_all(dir)?;
-            let status = format!(
-                "NILES_BACKEND=herdr HERDR_SOCKET_PATH={} {} status home",
-                shell_quote(self.socket.as_str()),
-                shell_quote(util::executable()?.as_str())
-            );
-            let config = format!(
-                r#"onboarding = false
-[update]
-version_check = false
-manifest_check = false
-[ui]
-sidebar_start_collapsed = true
-sidebar_collapsed_mode = "hidden"
-tab_bar_right = [{{type = "command", command = {}, interval_seconds = 2}}, {{type = "datetime", format = "%H:%M:%S"}}]
-[session]
-resume_agents_on_restore = false
-"#,
-                serde_json::to_string(&status)?
-            );
-            store::atomic_write(self.socket.with_extension("generated.toml"), config)?;
+            store::atomic_write(self.config_path(), self.config_body()?)?;
             // Unlike the interactive client, 'herdr server' stays in the foreground and
             // has no readiness fd. https://github.com/herdrdev/herdr/blob/v0.9.5/src/main.rs
             let mut child = self

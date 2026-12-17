@@ -1,6 +1,6 @@
 use super::registry::{self, ProjectName};
 use crate::theme::{StyleRender, Theme};
-use crate::worker::usage::{self, SessionUsage};
+use crate::worker::{snapshot::view_snapshot, usage};
 use crate::{mux, session};
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
@@ -67,13 +67,13 @@ pub(crate) fn render(panel: Panel) -> Result<()> {
 }
 
 /// The project's workers, and its lead while it runs.
-pub(super) fn open_sessions(entry: &registry::Entry) -> Result<Vec<SessionUsage>> {
+pub(super) fn open_sessions(entry: &registry::Entry) -> Result<Vec<usage::SessionUsage>> {
     let lead = if entry.has_live_session()? {
         session::latest_lead(&entry.path)?
     } else {
         None
     };
-    usage::collect(&entry.path, lead)
+    usage::collect_snapshots(view_snapshot(&entry.path)?, lead)
 }
 
 struct Cell {

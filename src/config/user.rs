@@ -1,3 +1,4 @@
+use super::herdr::FileHerdr;
 use crate::agents::gateway::Routes;
 use crate::{mux, theme::Theme};
 use crate::{store, util};
@@ -34,10 +35,17 @@ pub(crate) struct FileConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) backend: Option<mux::Name>,
+    #[serde(
+        deserialize_with = "registration_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    registration_home: Option<Utf8PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) theme: Option<ThemeName>,
     #[serde(skip_serializing_if = "tmux_is_empty")]
     pub(crate) tmux: FileTmux,
+    #[serde(skip_serializing_if = "FileHerdr::is_empty")]
+    pub(crate) herdr: FileHerdr,
     #[serde(skip_serializing_if = "remote_is_empty")]
     pub(crate) remote: FileRemote,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -46,6 +54,16 @@ pub(crate) struct FileConfig {
 
 fn backend<'de, D: Deserializer<'de>>(input: D) -> Result<Option<mux::Name>, D::Error> {
     mux::Name::deserialize(input).map(Some)
+}
+
+fn registration_path<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Utf8PathBuf>, D::Error> {
+    let path = Utf8PathBuf::deserialize(input)?;
+    if !path.is_absolute() {
+        return Err(serde::de::Error::custom(
+            "registration_home must be an absolute path",
+        ));
+    }
+    Ok(Some(path))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -90,8 +108,21 @@ pub(crate) struct FileIntrospection {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileGrant {
     pub(crate) subject: String,
-    pub(crate) project: String,
+    #[serde(
+        default,
+        deserialize_with = "grant_project",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) project: Option<String>,
     pub(crate) access: Access,
+}
+
+fn grant_project<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let project = String::deserialize(input)?;
+    if project.trim().is_empty() {
+        return Err(serde::de::Error::custom("grant project cannot be blank"));
+    }
+    Ok(Some(project))
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -175,6 +206,12 @@ pub(crate) fn path() -> Result<Utf8PathBuf> {
     Ok(util::home_dir()?.join(".niles/config.yaml"))
 }
 
+pub(crate) fn registration_home() -> Result<Utf8PathBuf> {
+    FileConfig::load(&path()?)?
+        .registration_home
+        .map_or_else(util::home_dir, Ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +258,8 @@ mod tests {
             "theme: unknown",
             "backend: screen",
             "backend: null",
+            "remote: {issuers: {issuer: [{subject: user, project: null, access: read}]}}",
+            "remote: {issuers: {issuer: [{subject: user, project: '  ', access: read}]}}",
             "unknown: {}",
             "tmux: {unknown: true}",
             "tmux: {bindings: invalid}",

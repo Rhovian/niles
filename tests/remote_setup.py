@@ -224,6 +224,16 @@ class RemoteSetupTest(unittest.TestCase):
         self.config.write_bytes(json_bytes({"theme": "nord", "remote": {"relay_node": "old-relay"}}))
 
     def test_fresh_rolls_back_bad_route_and_healthy_rerun_creates_no_snapshot(self):
+        grant = self.data["backend"]["grants"][0]
+        del grant["project"]
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            remote_setup.preview(self.plan(), self.home, self.state)
+        self.assertIn("Proposed read grant '123' on all registered projects", stdout.getvalue())
+        for invalid in (None, "", "  "):
+            grant["project"] = invalid
+            with self.assertRaisesRegex(SetupError, "grant project"):
+                self.plan()
+        del grant["project"]
         self.bad_route = "another"
         with self.assertRaisesRegex(SetupError, "previous deployment was restored"):
             self.apply()
@@ -232,8 +242,9 @@ class RemoteSetupTest(unittest.TestCase):
         self.bad_route = None
         self.apply()
         self.assertEqual(len(self.running), 2)
-        self.assertEqual(json.loads(self.config.read_bytes())["remote"]["web"]["resource"],
-                         "https://relay.example.test/h/relay/api")
+        remote = json.loads(self.config.read_bytes())["remote"]
+        self.assertEqual(remote["web"]["resource"], "https://relay.example.test/h/relay/api")
+        self.assertEqual(remote["issuers"][self.data["issuer"]], [grant])
         before = (self.transitions.copy(), sorted(self.state.rglob("*")), self.config.stat().st_mtime_ns)
         self.apply()
         self.assertEqual(before, (self.transitions, sorted(self.state.rglob("*")), self.config.stat().st_mtime_ns))

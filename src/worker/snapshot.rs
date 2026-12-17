@@ -157,6 +157,15 @@ pub(crate) fn metadata_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapsh
     Ok(workers)
 }
 
+pub(crate) fn view_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot>> {
+    let mut workers = metadata_snapshot(workspace)?;
+    workers.retain(|worker| match &worker.meta {
+        Some(meta) => crate::mux::local_name(&meta.window).is_ok(),
+        None => true,
+    });
+    Ok(workers)
+}
+
 pub(crate) fn worker_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot>> {
     // Check presence before reading the batch, and read the batch before its ack cursors.
     let wait_running = wait_running(workspace)?;

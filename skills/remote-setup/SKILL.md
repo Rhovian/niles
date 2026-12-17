@@ -30,9 +30,10 @@ checks. Every client uses the PWA origin followed by `/` as redirect URI and the
 host API URL as resource.
 
 Show the operator the release, proposed services, host routes and changes to existing
-authentication before staging. Ask which exact issuer subjects should get `read` or `operate`
-on which projects on each host, including the relay when it runs Niles. `operate` lets those
-subjects run shell commands through agents. Confirm any change to existing grants by name.
+authentication before staging. Agree on the exact issuer subjects and `read` or `operate`
+access on each host, including the relay when it runs Niles. Omit `project` for access to all
+current and future registered projects on that host. Include `project` for narrower access.
+`operate` lets those subjects run shell commands through agents. Confirm changes to existing grants.
 Write only agreed grants into the plan. `preview` is read-only and can show proposed grants
 before approval.
 

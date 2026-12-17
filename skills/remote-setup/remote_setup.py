@@ -36,7 +36,8 @@ def preview(plan, home, state):
     if plan.backend is not None:
         print(f"Backend config {home / '.niles/config.yaml'}")
         for grant in plan.backend["grants"]:
-            print(f"  Proposed {grant['access']} grant {grant['subject']!r} on {grant['project']!r}")
+            scope = repr(grant["project"]) if "project" in grant else "all registered projects"
+            print(f"  Proposed {grant['access']} grant {grant['subject']!r} on {scope}")
     if plan.relay is not None:
         print(f"Dedicated Caddyfile {state / 'Caddyfile'}; Serve root forwards to 127.0.0.1:{plan.relay['port']}")
 

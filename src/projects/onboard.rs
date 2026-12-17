@@ -223,9 +223,9 @@ fn finish(
         Err(error) => Err(error.into()),
     }
 }
-pub(super) fn first_run(cwd: &Utf8Path) -> Result<Option<registry::Entry>> {
+pub(super) fn first_run() -> Result<Option<registry::Entry>> {
     if !io::stdin().is_terminal() || !registry::entries()?.is_empty() {
         return Ok(None);
     }
-    ui::register(cwd)
+    ui::register(&crate::config::user::registration_home()?)
 }

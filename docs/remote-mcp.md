@@ -22,7 +22,9 @@ niles.example.com {
 Set `remote.mcp` and the shared `remote.issuers` in `~/.niles/config.yaml`. Move any
 existing `remote.mcp.issuers` to `remote.issuers` on upgrade. The resource URL is also the exact token
 audience. Use the exact issuer (`iss`) and subject (`sub`) values published by each
-provider. Grants match registered project names.
+provider. Omit `project` to grant access to all current and future registered projects on
+this host. Set it to a registered project name to limit the grant to one project. Explicit
+null and blank values are invalid. Grants add together for each issuer and subject.
 
 ```yaml
 remote:
@@ -31,7 +33,7 @@ remote:
     interactive_issuer: https://login.example.com
   issuers:
     https://login.example.com:
-      - {subject: 'alice-provider-subject', project: demo, access: read}
+      - {subject: 'alice-provider-subject', access: read}
     https://token.actions.githubusercontent.com:
       - {subject: 'repo:example/demo:ref:refs/heads/main', project: demo, access: operate}
 ```
