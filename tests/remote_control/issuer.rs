@@ -134,11 +134,6 @@ impl Issuer {
     }
 
     pub(super) fn config(&self) -> String {
-        let grants = ["api", "other", "unknown", "missing"]
-            .map(|project| {
-                format!("      - {{subject: alice, project: {project}, access: operate}}\n")
-            })
-            .concat();
         let intro = if self.opaque {
             format!(
                 "  introspection: {{issuer: '{}', client_id: '{CLIENT_ID}', client_secret_env: NILES_TEST_IDP_SECRET}}\n",
@@ -148,7 +143,7 @@ impl Issuer {
             String::new()
         };
         format!(
-            "  web: {{bind: 127.0.0.1, resource: '{RESOURCE}'}}\n  issuers:\n    '{issuer}':\n{grants}{intro}",
+            "  web: {{bind: 127.0.0.1, resource: '{RESOURCE}'}}\n  issuers:\n    '{issuer}':\n      - {{subject: alice, access: operate}}\n{intro}",
             issuer = self.url
         )
     }

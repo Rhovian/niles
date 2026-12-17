@@ -65,10 +65,7 @@ fn merge(original: Option<&str>, overlay: Overlay, legacy: bool) -> Result<FileC
     }
     let current = config.remote.issuers.entry(overlay.issuer).or_default();
     for grant in overlay.grants {
-        ensure!(
-            !grant.subject.trim().is_empty() && !grant.project.trim().is_empty(),
-            "empty grant subject or project"
-        );
+        ensure!(!grant.subject.trim().is_empty(), "empty grant subject");
         current.retain(|existing| !same_scope(existing, &grant));
         current.push(grant);
     }

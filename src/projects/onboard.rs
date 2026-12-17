@@ -1,6 +1,7 @@
 use super::{register, registry};
 use crate::agents;
 use crate::agents::picker::{SetupAction, SetupTiers};
+use crate::config::user::registration_home;
 use crate::store::{self, Publication};
 use crate::{skills, util, workspace_manifest as manifest};
 use anyhow::{Context, Result, ensure};
@@ -223,9 +224,9 @@ fn finish(
         Err(error) => Err(error.into()),
     }
 }
-pub(super) fn first_run(cwd: &Utf8Path) -> Result<Option<registry::Entry>> {
+pub(super) fn first_run() -> Result<Option<registry::Entry>> {
     if !io::stdin().is_terminal() || !registry::entries()?.is_empty() {
         return Ok(None);
     }
-    ui::register(cwd)
+    ui::register(&registration_home()?)
 }

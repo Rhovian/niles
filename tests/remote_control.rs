@@ -200,7 +200,19 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
     atomic_write(marker(&env, "running"), "").unwrap();
     let live = write_worker(&env.root, "live", "api:w", None, b"");
     let lost = write_worker(&env.root, "lost", "api:gone", None, b"");
+    let foreign = write_worker(&env.root, "foreign", "herdr://other/api:w", None, b"");
     let server = Server::new(&env);
+    let response = server.status("GET", "/api/projects", "", 200);
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    assert_fields(
+        &serde_json::from_str(body).unwrap(),
+        json!({
+            "/projects/0/workers/0/id": "live", "/projects/0/workers/0/lost": false,
+            "/projects/0/workers/1/id": "lost", "/projects/0/workers/1/lost": true,
+        }),
+    );
+    assert!(!body.contains("foreign"), "{body}");
+    fs::remove_file(foreign.join("meta.json")).unwrap();
     server.status("DELETE", "/api/projects/api/workers/lost", "", 200);
     assert!(!lost.join("meta.json").exists());
     server.status("DELETE", "/api/projects/api/workers/lost", "", 404);

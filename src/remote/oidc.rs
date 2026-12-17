@@ -107,7 +107,8 @@ pub(super) struct Grants {
 
 fn permits(project: &str, access: Access) -> impl Fn(&FileGrant) -> bool {
     move |grant| {
-        grant.project == project && (grant.access == Access::Operate || grant.access == access)
+        grant.project.as_deref().is_none_or(|name| name == project)
+            && (grant.access == Access::Operate || grant.access == access)
     }
 }
 

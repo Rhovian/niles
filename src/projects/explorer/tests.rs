@@ -5,7 +5,6 @@ use ratatui::layout::Rect;
 pub(super) fn explorer() -> Explorer {
     Explorer {
         pane: Target::pane("%1").unwrap(),
-        cwd: "/tmp".into(),
         tree: Tree::default(),
         list_state: ListState::default(),
         list_area: Rect::new(0, 0, 40, 4),

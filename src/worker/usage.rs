@@ -142,7 +142,7 @@ pub(crate) fn lead_session(
         telemetry::initial_deadline(meta.created_at, None)?,
         now,
         |since| match &meta.lead_pane {
-            Some(pane) => telemetry::process_activity(&Target::pane(pane)?, since),
+            Some(pane) => telemetry::process_activity(&Target::pane(pane)?, since, None),
             None => Ok(Some(false)),
         },
     )
@@ -265,7 +265,7 @@ pub(crate) fn meta_session(
                 | TargetState::OrphanGone
                 | TargetState::Unknown { .. } => return Ok(state.liveness()),
             };
-            telemetry::process_activity(&Target::window(&target), since)
+            telemetry::process_activity(&Target::window(&target), since, Some(&meta.launch))
         },
     )
 }

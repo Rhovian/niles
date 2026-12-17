@@ -55,6 +55,12 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
             "backend | tmux | builtin | ",
             "theme | tokyo-night | builtin | ",
             "tmux.bindings | false | builtin | ",
+            "herdr.sound | true | builtin | ",
+            "herdr.toast | off | builtin | ",
+            "herdr.theme | catppuccin | builtin | ",
+            "herdr.sidebar | hidden | builtin | ",
+            "herdr.pane_borders | off | builtin | ",
+            "herdr.tab_bar | false | builtin | ",
             "[registry]",
             "api | /w/api | registry | ",
             "Replace models… |  | manifest",
@@ -66,6 +72,15 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
     )
     .unwrap();
     let items = items::global(&path, &[], ("tmux", "NILES_BACKEND"));
+    let prefs = items.iter().filter_map(|item| match item.edit() {
+        Some(Edit::Step(step @ Step::Herdr(..))) => Some(step),
+        _ => None,
+    });
+    for (step, value) in prefs.zip(["false", "system", "nord", "compact", "always", "true"]) {
+        assert!(step.options().contains(&value));
+        step.save(value).unwrap();
+    }
+    let items = items::global(&path, &[], ("tmux", "NILES_BACKEND"));
     assert_rows(
         &items,
         &[
@@ -73,6 +88,12 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
             "backend | tmux | NILES_BACKEND | builtin: tmux",
             "theme | nord | config.yaml | builtin: tokyo-night",
             "tmux.bindings | false | config.yaml | builtin: false",
+            "herdr.sound | false | config.yaml | builtin: true",
+            "herdr.toast | system | config.yaml | builtin: off",
+            "herdr.theme | nord | config.yaml | builtin: catppuccin",
+            "herdr.sidebar | compact | config.yaml | builtin: hidden",
+            "herdr.pane_borders | always | config.yaml | builtin: off",
+            "herdr.tab_bar | true | config.yaml | builtin: false",
             "[registry]",
         ],
     );
@@ -174,17 +195,21 @@ fn saving_a_skill_and_checkin_keeps_the_other_fields() {
 }
 
 #[test]
-fn stepping_theme_creates_sparse_config() {
+fn stepping_theme_creates_sparse_config_and_preserves_registration_home() {
     let dir = temp_test_path("config-theme");
     let path = dir.join(".niles/config.yaml");
     let step = Step::Theme(path.clone());
-    step.save(cycle(&step.options(), "tokyo-night", false).unwrap())
-        .unwrap();
-    let next = ThemeName::SolarizedDark;
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        format!("theme: {}\n", next.slug())
-    );
+    for settings in ["", "registration_home: /work/projects\n"] {
+        if !settings.is_empty() {
+            atomic_write(&path, settings).unwrap();
+        }
+        step.save(cycle(&step.options(), "tokyo-night", false).unwrap())
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{settings}theme: solarized-dark\n")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

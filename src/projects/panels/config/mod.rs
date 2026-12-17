@@ -205,9 +205,12 @@ fn shown(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
-fn step_config(path: &Utf8Path, set: impl FnOnce(&mut user::FileConfig)) -> Result<()> {
+fn step_config(
+    path: &Utf8Path,
+    set: impl FnOnce(&mut user::FileConfig) -> Result<()>,
+) -> Result<()> {
     let mut file = user::FileConfig::load(path)?;
-    set(&mut file);
+    set(&mut file)?;
     file.save(path)
 }
 
@@ -216,6 +219,7 @@ impl Step {
         match self {
             Self::Theme(_) => ThemeName::all().iter().map(|name| name.slug()).collect(),
             Self::Bindings(_) => vec!["false", "true"],
+            Self::Herdr(_, pref) => pref.options().to_vec(),
             Self::Checkin(_) => CHECKIN_STEPS.to_vec(),
             Self::Recheck(_) => RECHECK_STEPS.to_vec(),
         }
@@ -223,14 +227,15 @@ impl Step {
 
     fn save(&self, text: &str) -> Result<()> {
         match self {
-            Self::Theme(path) => {
-                let theme = text.parse::<ThemeName>().map_err(anyhow::Error::msg)?;
-                step_config(path, |file| file.theme = Some(theme))
-            }
-            Self::Bindings(path) => {
-                let bindings = text.parse::<bool>()?;
-                step_config(path, |file| file.tmux.bindings = Some(bindings))
-            }
+            Self::Theme(path) => step_config(path, |file| {
+                file.theme = Some(text.parse::<ThemeName>().map_err(anyhow::Error::msg)?);
+                Ok(())
+            }),
+            Self::Bindings(path) => step_config(path, |file| {
+                file.tmux.bindings = Some(text.parse()?);
+                Ok(())
+            }),
+            Self::Herdr(path, pref) => step_config(path, |file| pref.set(&mut file.herdr, text)),
             Self::Checkin(root) => save_manifest(root, |file| file.checkin = Some(text.to_owned())),
             Self::Recheck(root) => save_manifest(root, |file| file.recheck = Some(text.to_owned())),
         }

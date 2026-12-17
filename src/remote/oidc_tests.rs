@@ -28,12 +28,15 @@ pub(in crate::remote) fn web_auth(resource: &str) -> Auth {
     Auth::new(web_verifier(), https_url(resource).unwrap(), None).unwrap()
 }
 pub(in crate::remote) fn web_verifier() -> Arc<Verifier> {
-    let grants =
-        [("alice", Access::Operate), ("bob", Access::Read)].map(|(subject, access)| FileGrant {
-            subject: subject.into(),
-            project: "project".into(),
-            access,
-        });
+    let grants = [
+        ("alice", Some("project"), Access::Operate),
+        ("bob", None, Access::Read),
+    ]
+    .map(|(subject, project, access)| FileGrant {
+        subject: subject.into(),
+        project: project.map(str::to_owned),
+        access,
+    });
     Arc::new(Verifier {
         issuers: BTreeMap::from([(INTERACTIVE.into(), web_key().issuer(grants.into()))]),
     })
@@ -231,12 +234,8 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
     register_projects(&root);
     let path = root.join("config.yaml");
     let yaml = format!(
-        "remote:\n  mcp:\n    resource: {RESOURCE}\n    interactive_issuer: {INTERACTIVE}\n  issuers:\n    {INTERACTIVE}:\n      - {{subject: alice, project: mcp-project, access: read}}\n    {WORKLOAD}:\n"
-    ) + &["mcp-project", "stopped", "unregistered"]
-        .map(|project| {
-            format!("      - {{subject: '{JOB}', project: {project}, access: operate}}\n")
-        })
-        .concat();
+        "remote:\n  mcp:\n    resource: {RESOURCE}\n    interactive_issuer: {INTERACTIVE}\n  issuers:\n    {INTERACTIVE}:\n      - {{subject: alice, project: mcp-project, access: read}}\n    {WORKLOAD}:\n      - {{subject: '{JOB}', access: operate}}\n"
+    );
     atomic_write(&path, &yaml).unwrap();
     let config = FileConfig::load(&path).unwrap();
     config.save(&path).unwrap();
@@ -388,14 +387,10 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+    let other = json!({"project": "another-project"});
+    let denied = call(&app, &reader, "read_lead_events", other).await;
     assert_tool_error(
-        call(
-            &app,
-            &job,
-            "read_lead_events",
-            json!({"project": "another-project"}),
-        )
-        .await,
+        denied,
         "A read grant is required for project another-project",
     )
     .await;

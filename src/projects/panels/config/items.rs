@@ -20,6 +20,9 @@ const REGISTRY: &str = "registry";
 const VALUE_WIDTH: usize = 60;
 const REASON_WIDTH: usize = 68;
 
+mod herdr;
+use herdr::Preference;
+
 pub(super) enum Item {
     Section(String),
     Setting(Setting),
@@ -70,6 +73,7 @@ pub(super) enum Edit {
 pub(super) enum Step {
     Theme(Utf8PathBuf),
     Bindings(Utf8PathBuf),
+    Herdr(Utf8PathBuf, Preference),
     Checkin(Utf8PathBuf),
     Recheck(Utf8PathBuf),
 }
@@ -108,7 +112,9 @@ pub(super) fn global(
                     &Edit::Step(Step::Bindings(config.to_owned())),
                 ),
             ]
-            .map(Item::Setting),
+            .map(Item::Setting)
+            .into_iter()
+            .chain(Preference::ALL.map(|pref| pref.item(config, &file.herdr))),
         ),
         Err(error) => items.push(broken(&error)),
     }

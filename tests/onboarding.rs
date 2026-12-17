@@ -58,12 +58,19 @@ fn first_run_registration_confirms_and_can_cancel() {
         let (output, _) = terminal(
             &env,
             &[],
-            &[("directory:", b"\r"), ("]:", b"\r"), ("Register?", answer)],
+            &[
+                ("directory:", b"\r"),
+                ("]:", b"\r"),
+                ("ASCII", b"home\r"),
+                ("Register?", answer),
+            ],
             |_| {},
         );
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(env.home.join(".niles/projects").exists(), registers);
+        let registry = env.home.join(".niles/projects");
+        assert_eq!(registry.exists(), registers);
         if registers {
+            assert_eq!(registry.join("home").read_link().unwrap(), env.home);
             assert!(env.tmux_log().contains(" start ;"));
         }
     }
@@ -131,13 +138,13 @@ fn existing_registry_does_not_start_first_run_registration() {
 fn taken_registration_name_can_be_replaced_after_confirmation() {
     let env = environment();
     let registry = env.home.join(".niles/projects");
-    let other = env.root.join("other");
-    fs::create_dir(&other).unwrap();
+    let child = env.home.join("project");
+    fs::create_dir(&child).unwrap();
     let (output, text) = terminal(
         &env,
         &[],
         &[
-            ("directory:", b"\r"),
+            ("directory:", b"project\r"),
             ("]:", b"taken\r"),
             ("Register?", b"y"),
             ("taken.", b"replacement\r"),
@@ -145,16 +152,13 @@ fn taken_registration_name_can_be_replaced_after_confirmation() {
         ],
         |step| {
             if step == 2 {
-                register_project(&env, "taken", &other);
+                register_project(&env, "taken", &env.root);
             }
         },
     );
     assert!(output.status.success(), "{output:?} {text}");
-    assert_eq!(
-        fs::read_link(registry.join("replacement")).unwrap(),
-        env.root
-    );
-    assert_eq!(fs::read_link(registry.join("taken")).unwrap(), other);
+    let links = ["replacement", "taken"].map(|name| registry.join(name).read_link().unwrap());
+    assert_eq!(links.each_ref(), [&child, &env.root]);
 }
 
 #[test]

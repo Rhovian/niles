@@ -28,10 +28,13 @@ with `HERDR_SOCKET_PATH="$HOME/.niles/herdr.sock" herdr server stop`.
 
 ## Status bar
 
-The managed Herdr tab bar shows the home totals. Each agent has its own pane in the Niles
-workspace. Selecting an agent moves its pane beside the explorer and parks the previous pane
-in a tab. Stay within this workspace when rearranging panes. Click a pane to focus it and
-use Herdr's detach binding (default `Ctrl-b q`) to leave agents running. Run `niles` to return.
+By default, managed Herdr keeps the explorer and its displayed pane on a single tab with the
+tab bar hidden. Selecting an agent moves its pane beside the explorer and parks the previous
+pane in a separate workspace. The pane keeps its running process and scrollback. Set
+`herdr.tab_bar: true` to put the Niles tabs and home totals in the explorer workspace again.
+Run bare `niles` to apply the layout to an existing managed session. User panes and tabs stay
+in their workspace. Click a pane to focus it and use Herdr's detach binding (default `Ctrl-b q`)
+to leave agents running.
 The explorer keys below work on both backends. The `tmux.bindings` setting only affects tmux.
 
 In tmux, each project is a session, and each worker is a window in it. Project sessions show
@@ -105,10 +108,42 @@ tmux:
 selected. Niles-launched panes carry their backend in `NILES_BACKEND` so edits take effect on a
 new invocation from your shell.
 
+First-run registration and the explorer's `r` prompt start at `$HOME`. To start somewhere
+else, set `registration_home` to an absolute directory path in `~/.niles/config.yaml`, for
+example `registration_home: /Users/alice/code`. Enter the project path relative to the
+displayed directory. Unattended registration still uses the command's working directory.
+
 `theme` picks the palette, `tokyo-night` by default: `dracula`, `one-dark-pro`, `nord`,
 `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`, `gruvbox-light`, `tokyo-night`,
 `solarized-dark`, `solarized-light`, `monokai-pro`, `rose-pine`, `kanagawa`, `everforest`,
 `cyberpunk` or `midnight-commander`. A project's bar picks up a new theme the next time it starts.
+
+The global CONFIG panel shows built-in defaults and edits preferences for Niles-managed Herdr.
+Run `herdr --default-config` for the upstream Herdr settings. The Herdr theme sets the
+Herdr interface palette. The top-level `theme` sets the Niles palette.
+
+| Key | Built-in | Values |
+| --- | --- | --- |
+| `herdr.sound` | `true` | `true` plays background agent notifications. Set `false` to quiet those sounds. |
+| `herdr.toast` | `off` | `off`, `herdr` for in-app toasts, `terminal` for terminal notifications, or `system` for OS notifications. |
+| `herdr.theme` | `catppuccin` | Herdr's built-in themes, including `terminal`, `tokyo-night`, and `nord`. The CONFIG panel lists them. |
+| `herdr.sidebar` | `hidden` | Initial sidebar layout for an attached client. Choose `hidden`, `compact`, or `expanded`. |
+| `herdr.pane_borders` | `off` | `off` hides borders, `auto` draws them for split panes, and `always` also frames a lone pane. |
+| `herdr.tab_bar` | `false` | Keep the explorer bar hidden. Set `true` for a tab bar with the home totals and clock. |
+
+For example, add this to `~/.niles/config.yaml` to quiet notification sounds and use in-app toasts.
+
+```yaml
+herdr:
+  sound: false
+  toast: herdr
+```
+
+The next bare `niles` applies changed preferences to the managed server through Herdr's config
+reload, with no server restart required. The sidebar's starting layout is read by a newly
+attached client. Herdr gives a saved manual sidebar choice for that socket precedence over
+the configured starting layout. A server reached through an explicit `HERDR_SOCKET_PATH`
+continues to use its own configuration.
 
 `tmux.bindings`, off by default, adds keys that work from any tmux session:
 

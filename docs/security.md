@@ -18,7 +18,7 @@ The selected multiplexer can run commands, read pane contents and type into agen
 Niles uses tmux by default. The user config and the process environment can select Herdr.
 Trust the executables on `PATH`, the server and its socket, including any `HERDR_SOCKET_PATH`
 you supply. Keep socket and session files private. A managed Herdr server reads generated
-configuration under `~/.niles` and executes `niles status home` for the tab bar. Herdr may
+configuration under `~/.niles` and executes `niles status home` when the tab bar is enabled. Herdr may
 persist pane state in its own session directory. Niles identifies managed panes by the launch
 arguments exported by the server. Renaming a pane cannot grant ownership. Herdr targets in
 worker and lead metadata include a hash of the socket path to prevent delivery or cleanup on
@@ -221,7 +221,10 @@ Tailscale Serve terminates tailnet HTTPS and forwards to Caddy on localhost. Cad
 serves the PWA and proxies requests to each host. The network grants limit which
 peers can connect. The web API requires a bearer token on protected routes and
 ignores forwarded identities. It shares token verification, issuer allowlisting,
-and subject/project grants with MCP. Hosts verify JWTs locally and send opaque
+and project grants with MCP. A grant applies to an exact issuer and subject and covers the
+named registered project or, when `project` is omitted, every current and future registered
+project on that host. Registering a project makes it immediately accessible to identities
+with host-wide grants, at the access level granted. Hosts verify JWTs locally and send opaque
 tokens to one configured issuer’s HTTPS introspection endpoint without following
 redirects or caching responses. Each host configures a distinct resource URL as
 its audience. The MCP endpoint has its own audience. The shell’s `hosts.json`
@@ -311,8 +314,8 @@ Each MCP request requires a token for the canonical resource URL. JWTs are
 checked against the issuer’s HTTPS-discovered public keys. Hosts can also configure
 an opaque issuer for introspection. Only configured issuers
 can select verification keys. A valid issuer can assert any subject within its own grants.
-An exact issuer/subject grant limits access to the named registered project. Protect the config
-and keep project registrations and workload subjects stable. Restart the service to apply
+The same grant scopes apply to web, MCP and push. Protect the config and control which
+projects are registered on hosts with broad grants. Restart the service to apply
 changes to grants or issuers. The introspection secret is read from the service environment. The MCP server
 keeps no bearer tokens or MCP sessions.
 Stolen bearer tokens can be replayed while

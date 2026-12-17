@@ -243,3 +243,24 @@ fn herdr_keeps_the_worker_addressable_across_a_lost_reply_and_view_changes() {
         .unwrap();
     assert_command_success("Herdr socket", &output);
 }
+
+#[test]
+#[ignore = "requires real Herdr 0.9.5 on PATH and a short TMPDIR, such as /tmp"]
+fn herdr_keeps_one_explorer_tab_with_live_background_workers() {
+    let env = TestEnv::new("herdr-home");
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            include_str!("herdr_home.py"),
+            env!("CARGO_BIN_EXE_niles"),
+        ])
+        .args(args())
+        .current_dir(&env.root)
+        .env_clear()
+        .env("PATH", path_with_bin(&env.bin))
+        .env("HOME", &env.home)
+        .output()
+        .unwrap();
+    assert_command_success("managed Herdr layout", &output);
+    print!("{}", stdout_of(&output));
+}

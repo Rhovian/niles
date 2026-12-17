@@ -55,7 +55,7 @@ pub(crate) struct StatusWorker {
 
 pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<StatusWorker>> {
     let mut workers = Vec::new();
-    for worker in worker_snapshot(workspace)? {
+    for worker in snapshot::view_snapshot(workspace)? {
         let Some((meta, record)) = usage::current_session(&worker)? else {
             continue;
         };

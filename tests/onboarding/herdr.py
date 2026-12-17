@@ -83,7 +83,7 @@ def reply(method, p):
         dest = p["destination"]
         assert dest["split"] == "right" and dest["target_pane_id"] == "niles+home:explorer"
         panes[key]["tab_id"] = dest["tab_id"]
-        return dict(move_result=dict(changed=True))
+        return dict(move_result=dict(changed=True, pane=panes[key]))
     if method in ("pane.get", "pane.scroll", "pane.focus"):
         if method == "pane.scroll":
             scroll["offset_from_bottom"] = p["offset_from_bottom"]
@@ -189,6 +189,7 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     for server in (first, second):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     run(*sys.argv[2:])
+    other_home = run("status", "home", HERDR_SOCKET_PATH=socket + "2")
     run("spawn", "--skill", "worker", "--agent", "claude:sonnet:high", "a", "task")
     log = next(Path.home().glob(".niles/state/**/worker/a/status.log"))
     workers = log.parents[1]
@@ -250,6 +251,10 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     before = run(*status)
     parked = panes.pop(worker)
     assert "window-dead" in run("workers"), "confirmed pane disappeared before the shell ran"
+    home = run("status", "home")
+    assert "1 lost" in home, home
+    actual = run("status", "home", HERDR_SOCKET_PATH=socket + "2")
+    assert actual == other_home, actual
     panes[worker] = parked
     assert run(*status) == before and "1:a" in before and "2:b" in before
     panes["foreign"] = pane("foreign")
