@@ -58,12 +58,19 @@ fn first_run_registration_confirms_and_can_cancel() {
         let (output, _) = terminal(
             &env,
             &[],
-            &[("directory:", b"\r"), ("]:", b"\r"), ("Register?", answer)],
+            &[
+                ("directory:", b"\r"),
+                ("]:", b"\r"),
+                ("ASCII", b"home\r"),
+                ("Register?", answer),
+            ],
             |_| {},
         );
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(env.home.join(".niles/projects").exists(), registers);
+        let registry = env.home.join(".niles/projects");
+        assert_eq!(registry.exists(), registers);
         if registers {
+            assert_eq!(registry.join("home").read_link().unwrap(), env.home);
             assert!(env.tmux_log().contains(" start ;"));
         }
     }
