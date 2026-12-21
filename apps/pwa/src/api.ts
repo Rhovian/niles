@@ -32,6 +32,7 @@ export const permissionsSchema = z.array(z.object({
 }));
 export type Permission = z.infer<typeof permissionsSchema>[number];
 export const snapshotSchema = z.object({
+  read_only: z.boolean().default(false),
   turns: z.array(turnSchema).max(RECENT_TURN_LIMIT), truncated: z.boolean(), permissions: permissionsSchema.default([]),
 });
 export type Message = { text: string };
