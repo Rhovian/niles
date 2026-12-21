@@ -22,6 +22,8 @@ pub(super) struct Turn {
 pub(super) struct Snapshot {
     turns: VecDeque<Turn>,
     truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     permissions: Vec<Permission>,
 }
@@ -69,6 +71,7 @@ impl Feed {
         let mut snapshot = Snapshot {
             turns: VecDeque::new(),
             truncated: false,
+            read_only: false,
             permissions: Vec::new(),
         };
         for turn in feed.read()? {
@@ -84,6 +87,7 @@ impl Feed {
     pub(super) fn web(chat: Chat, grants: &super::Grants) -> Result<(Self, Snapshot)> {
         let operate = grants.allows(&chat.destination.project, super::Operate);
         let (mut feed, mut snapshot) = Self::open(chat)?;
+        snapshot.read_only = !operate;
         if operate {
             feed.permission_instances = Some(Vec::new());
             if let Some(pending) = feed.changed_permissions()? {
@@ -225,6 +229,7 @@ mod tests {
                 })
                 .collect(),
             truncated: false,
+            read_only: false,
             permissions: Vec::new(),
         };
 

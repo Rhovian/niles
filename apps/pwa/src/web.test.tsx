@@ -108,6 +108,19 @@ it('surfaces a terminal stream failure and allows explicit reconnection', async 
   fireEvent.click(screen.getByText('Reconnect'));
   await waitFor(() => expect(Stream.latest).not.toBe(previous));
 });
+it('keeps the draft but blocks sending while the chat is read-only', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const { container } = renderChat();
+  fireEvent.input(screen.getByLabelText('Message agent'), { target: { value: 'hello' } });
+  await act(async () => Stream.latest.emit('snapshot', { ...emptySnapshot, read_only: true }));
+  expect((screen.getByLabelText(/Read-only/) as HTMLTextAreaElement).readOnly).toBe(true);
+  expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.submit(container.querySelector('form')!);
+  expect(fetch).not.toHaveBeenCalled();
+  await act(async () => Stream.latest.emit('snapshot', emptySnapshot));
+  expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(false);
+});
 it.each([403, 'network'])('rejects premature submission and clears send failure %s on recovery', async failure => {
   const fetch = vi.fn().mockResolvedValue({ status: 200 });
   if (failure === 'network') fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));

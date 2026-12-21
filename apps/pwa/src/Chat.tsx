@@ -28,6 +28,7 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [historyNoticeDismissed, setHistoryNoticeDismissed] = useState(false);
   const [connection, setConnection] = useState<Connection>('catching up');
+  const [readOnly, setReadOnly] = useState(false);
   const [streamError, setStreamError] = useState('');
   const [sendError, setSendError] = useState('');
   const [waitingForReply, setWaitingForReply] = useState(false);
@@ -65,7 +66,8 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       } else setConnection('reconnecting');
     };
     receive('snapshot', data => {
-      const { permissions, ...snapshot } = snapshotSchema.parse(data);
+      const { permissions, read_only, ...snapshot } = snapshotSchema.parse(data);
+      setReadOnly(read_only);
       setPermissions(permissions);
       const ids = new Set(snapshot.turns.map(turn => turn.id));
       setHistory(old => ({ ...snapshot, turns: mergeTurns(old.turns.filter(turn => turn.local?.id === turn.id || ids.has(turn.id)), snapshot.turns) }));
@@ -104,9 +106,10 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
     window.visualViewport?.addEventListener('resize', followLatest);
     return () => { observer.disconnect(); window.visualViewport?.removeEventListener('resize', followLatest); };
   }, [followLatest]);
+  const canSend = connection === 'live' && !readOnly && draft.trim().length > 0;
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!draft.trim() || connection !== 'live') return;
+    if (!canSend) return;
     const localId = crypto.randomUUID();
     const message: ChatTurn = { id: localId, role: 'user', text: draft, local: { id: localId, sent: false } };
     setDraft(''); setSendError(''); setWaitingForReply(true);
@@ -150,9 +153,9 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       {permissions.map(request => <PermissionPrompt key={request.instance} request={request} base={base} live={connection === 'live'} />)}
     </div>}
     <form onSubmit={submit}>
-      <label for="message">Message agent</label>
-      <div class="composer"><textarea id="message" rows={2} value={draft} onInput={event => setDraft(event.currentTarget.value)} />
-        <button disabled={connection !== 'live' || !draft.trim()} type="submit">Send</button></div>
+      <label for="message">{readOnly ? 'Read-only chat. You need an “operate” grant to send messages.' : 'Message agent'}</label>
+      <div class="composer"><textarea id="message" rows={2} readOnly={readOnly} value={draft} onInput={event => setDraft(event.currentTarget.value)} />
+        <button disabled={!canSend} type="submit">Send</button></div>
     </form>
   </section>;
 }

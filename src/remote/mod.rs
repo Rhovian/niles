@@ -300,10 +300,19 @@ async fn lead_message(
         principal: grants.principal.clone(),
         observer: state.push_observer,
     });
-    let lookup = chat::lead(state.source, id, move |name| grants.allows(name, Operate));
-    blocking(move || message::send(lookup()?, message, sender))
-        .await
-        .map_err(Into::into)
+    let access = grants.clone();
+    let lookup = chat::lead(state.source, id, move |name| access.allows(name, Read));
+    blocking(move || {
+        let chat = lookup()?;
+        if let Some(chat) = &chat
+            && !grants.allows(&chat.destination.project, Operate)
+        {
+            return Ok(StatusCode::FORBIDDEN);
+        }
+        message::send(chat, message, sender)
+    })
+    .await
+    .map_err(Into::into)
 }
 async fn worker_message(
     Path((project, id)): Path<(String, String)>,

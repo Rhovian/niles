@@ -214,6 +214,12 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
             "POST",
             "/api/sessions/project:session/message",
             r#"{"text":"hello"}"#,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "/api/sessions/project:gone/message",
+            r#"{"text":"hello"}"#,
             StatusCode::NOT_FOUND,
         ),
     ] {
@@ -224,6 +230,8 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
             "{method} {path}"
         );
     }
+    let (_, snapshot) = event(&mut fixture.events("bob", LEAD).await).await;
+    assert_eq!(json_field(&snapshot, "/read_only"), true);
     for (subject, path, expected) in [
         ("bob", "/api/sessions/other:session/events", StatusCode::OK),
         (
