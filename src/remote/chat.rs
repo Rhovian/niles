@@ -53,7 +53,7 @@ pub(super) fn lead(
     Arc::new(move || {
         source(&allows)?
             .iter()
-            .find(|record| session_id(&record.project, &record.meta.id) == id)
+            .find(|record| session_id(record) == id)
             .map(Chat::lead)
             .transpose()
     })

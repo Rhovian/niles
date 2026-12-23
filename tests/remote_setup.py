@@ -157,7 +157,7 @@ class RemoteSetupTest(unittest.TestCase):
     real_run = staticmethod(subprocess.run)
 
     def http(self, url, *, headers=None):
-        issuer = self.data["hosts"][0].get("issuer", self.data["issuer"])
+        issuer = self.data["hosts"][0].get("issuer", self.data.get("issuer"))
         origin = self.data["origin"]
         if url == "https://desktop-login.example.test/.well-known/openid-configuration":
             raise setup_common.Unavailable("peer issuer out of reach")
@@ -248,6 +248,9 @@ class RemoteSetupTest(unittest.TestCase):
         self.bad_route = None
         self.apply()
         self.assertEqual(len(self.running), 2)
+        manifest = json.loads(self.http(self.data["origin"] + "/hosts.json")[2])
+        self.assertEqual(manifest["issuer"], self.data["issuer"])
+        self.assertNotIn("issuer", manifest["hosts"][0])
         remote = json.loads(self.config.read_bytes())["remote"]
         self.assertEqual(remote["web"]["resource"], "https://relay.example.test/h/relay/api")
         self.assertEqual(remote["issuers"][self.data["issuer"]], [grant])
@@ -340,6 +343,9 @@ class RemoteSetupTest(unittest.TestCase):
         self.assertEqual(self.transitions[count:], [("stop", "dev.niles.caddy"), ("start", "dev.niles.caddy")])
         self.apply(enroll=True)
         self.assertEqual(len(self.transitions), count + 2)
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(remote_setup.diagnose(self.plan(), self.home, self.state), 0)
+        self.assertIn("UNTESTED backend release for relay", stdout.getvalue())
         source = response(200, b'{"api_version":1,"projects":[]}', X_Niles_Route="relay")
         denied = response(401, WWW_Authenticate='Bearer error="invalid_token"', X_Niles_Route="desktop")
         plan = self.plan()
@@ -361,6 +367,7 @@ class RemoteSetupTest(unittest.TestCase):
 
     def test_service_relay_applies_and_diagnoses_with_a_peer_offline(self):
         self.data["exchange"] = self.data["tsidp"] = False
+        del self.data["issuer"]
         del self.data["backend"]["secret_env"], self.data["backend"]["secret_file"]
         self.data["hosts"][0]["issuer"] = "https://relay-login.example.test"
         self.data["hosts"].append({"id": "desktop", "name": "Desktop", "bind": "100.64.0.3",
@@ -370,6 +377,10 @@ class RemoteSetupTest(unittest.TestCase):
         root = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8080"}}}
         self.serve_status = {"Services": {"svc:relay": {"TCP": {"443": {"HTTPS": True}}, "Web": {"relay.example.test:443": root}}}}
         self.apply()
+        manifest = json.loads(self.http("http://127.0.0.1:8080/hosts.json")[2])
+        self.assertNotIn("issuer", manifest)
+        self.assertEqual({host["id"]: host["issuer"] for host in manifest["hosts"]},
+                         {"relay": "https://relay-login.example.test", "desktop": "https://desktop-login.example.test"})
         self.assertIn(self.data["hosts"][0]["issuer"], json.loads(self.config.read_bytes())["remote"]["issuers"])
         config = (self.state / "Caddyfile").read_text()
         self.assertIn("https://desktop-login.example.test https://desktop-token.example.test", config)

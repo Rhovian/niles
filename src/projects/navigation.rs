@@ -1,5 +1,8 @@
 use super::status::ForegroundSession;
-use super::{registry, rows, windows::LEAD_WINDOW};
+use super::{
+    registry, rows,
+    windows::{LEAD_WINDOW, current_lead},
+};
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
 use crate::worker::usage::SessionUsage;
@@ -109,13 +112,15 @@ fn records(
         } else {
             None
         };
-        let lead = session::latest_lead(&entry.path);
+        let lead = if windows.is_some() {
+            current_lead(&session, &entry.path)
+        } else {
+            session::latest_lead(&entry.path).map(|_| None)
+        };
         let session_error = lead.is_err().then_some("session metadata is unreadable");
         let activity = match &lead {
-            Ok(Some(meta)) if windows.is_some() => {
-                Some(worker::lead_session(meta, chrono::Utc::now())?)
-            }
-            Ok(Some(_) | None) => None,
+            Ok(Some(meta)) => Some(worker::lead_session(meta, chrono::Utc::now())?),
+            Ok(None) => None,
             Err(_error) => None,
         };
         let mut workers = Vec::new();

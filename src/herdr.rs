@@ -127,6 +127,24 @@ impl Backend for Herdr {
         }
     }
 
+    fn lead_matches(
+        &self,
+        target: &WindowTarget,
+        meta: &crate::session::SessionMeta,
+    ) -> Result<bool> {
+        let Some(id) = meta
+            .lead_pane
+            .as_deref()
+            .and_then(|id| id.strip_prefix(&self.namespace))
+        else {
+            return Ok(false);
+        };
+        match self.layout()?.find(target) {
+            Some(m) if m.pane.terminal_id == id => Ok(!m.pane.process(self)?.exited()),
+            _ => Ok(false),
+        }
+    }
+
     fn open_session(
         &self,
         session: &SessionName,

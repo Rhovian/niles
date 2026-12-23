@@ -110,7 +110,7 @@ impl LeadTools {
     ) -> ToolResult {
         for_project(&context, input.project, Operate, |project| {
             Ok(match lifecycle::start(project)? {
-                Start::Running { .. } => success(json!({"status": "running"})),
+                Start::Running => success(json!({"status": "running"})),
                 Start::Unregistered => failure("Unregistered project"),
                 Start::Conflict(reason) => failure(reason),
             })

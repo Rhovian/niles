@@ -1,4 +1,4 @@
-use super::{ApiError, Grants, blocking, session_id};
+use super::{ApiError, Grants, blocking};
 use crate::config::user::Access::Operate;
 use crate::projects::lifecycle::{self, Closed, Start, Stop};
 use axum::{
@@ -16,21 +16,11 @@ pub(super) async fn start(
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    let response = blocking(move || {
-        Ok(match lifecycle::start(&project)? {
-            Start::Running { previous_lead: Some(id) } => (
-                StatusCode::OK,
-                [("x-niles-previous-session", session_id(&project, &id))],
-                (),
-            )
-                .into_response(),
-            Start::Running { previous_lead: None } => StatusCode::OK.into_response(),
-            Start::Unregistered => StatusCode::NOT_FOUND.into_response(),
-            Start::Conflict(reason) => (StatusCode::CONFLICT, reason).into_response(),
-        })
+    Ok(match blocking(move || lifecycle::start(&project)).await? {
+        Start::Running => StatusCode::OK.into_response(),
+        Start::Unregistered => StatusCode::NOT_FOUND.into_response(),
+        Start::Conflict(reason) => (StatusCode::CONFLICT, reason).into_response(),
     })
-    .await?;
-    Ok(response)
 }
 pub(super) async fn stop(
     Path(project): Path<String>,

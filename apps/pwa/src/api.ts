@@ -91,7 +91,7 @@ export const workerBase = (project: string, id: string, prefix = '') => `${prefi
 
 async function request(method: 'PUT' | 'DELETE', url: string, signal?: AbortSignal) {
   const response = await apiFetch(url, { method, signal });
-  if (response.status === 200 || (method === 'DELETE' && response.status === 404)) return response;
+  if (response.status === 200 || (method === 'DELETE' && response.status === 404)) return;
   if (method === 'PUT') {
     if (response.status === 401) throw new ApiError(401, 'Sign in to this host and try again.');
     if (response.status === 403) throw new ApiError(403, 'You need an “operate” grant to start this project.');
@@ -99,13 +99,6 @@ async function request(method: 'PUT' | 'DELETE', url: string, signal?: AbortSign
   }
   throw new ApiError(response.status, response.status === 409 ? await response.text() : undefined);
 }
-export async function startProject(name: string, prefix = '', signal?: AbortSignal) {
-  const response = await request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`, signal);
-  return response.headers.get('x-niles-previous-session');
-}
-export async function stopProject(name: string, prefix = '') {
-  await request('DELETE', `${prefix}/api/projects/${encodeURIComponent(name)}/session`);
-}
-export async function closeWorker(project: string, id: string, prefix = '') {
-  await request('DELETE', workerBase(project, id, prefix));
-}
+export const startProject = (name: string, prefix = '', signal?: AbortSignal) => request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`, signal);
+export const stopProject = (name: string, prefix = '') => request('DELETE', `${prefix}/api/projects/${encodeURIComponent(name)}/session`);
+export const closeWorker = (project: string, id: string, prefix = '') => request('DELETE', workerBase(project, id, prefix));

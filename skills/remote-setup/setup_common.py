@@ -98,13 +98,13 @@ class Plan:
             issuer = host.get("issuer", self.default_issuer)
             require(issuer is not None, f"set an issuer for host {host_id or 'direct'}")
             https(issuer)
-            client = host["client_id"].strip()
+            client = host["client_id"]
             if "token_origin" in host:
                 require(not self.exchange, "token_origin is only used for browser exchange")
                 https(host["token_origin"], origin=True)
             require(host_id == "" or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", host_id),
                     "invalid host ID")
-            require(host_id.lower() not in route_ids and host["name"].strip() and client,
+            require(host_id.lower() not in route_ids and host["name"].strip() and client.strip(),
                     "duplicate host ID or empty host name or client ID")
             bind = ipaddress.IPv4Address(host["bind"])
             require(bind in ipaddress.IPv4Network("100.64.0.0/10"), "host bind must be a Tailscale IPv4 address")
@@ -116,7 +116,7 @@ class Plan:
             upstreams.add((bind, port))
             clients.add((issuer, client))
             route_ids.add(host_id.lower())
-            self.hosts[host_id] = {**host, "issuer": issuer, "client_id": client, "port": port}
+            self.hosts[host_id] = {**host, "issuer": issuer, "port": port}
         require(self.hosts and ("" not in self.hosts or len(self.hosts) == 1),
                 "an empty ID is only valid for a single direct host")
         self.backend = data.get("backend")
@@ -259,7 +259,7 @@ def discovery(plan, issuer):
             raise Unavailable(f"issuer JWKS returned HTTP {code}; check the issuer listener")
         require(code == 200 and json.loads(body).get("keys"), "issuer JWKS unavailable or empty")
         return {token_origin}
-    return set() if plan.service else {https(doc["token_endpoint"], query=True)}
+    return set()
 
 
 def binary_version(binary, version):

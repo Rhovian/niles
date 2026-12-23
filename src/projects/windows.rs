@@ -10,6 +10,17 @@ use chrono::{DateTime, Utc};
 /// The lead's window in every project session.
 pub(super) const LEAD_WINDOW: &str = "niles";
 
+pub(super) fn current_lead(
+    session: &SessionName,
+    project: &Utf8Path,
+) -> Result<Option<session::SessionMeta>> {
+    let Some(meta) = session::latest_lead(project)? else {
+        return Ok(None);
+    };
+    let target = mux::WindowTarget::new(session.clone(), LEAD_WINDOW)?;
+    Ok(mux::backend().lead_matches(&target, &meta)?.then_some(meta))
+}
+
 pub(super) enum WindowKind {
     Lead,
     Worker(String, SkillName),
@@ -49,7 +60,7 @@ pub(super) fn session_agents(
         return Ok(None);
     };
     let (lead, workers) = match project {
-        Some(path) => (session::latest_lead(path)?, worker::status_workers(path)?),
+        Some(path) => (current_lead(session, path)?, worker::status_workers(path)?),
         None => (None, Vec::new()),
     };
     let recorded = |name: &str| mux::recorded(session, name);

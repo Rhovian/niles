@@ -70,10 +70,11 @@ it('binds PKCE and state to the selected host for both exchange methods', async 
   });
   for (const [id, client_id, host_token_exchange] of [['desk', 'desk-client', true], ['laptop', 'phone', false]] as const) {
     const prefix = `/h/${id}`;
-    const manifest = { ...(host_token_exchange && { issuer }), host_token_exchange, hosts: hosts.map(host => ({
-      ...host, client_id,
-      ...(host.id === 'laptop' ? { issuer: laptopIssuer } : !host_token_exchange && { issuer }),
-    })) };
+    const desk = { ...hosts[0], client_id };
+    const laptop = { ...hosts[1], client_id, issuer: laptopIssuer };
+    const manifest = host_token_exchange
+      ? { issuer, host_token_exchange, hosts: [desk, laptop] }
+      : { host_token_exchange, hosts: [{ ...desk, issuer }, laptop] };
     const settings = hostsSchema.parse(manifest).hosts.find(host => host.id === id)!;
     onlineIssuer = id === 'desk' ? issuer : laptopIssuer;
     expect(settings).toMatchObject({ issuer: onlineIssuer });

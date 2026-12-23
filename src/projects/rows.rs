@@ -1,6 +1,6 @@
 use super::registry::Entry;
 use crate::telemetry::{SessionState, Usage};
-use crate::{session, worker};
+use crate::worker;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
@@ -25,7 +25,7 @@ pub(super) fn collect(entries: Vec<Entry>) -> Result<Vec<Row>> {
         } else if !entry.has_live_session()? {
             State::NotRunning
         } else {
-            let lead = session::latest_lead(&entry.path)?;
+            let lead = super::windows::current_lead(&entry.name.session()?, &entry.path)?;
             let record = lead
                 .as_ref()
                 .map(|meta| worker::lead_session(meta, Utc::now()))

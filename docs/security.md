@@ -287,9 +287,6 @@ Diagnostics use unauthenticated probes unless an operator provides a short-lived
 at a hidden prompt for a two-host test. That token goes only to the planned HTTPS
 origin and probes do not follow redirects.
 
-The web start response can give an operator the previous lead's session ID so
-the app waits for a replacement. Transcript access still requires authorization.
-
 An operator can instruct the entry agent and workers in their granted projects, and so can
 run commands as the host user. They can start a registered project only with its saved
 manifest, stop it, and close workers. Message and permission bodies are capped at 16 KiB.

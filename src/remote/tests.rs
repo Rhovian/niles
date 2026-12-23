@@ -50,6 +50,7 @@ impl Fixture {
                 workspace: root.to_path_buf(),
                 brief: root.join("agent.md"),
                 lead_pane: None,
+                lead_launch: None,
                 session_link: Some(SessionLink::Pi {
                     session_dir: root.to_path_buf(),
                 }),

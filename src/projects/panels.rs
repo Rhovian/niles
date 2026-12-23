@@ -1,7 +1,7 @@
 use super::registry::{self, ProjectName};
+use crate::mux;
 use crate::theme::{StyleRender, Theme};
 use crate::worker::{snapshot::view_snapshot, usage};
-use crate::{mux, session};
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use ratatui::style::Style;
@@ -69,7 +69,7 @@ pub(crate) fn render(panel: Panel) -> Result<()> {
 /// The project's workers, and its lead while it runs.
 pub(super) fn open_sessions(entry: &registry::Entry) -> Result<Vec<usage::SessionUsage>> {
     let lead = if entry.has_live_session()? {
-        session::latest_lead(&entry.path)?
+        super::windows::current_lead(&entry.name.session()?, &entry.path)?
     } else {
         None
     };

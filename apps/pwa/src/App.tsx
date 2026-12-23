@@ -10,8 +10,7 @@ import { Telemetry } from './Telemetry';
 
 const OPEN_LEAD_TIMEOUT_MS = 60_000;
 const OPEN_LEAD_REFRESH_MS = 1_000;
-type OpeningLead = { host: Host; project: string } &
-  ({ phase: 'requesting' } | { phase: 'waiting'; previousSession: string | null });
+type OpeningLead = { host: Host; project: string; start: boolean };
 
 export function App({ signInError }: { signInError?: string }) {
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -38,13 +37,13 @@ export function App({ signInError }: { signInError?: string }) {
     window.addEventListener('hashchange', select);
     return () => window.removeEventListener('hashchange', select);
   }, []);
-  // A restarted pane can appear in the session list before the new lead publishes its ID.
-  const items = hosts.flatMap(host => host.state === 'ready' ? host.sessions.map(session => ({ host, session })) : [])
-    .filter(({ host, session }) => !opening || opening.host.id !== host.id || opening.project !== session.project ||
-      (opening.phase === 'waiting' && session.id !== opening.previousSession));
+  const items = hosts.flatMap(host => host.state === 'ready' ? host.sessions.map(session => ({ host, session })) : []);
   const leadError = openError && openError.project === active && !selected ? openError.message : undefined;
   const current = selected ? items.find(({ host, session }) => qualified(host, session.id) === selected)
-    : leadError ? undefined : items.find(({ host, session }) => qualified(host, session.project) === active);
+    : items.find(({ host, session }) => qualified(host, session.project) === active);
+  useEffect(() => {
+    if (current && leadError) setOpenError(undefined);
+  }, [current, leadError]);
   const openingReady = opening && items.some(({ host, session }) => host.id === opening.host.id && session.project === opening.project);
   useEffect(() => {
     if (!opening) return;
@@ -56,17 +55,14 @@ export function App({ signInError }: { signInError?: string }) {
       setOpening(undefined);
     };
     const timeout = setTimeout(() => fail(`The lead for ${project} did not become available. Check the project at the desk and try again.`), OPEN_LEAD_TIMEOUT_MS);
-    if (opening.phase === 'requesting') {
-      void startProject(project, hostPrefix(host), controller.signal).then(previousSession => {
-        if (!controller.signal.aborted) setOpening({ host, project, phase: 'waiting', previousSession });
-      }, cause => {
+    if (opening.start) {
+      void startProject(project, hostPrefix(host), controller.signal).catch(cause => {
         if (!controller.signal.aborted) fail(`Could not start ${project}. ${connectionError(cause)}`);
       });
-      return () => { controller.abort(); clearTimeout(timeout); };
     }
     refresh(host.id);
     const timer = setInterval(() => refresh(host.id), OPEN_LEAD_REFRESH_MS);
-    return () => { clearInterval(timer); clearTimeout(timeout); };
+    return () => { controller.abort(); clearInterval(timer); clearTimeout(timeout); };
   }, [opening, openingReady, refresh]);
   const currentHostId = current?.host.id;
   const onStatus = useCallback((status: Session) => {
@@ -89,8 +85,7 @@ export function App({ signInError }: { signInError?: string }) {
     openProject(host, project.name);
     const start = project.state === 'not running';
     if (start || (project.state !== 'missing' && !project.session_error)) {
-      setOpening(start ? { host, project: project.name, phase: 'requesting' }
-        : { host, project: project.name, phase: 'waiting', previousSession: null });
+      setOpening({ host, project: project.name, start });
     } else setOpenError({
       project: qualified(host, project.name),
       message: project.state === 'missing' ? `The project directory for ${project.name} is missing.`

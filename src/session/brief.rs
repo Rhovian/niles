@@ -34,6 +34,8 @@ pub(crate) struct SessionMeta {
     /// The pane the lead is running in, recorded once at session start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_pane: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lead_launch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_link: Option<SessionLink>,
 }
@@ -70,6 +72,13 @@ pub(super) fn prepare_manager_session(
         workspace: workspace.to_path_buf(),
         brief: path,
         lead_pane: mux::backend().current_pane()?,
+        lead_launch: std::env::var_os(mux::LEAD_LAUNCH_ENV)
+            .map(|value| {
+                value
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid lead launch ID"))
+            })
+            .transpose()?,
         session_link: agents::session_link(agent.family(), &dir),
     };
     Ok(ManagerSession {
@@ -172,6 +181,7 @@ mod tests {
             workspace: workspace.to_path_buf(),
             brief: workspace.join("lead.md"),
             lead_pane: Some("%7".to_owned()),
+            lead_launch: None,
             route: None,
             session_link: None,
         };

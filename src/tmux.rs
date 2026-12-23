@@ -275,6 +275,14 @@ impl Backend for Tmux {
         session::lead_running(session)
     }
 
+    fn lead_matches(
+        &self,
+        target: &WindowTarget,
+        meta: &crate::session::SessionMeta,
+    ) -> Result<bool> {
+        session::lead_matches(target, meta)
+    }
+
     fn open_session(
         &self,
         session: &SessionName,

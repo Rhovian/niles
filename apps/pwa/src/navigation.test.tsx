@@ -63,6 +63,7 @@ it('shows the logo without auto-selecting a live project and opens the explorer 
   expect(screen.queryByRole('navigation')).toBeNull();
 });
 it.each(['not running', 'starting'] as const)('opens an initially %s lead when its chat is ready', async state => {
+  const timers = vi.spyOn(globalThis, 'setTimeout');
   const session = leads[0];
   const project: Project = { name: session.project, state, workers: [] };
   const fetcher = serveLocal({ projects: [project], sessions: async () => json({ api_version: 1, sessions: leads }) });
@@ -74,7 +75,6 @@ it.each(['not running', 'starting'] as const)('opens an initially %s lead when i
   render(<App />); openMenu();
   fireEvent.click(await screen.findByRole('button', { name: 'demo', exact: true }));
   fireEvent(window, new Event('focus'));
-  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5));
   const starts = () => fetcher.mock.calls.filter(([, options]) => options?.method === 'PUT').map(([url]) => url);
   expect(starts()).toEqual([]);
   const open = screen.getByRole('button', { name: 'Open demo lead chat' });
@@ -82,15 +82,18 @@ it.each(['not running', 'starting'] as const)('opens an initially %s lead when i
   expect((await screen.findByRole('status')).textContent).toContain('Opening demo lead chat');
   await waitFor(() => expect(starts()).toEqual(state === 'not running' ? ['/api/projects/demo/session'] : []));
   if (state === 'not running') {
-    leads = [{ ...session, id: 'demo:previous' }];
-    await act(async () => { launch.resolve(new Response(null, { headers: { 'x-niles-previous-session': 'demo:previous' } })); });
-    await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/sessions')).toHaveLength(3));
-    expect(screen.getByRole('status').textContent).toContain('Opening');
-    expect(Stream.urls).toEqual([]);
+    launch.resolve(new Response(null));
+  } else {
+    const timeout = timers.mock.calls.find(([, delay]) => delay === 60_000)![0];
+    await act(async () => { if (typeof timeout === 'function') timeout(); });
+    await screen.findByText(/did not become available/);
   }
+  expect(Stream.urls).toEqual([]);
   project.state = 'waiting';
   leads = [session];
+  fireEvent(window, new Event('focus'));
   await screen.findByRole('region', { name: 'Chat with demo' }, { timeout: 2500 });
+  expect(screen.queryByText(/did not become available/)).toBeNull();
   expect(starts()).toHaveLength(state === 'not running' ? 1 : 0);
 });
 it('opens notification session links and remembers their project', async () => {
@@ -123,7 +126,7 @@ it('opens worker transcripts and exposes confirmed lifecycle actions with refetc
   const fetcher = vi.mocked(fetch);
   const initial = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((url, options) => options?.method
-    ? Promise.resolve({ status: 200 } as Response) : initial(url, options));
+    ? Promise.resolve({ status: String(url).endsWith('/workers/review') ? 404 : 200 } as Response) : initial(url, options));
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   render(<App />); await screen.findByText('Open projects on the sidebar.'); openMenu();
   expandProject('demo');
@@ -166,12 +169,21 @@ it('expands only one project, supports collapsing it, and preserves expansion on
   expect(screen.queryByRole('button', { name: 'Open offline lead chat' })).toBeNull();
   expect(screen.queryByRole('region', { name: /Chat with/ })).toBeNull();
 });
-it('preserves start conflict text and treats already gone as success', async () => {
-  const { startProject, stopProject } = await import('./api');
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 409, text: async () => '<b>No saved manifest</b>' }));
-  await expect(startProject('demo')).rejects.toThrow('<b>No saved manifest</b>');
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 404 }));
-  await expect(stopProject('demo')).resolves.toBeUndefined();
+it.each([
+  ['not running', 403, /operate.*grant/], ['not running', 404, /no longer registered/],
+  ['not running', 409, /<b>No saved manifest<\/b>/], ['missing', 0, /directory.*missing/],
+  ['running', 0, /lead chat.*unavailable.*unreadable/],
+] as const)('explains a %s lead failure (%s)', async (state, status, message) => {
+  const fetcher = serveLocal({ projects: [{ ...registered[1], state }], sessions: [] });
+  const load = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((url, options) => options?.method === 'PUT' && status
+    ? Promise.resolve(new Response('<b>No saved manifest</b>', { status })) : load(url, options));
+  render(<App />); openMenu();
+  await screen.findByRole('button', { name: 'offline', exact: true });
+  expandProject('offline');
+  fireEvent.click(screen.getByRole('button', { name: 'Open offline lead chat' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(message);
+  expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(status !== 0);
 });
 
 it('describes live projects as they start, work, wait and stop', () => {

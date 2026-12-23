@@ -105,8 +105,7 @@ the client percent-encodes session IDs in URL path segments.
   links use `project/worker-id` as the session ID.
   Lost workers have readable transcripts; sending returns 503. Unknown IDs return 404.
 - `PUT /api/projects/:project/session` starts the saved manifest's entry skill,
-  bypassing the skill picker. Success returns 200. A new launch with a previous
-  lead includes `X-Niles-Previous-Session` so the app can wait for the new chat.
+  bypassing the skill picker. Success returns 200.
   Start returns 409 with a fixed plain-text reason:
   `Project directory missing`, `No saved manifest; start once at the desk`,
   or `Project session belongs to another directory`.
@@ -189,8 +188,8 @@ Each host refreshes independently every 15 seconds and on window focus, with an
 eight-second request timeout. Network failures, timeouts and relay 502/503/504
 responses show **Asleep**, clear that host's chat, and recover on a later refresh.
 The last telemetry snapshot stays available across launches for unreachable hosts.
-Each host entry supplies its `client_id`. With host token exchange enabled, the
-client IDs must be distinct.
+Each host entry supplies its `client_id` and can override the top-level `issuer`.
+With host token exchange enabled, client IDs must be distinct within each issuer.
 Notification registration verifies a shared VAPID key and registers one browser
 subscription through every host’s `/h/<id>/api/push/...` endpoints. No transcripts,
 host responses or outgoing messages are cached or queued.
