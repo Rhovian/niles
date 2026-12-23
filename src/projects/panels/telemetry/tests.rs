@@ -76,7 +76,7 @@ fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
     symlink("gone", pi.join("session.jsonl")).unwrap();
     let snapshot = || worker_snapshot(&workspace).unwrap();
     assert_err_contains(
-        collect_snapshots(snapshot(), None).map(drop),
+        collect_snapshots(snapshot(), None, None).map(drop),
         "session.jsonl",
     );
     let mut old = snapshot();
@@ -90,7 +90,7 @@ fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
         r#"{"assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":"Running"}}"#,
     );
     write(&dir.join("usage.jsonl"), ACP_USAGE);
-    assert!(collect_snapshots(old, None).unwrap().is_empty());
+    assert!(collect_snapshots(old, None, None).unwrap().is_empty());
     test_support::remove_workspace(&workspace).unwrap();
 }
 

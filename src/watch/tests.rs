@@ -1,8 +1,8 @@
 use super::cadence::{Cadence, Delay, Recheck};
 use super::checkin::Checkin;
 use super::trust::claude_prompt;
-use super::{Delivery, Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins, tick};
-use crate::mux::Target;
+use super::{Delivery, Scope, Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins};
+use crate::mux::{SessionName, Target, backend};
 use crate::store::{self, atomic_write};
 use crate::telemetry::{ResolvedSession, SessionState};
 use crate::test_support::{
@@ -11,7 +11,7 @@ use crate::test_support::{
 use crate::wait::cursor;
 use crate::worker::{self, WorkerSnapshot, worker_snapshot};
 use anyhow::{Result, bail};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use std::fs;
 use std::sync::atomic::AtomicBool;
@@ -21,6 +21,27 @@ use std::time::Duration;
 mod batch;
 mod hold;
 mod refusal;
+mod scoping;
+
+const SESSION: &str = "niles-test";
+
+pub(super) fn scope(workspace: &Utf8Path) -> Scope {
+    Scope {
+        workspace: workspace.to_owned(),
+        server: backend(),
+        session: SessionName::new(SESSION).unwrap(),
+    }
+}
+
+fn tick(
+    workspace: &Utf8Path,
+    now: DateTime<Utc>,
+    memory: &mut WatchMemory,
+    sink: &mut dyn Sink,
+    stop: &AtomicBool,
+) -> Result<()> {
+    super::tick(&scope(workspace), now, memory, sink, stop)
+}
 
 fn running() -> AtomicBool {
     AtomicBool::new(false)
@@ -102,12 +123,16 @@ pub(super) fn worker_dir(workspace: &camino::Utf8Path, id: &str) -> Utf8PathBuf 
 }
 
 fn write_worker(workspace: &camino::Utf8Path, id: &str, log: &str) {
-    write_meta(workspace, id, at(0), "niles-test");
-    let dir = worker_dir(workspace, id);
-    atomic_write(dir.join("status.log"), log).unwrap();
+    write_starting_worker(workspace, id, log, at(0));
 }
 
-fn write_meta(workspace: &camino::Utf8Path, id: &str, created_at: DateTime<Utc>, session: &str) {
+fn write_worker_in(
+    workspace: &Utf8Path,
+    id: &str,
+    log: &str,
+    created_at: DateTime<Utc>,
+    session: &str,
+) {
     write_worker_meta(
         workspace,
         id,
@@ -115,6 +140,7 @@ fn write_meta(workspace: &camino::Utf8Path, id: &str, created_at: DateTime<Utc>,
         created_at,
         None,
     );
+    atomic_write(worker_dir(workspace, id).join("status.log"), log).unwrap();
 }
 
 pub(super) fn write_starting_worker(
@@ -123,8 +149,7 @@ pub(super) fn write_starting_worker(
     log: &str,
     now: DateTime<Utc>,
 ) {
-    write_meta(workspace, id, now, "ambient");
-    atomic_write(worker_dir(workspace, id).join("status.log"), log).unwrap();
+    write_worker_in(workspace, id, log, now, SESSION);
 }
 
 fn append_log(workspace: &camino::Utf8Path, id: &str, line: &str) {
@@ -188,7 +213,7 @@ fn workspace_trust_follows_the_worker_and_checkin_lifecycle() {
     let blocked = |id| {
         format!(
             "blocked: workspace trust confirmation needs operator action in worker pane \
-             ambient:niles-{id}\n"
+             {SESSION}:niles-{id}\n"
         )
     };
     assert!(sink.sent.is_empty());
@@ -419,34 +444,6 @@ fn arming_a_check_in_records_the_log_length_and_quiet_disarms_it() {
 #[test]
 fn quiet_is_a_lead_command_and_needs_a_worker_that_exists() {
     assert_err_contains(quiet("no-such-worker"), "unknown worker id");
-}
-
-#[test]
-fn watcher_start_follows_the_recorded_lead_pane() {
-    for (pane, required, forbidden) in [
-        (None, vec!["recorded no lead pane"], vec!["watcher started"]),
-        (
-            Some("%7"),
-            vec![
-                "watcher started: pane=%7",
-                "watcher stopped: the foreground agent exited",
-            ],
-            vec![],
-        ),
-    ] {
-        let session = temp_dir("pane-session");
-        let root = workspace("pane-workspace");
-        write_worker(&root, "impl", &format!("{WINDOW}{DONE}"));
-        drop(super::start(&session, &root, pane, None));
-        let log = fs::read_to_string(session.join("watch.log")).unwrap();
-        for phrase in required {
-            assert!(log.contains(phrase), "{log}");
-        }
-        for phrase in forbidden {
-            assert!(!log.contains(phrase), "{log}");
-        }
-        test_support::remove_workspace(&root).unwrap();
-    }
 }
 
 #[test]

@@ -30,6 +30,13 @@ def fsync_dir(path):
 
 def publish(path, body, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(body, Path):
+        with tempfile.TemporaryDirectory(dir=path.parent) as work:
+            temporary = Path(work) / path.name
+            temporary.symlink_to(body)
+            os.replace(temporary, path)
+            fsync_dir(path.parent)
+        return
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
@@ -48,6 +55,16 @@ def optional(path):
         return path.read_bytes()
     except FileNotFoundError:
         return None
+
+
+def installed(path):
+    return path.readlink() if path.is_symlink() else optional(path)
+
+
+def fingerprint(body):
+    if isinstance(body, Path):
+        return "symlink:" + hashlib.sha256(os.fsencode(body)).hexdigest()
+    return hashlib.sha256(body).hexdigest()
 
 
 def check_serve(plan):
@@ -79,6 +96,22 @@ class Deployment:
         self.pending = state / "pending"
         self.managed = state / "active.json"
         self.last = state / "last-activation"
+        self.shell = state / "bin/niles"
+
+    def check_shell_path(self):
+        parent = self.shell.parent
+        require(not parent.is_symlink() and (not parent.exists() or parent.is_dir())
+                and (not self.shell.exists() or self.shell.is_symlink()),
+                f"expected a setup-managed link at {self.shell}")
+        # shutil.which (Python 3.12 library/shutil.html) checks executable candidates;
+        # the planned link may not exist yet, so inspect only earlier directories.
+        target = parent.resolve()
+        for directory in map(Path, os.get_exec_path()):
+            if directory.resolve() == target:
+                return
+            if shutil.which("niles", path=str(directory.absolute())):
+                break
+        raise SetupError(f"put {parent} first on the shell PATH before setting up Niles")
 
     @contextmanager
     def lock(self):
@@ -95,6 +128,8 @@ class Deployment:
 
     def prepare(self, plan, tool, scratch):
         require(plan.backend is not None or plan.relay is not None, "plan has no local role")
+        if plan.backend is not None:
+            self.check_shell_path()
         origins = {https(host["issuer"]) for host in plan.hosts.values()}
         origins.update(host["token_origin"] for host in plan.hosts.values() if "token_origin" in host)
         for label, check, peer in issuer_checks(plan):
@@ -129,7 +164,7 @@ class Deployment:
                     env[settings["secret_env"]] = secret
                     overlay["introspection"] = {"issuer": host["issuer"], "client_id": host["client_id"],
                                                 "client_secret_env": settings["secret_env"]}
-                args = [tool, "remote", "prepare-config", "--config", config]
+                args = [tool or binary, "remote", "prepare-config", "--config", config]
                 if settings.get("legacy"):
                     args.append("--legacy")
                 merged = check_named("Niles config and backend issuers", lambda: run(
@@ -189,6 +224,10 @@ class Deployment:
         jobs = {}
         for role, item in prepared.items():
             changed = {path: new for path, new in item["files"].items() if optional(path) != new}
+            if role == "remote":
+                binary = Path(item["payload"]["binary"])
+                if installed(self.shell) != binary:
+                    changed[self.shell] = binary
             running = item["running"]
             if changed or running is None or running.resolve() != Path(item["payload"]["binary"]).resolve():
                 changes.update(changed)
@@ -244,6 +283,9 @@ class Deployment:
                     value = settings.get(f"previous_{field}")
                     require(value is not None, f"inventory the live {name} and supply previous_{field}")
                     prior[field] = value
+            if role == "remote" and settings.get("previous_binary") and item["running"] is not None:
+                if absolute(prior["binary"]).resolve() != item["running"].resolve():
+                    prior["binary"] = settings["previous_binary"]
             if item["running"] is not None and prior:
                 require(absolute(prior["binary"]).resolve() == item["running"].resolve(),
                         f"inventory mismatch for running {name}; check its configured executable")
@@ -259,9 +301,9 @@ class Deployment:
         files = {}
         payloads = {}
         for index, path in enumerate(changes):
-            if path.exists():
+            if path.exists() or path.is_symlink():
                 snapshot = backup / f"file-{index}"
-                shutil.copy2(path, snapshot)
+                shutil.copy2(path, snapshot, follow_symlinks=False)
                 files[str(path)] = snapshot.name
             else:
                 files[str(path)] = None
@@ -280,7 +322,7 @@ class Deployment:
         legacy = remote and remote["settings"].get("legacy") and not previous.get("remote")
         manifest = {
             "files": files, "payloads": payloads,
-            "installed": {str(path): hashlib.sha256(body).hexdigest() for path, body in changes.items()},
+            "installed": {str(path): fingerprint(body) for path, body in changes.items()},
             "services": [(item["service"].spec(), item["active"], str(item["running"]) if item["running"] else None)
                          for item in jobs.values()],
             "subscriptions": str(subscriptions) if legacy and subscriptions.exists() else None,
@@ -295,8 +337,8 @@ class Deployment:
                 "select the backup path printed by the latest successful activation")
         journal = json.loads((backup / "journal.json").read_bytes())
         for dest, digest in journal["installed"].items():
-            body = optional(absolute(dest))
-            require(body is not None and hashlib.sha256(body).hexdigest() == digest,
+            body = installed(absolute(dest))
+            require(body is not None and fingerprint(body) == digest,
                     f"{dest} changed after activation; save and reconcile those changes first")
         publish(self.pending, backup.name.encode())
         self.restore()
@@ -331,7 +373,7 @@ class Deployment:
                 path.unlink(missing_ok=True)
             else:
                 source = backup / snapshot
-                publish(path, source.read_bytes(), stat.S_IMODE(source.stat().st_mode))
+                publish(path, installed(source), stat.S_IMODE(source.lstat().st_mode))
         for service, active, running in services:
             service.refresh()
             if active:

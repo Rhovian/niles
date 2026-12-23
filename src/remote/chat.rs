@@ -1,6 +1,6 @@
 use super::{Collection, Session, session_id};
 use crate::harness::acp::Headless;
-use crate::mux::Target;
+use crate::mux::{Backend, Target};
 use crate::store::Scope;
 use crate::telemetry::SessionLink;
 use crate::{projects::status, telemetry::transcript::TranscriptSource, worker};
@@ -34,13 +34,13 @@ impl From<&Session> for Destination {
 
 pub(super) enum Input<'a> {
     Runner(Headless),
-    Pane(&'a Target),
+    Pane(&'static dyn Backend, &'a Target),
 }
 
 pub(super) struct Chat {
     pub destination: Destination,
     pub transcript: TranscriptSource,
-    pub target: Option<Target>,
+    pub target: Option<(&'static dyn Backend, Target)>,
     pub status: Option<Session>,
 }
 pub(super) type Lookup = Arc<dyn Fn() -> Result<Option<Chat>> + Send + Sync>;
@@ -70,10 +70,10 @@ fn worker_paths(project: &str, id: &str) -> Result<Option<(Utf8PathBuf, Utf8Path
 }
 
 pub(super) fn find_worker(project: &str, id: &str) -> Result<Option<Chat>> {
-    let Some((_, dir)) = worker_paths(project, id)? else {
+    let Some((workspace, dir)) = worker_paths(project, id)? else {
         return Ok(None);
     };
-    worker_at(&dir, project, id)
+    worker_at(&workspace, &dir, project, id)
 }
 
 // A replacement worker can reuse the window name with a different input
@@ -87,14 +87,21 @@ pub(super) fn with_worker_input<T>(
         return send(None);
     };
     let _lock = Scope::Worker(&workspace, id).reserve()?;
-    send(worker_at(&dir, project, id)?)
+    send(worker_at(&workspace, &dir, project, id)?)
 }
 
-fn worker_at(dir: &Utf8Path, project: &str, id: &str) -> Result<Option<Chat>> {
-    Ok(worker::chat_target(dir)?.map(|target| Chat {
+fn worker_at(
+    workspace: &Utf8Path,
+    dir: &Utf8Path,
+    project: &str,
+    id: &str,
+) -> Result<Option<Chat>> {
+    Ok(worker::chat_target(dir, workspace, id)?.map(|target| Chat {
         destination: Destination::worker(project, id),
         transcript: target.transcript,
-        target: target.window.as_ref().map(Target::window),
+        target: target
+            .window
+            .map(|(server, window)| (server, Target::window(&window))),
         status: None,
     }))
 }
@@ -110,7 +117,10 @@ impl Chat {
         // Pasting into the ACP window would let ordinary messages invoke :approve.
         Ok(match self.acp_dir() {
             Some(dir) => Headless::live(dir)?.map(Input::Runner),
-            None => self.target.as_ref().map(Input::Pane),
+            None => self
+                .target
+                .as_ref()
+                .map(|(server, target)| Input::Pane(*server, target)),
         })
     }
 
@@ -133,7 +143,10 @@ impl Chat {
                 .meta
                 .lead_pane
                 .as_ref()
-                .map(|pane| Target::pane(pane))
+                .map(|pane| {
+                    let server = record.server;
+                    Ok::<_, anyhow::Error>((server, Target::pane_on(server, pane)?))
+                })
                 .transpose()?,
             status: Some(session),
         })

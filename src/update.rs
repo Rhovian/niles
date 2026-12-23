@@ -27,6 +27,13 @@ pub fn run(channel: Channel) -> Result<()> {
     };
     let exe = env::current_exe()?.canonicalize()?;
     let bin = exe.parent().context("niles executable has no parent")?;
+    let root = bin
+        .parent()
+        .context("niles install directory has no parent")?;
+    if remote && root.join(".niles-remote-setup").try_exists()? {
+        println!("Update the version in the remote setup plan, then run stage and apply.");
+        return Ok(());
+    }
     let homebrew = bin.ancestors().any(|path| path.ends_with("Cellar/niles"));
     // dist 0.33.0 ships this alongside the app, not as a PATH dependency:
     // https://github.com/axodotdev/cargo-dist/blob/v0.33.0/book/src/reference/config.md#install-updater
@@ -58,9 +65,6 @@ pub fn run(channel: Channel) -> Result<()> {
     struct CargoInstalls {
         v1: BTreeMap<String, IgnoredAny>,
     }
-    let root = bin
-        .parent()
-        .context("niles install directory has no parent")?;
     let metadata = root.join(".crates.toml");
     match fs::read_to_string(&metadata) {
         Ok(text) => {
@@ -72,7 +76,7 @@ pub fn run(channel: Channel) -> Result<()> {
                     command.push_str(" --features remote");
                 }
                 let home = util::home_dir()?.as_std_path().canonicalize()?;
-                if root != home.join(".cargo") {
+                if remote || root != home.join(".cargo") {
                     let root = root.to_str().context("Cargo install root is not UTF-8")?;
                     command.push_str(&format!(" --root {}", agent_window::shell_quote(root)));
                 }

@@ -1,8 +1,10 @@
 use super::meta::{WorkerMeta, read_meta_if_exists};
+use super::resolve::action_window;
+use crate::mux::{self, Backend, SessionName, TargetState, WindowTarget};
 use crate::wait::cursor::{cursor_path, parse_cursor, wait_running};
 use crate::wait::delivery::Batch;
 use crate::wake::{self, WakeKind};
-use crate::{mux, store, util};
+use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -157,16 +159,59 @@ pub(crate) fn metadata_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapsh
     Ok(workers)
 }
 
-pub(crate) fn view_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot>> {
-    let mut workers = metadata_snapshot(workspace)?;
-    workers.retain(|worker| match &worker.meta {
-        Some(meta) => mux::local_name(&meta.window).is_ok(),
-        None => true,
-    });
-    Ok(workers)
+pub(crate) fn worker_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot>> {
+    snapshot_with(workspace, |_| true)
 }
 
-pub(crate) fn worker_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot>> {
+pub(crate) fn worker_snapshot_for(
+    workspace: &Utf8Path,
+    server: &dyn Backend,
+    session: &SessionName,
+    mut note: impl FnMut(&str),
+) -> Result<Vec<WorkerSnapshot>> {
+    snapshot_with(workspace, |worker| {
+        match belongs_to(workspace, worker, server, session) {
+            Ok(belongs) => belongs,
+            Err(err) => {
+                note(&format!("watcher skipped worker {}: {err:#}", worker.id));
+                false
+            }
+        }
+    })
+}
+
+fn belongs_to(
+    workspace: &Utf8Path,
+    worker: &WorkerSnapshot,
+    server: &dyn Backend,
+    session: &SessionName,
+) -> Result<bool> {
+    let Some(meta) = &worker.meta else {
+        return Ok(false);
+    };
+    if !WindowTarget::parse_on(server, &meta.window).is_ok_and(|target| target.session() == session)
+    {
+        return Ok(false);
+    }
+    if let Some(id) = meta.mux_socket.as_deref() {
+        return Ok(server.recorded_socket_id() == Some(id));
+    }
+    if server.recorded_socket_id().is_none() || mux::tmux_connections()?.nth(1).is_none() {
+        return Ok(true);
+    }
+    let (owner, state, recorded) = action_window(meta, workspace, &worker.id)?;
+    let target = if let TargetState::OrphanRecovered { actual } = &state {
+        actual
+    } else {
+        &recorded
+    };
+    Ok(owner.recorded_socket_id() == server.recorded_socket_id() && target.session() == session)
+}
+
+fn snapshot_with(
+    workspace: &Utf8Path,
+    include: impl FnMut(&WorkerSnapshot) -> bool,
+) -> Result<Vec<WorkerSnapshot>> {
     // Check presence before reading the batch, and read the batch before its ack cursors.
     let wait_running = wait_running(workspace)?;
     let batch = if wait_running {
@@ -175,6 +220,7 @@ pub(crate) fn worker_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapshot
         Batch::latest(workspace)?
     };
     let mut workers = metadata_snapshot(workspace)?;
+    workers.retain(include);
     for snapshot in &mut workers {
         snapshot.set_log(status_log(&snapshot.worker_dir)?);
         snapshot.cursor = read_wake_cursor(&snapshot.worker_dir)?;

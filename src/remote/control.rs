@@ -29,12 +29,10 @@ pub(super) async fn stop(
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN);
     }
-    Ok(
-        match blocking(move || lifecycle::stop(&project, &lifecycle::niles_in)).await? {
-            Stop::Stopped => StatusCode::OK,
-            Stop::NotRunning => StatusCode::NOT_FOUND,
-        },
-    )
+    Ok(match blocking(move || lifecycle::stop(&project)).await? {
+        Stop::Stopped => StatusCode::OK,
+        Stop::NotRunning => StatusCode::NOT_FOUND,
+    })
 }
 pub(super) async fn close(
     Path((project, id)): Path<(String, String)>,
@@ -44,8 +42,7 @@ pub(super) async fn close(
         return Ok(StatusCode::FORBIDDEN);
     }
     Ok(
-        match blocking(move || lifecycle::close_worker(&project, &id, &lifecycle::niles_in)).await?
-        {
+        match blocking(move || lifecycle::close_worker(&project, &id)).await? {
             Closed::Closed => StatusCode::OK,
             Closed::NotFound => StatusCode::NOT_FOUND,
         },

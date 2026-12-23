@@ -5,7 +5,7 @@
 
 use crate::mux::Target;
 use crate::wake::WakeKind;
-use crate::worker::{self, worker_snapshot};
+use crate::worker;
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{util, wait, workspace_manifest};
 use anyhow::{Context, Result};
@@ -15,6 +15,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use decide::{Plan, WatchMemory};
 use digest::Item;
 use due::read_checkins;
+use scope::Scope;
 use sink::{Delivery, Lead, Nudge, Sink, WatchSink};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,7 @@ mod digest;
 pub(crate) use digest::is_nudge;
 mod due;
 mod report;
+mod scope;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -143,8 +145,13 @@ pub(crate) fn start(
         log.note("watcher not started: this session recorded no lead pane");
         return None;
     };
-    let started = Target::pane(pane)
-        .and_then(|target| spawn(workspace, &log, Lead::Pane { target, composer }));
+    let started = Target::pane(pane).and_then(|target| {
+        spawn(
+            Scope::current(workspace)?,
+            &log,
+            Lead::Pane { target, composer },
+        )
+    });
     match started {
         Ok(watcher) => Some(watcher),
         Err(err) => {
@@ -164,13 +171,13 @@ pub(crate) fn start_headless(
         path: session_dir.join(WATCH_LOG),
     };
     let (send, nudges) = mpsc::channel(1);
-    let watcher = spawn(workspace, &log, Lead::Headless(send))?;
+    let watcher = spawn(Scope::current(workspace)?, &log, Lead::Headless(send))?;
     Ok((watcher, nudges))
 }
 
-fn spawn(workspace: &Utf8Path, log: &WatchLog, lead: Lead) -> Result<Watcher> {
+fn spawn(scope: Scope, log: &WatchLog, lead: Lead) -> Result<Watcher> {
     // Establish the history boundary before the lead can dispatch its first worker.
-    let memory = match worker_snapshot(workspace) {
+    let memory = match scope.snapshot(|line| log.note(line)) {
         Ok(snapshot) => WatchMemory::at_start(&snapshot),
         Err(err) => {
             log.note(&format!(
@@ -181,7 +188,6 @@ fn spawn(workspace: &Utf8Path, log: &WatchLog, lead: Lead) -> Result<Watcher> {
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
-    let workspace = workspace.to_path_buf();
     let handle = thread::Builder::new()
         .name(WATCH_THREAD_NAME.to_owned())
         .spawn({
@@ -189,7 +195,7 @@ fn spawn(workspace: &Utf8Path, log: &WatchLog, lead: Lead) -> Result<Watcher> {
             let log = log.clone();
             move || {
                 install_panic_hook(log.clone());
-                watch(workspace, lead, log, memory, stop);
+                watch(scope, lead, log, memory, stop);
             }
         })
         .context("failed to spawn the watcher thread")?;
@@ -250,30 +256,25 @@ pub(crate) fn quiet(id: &str) -> Result<bool> {
     Checkin::disarm(&worker_dir)
 }
 
-fn watch(
-    workspace: Utf8PathBuf,
-    lead: Lead,
-    log: WatchLog,
-    mut memory: WatchMemory,
-    stop: Arc<AtomicBool>,
-) {
+fn watch(scope: Scope, lead: Lead, log: WatchLog, mut memory: WatchMemory, stop: Arc<AtomicBool>) {
     memory.reports_only = matches!(lead, Lead::Headless(_));
     let destination = match &lead {
         Lead::Pane { target, .. } => format!("pane={target}"),
         Lead::Headless(_) => "headless".to_owned(),
     };
     log.note(&format!(
-        "watcher started: {destination} workspace={workspace}"
+        "watcher started: {destination} workspace={}",
+        scope.workspace
     ));
 
     while !stop.load(Ordering::Relaxed) {
         let mut sink = WatchSink {
             lead: &lead,
-            workspace: &workspace,
+            scope: &scope,
             log: &log,
             tick_started: Instant::now(),
         };
-        if let Err(error) = tick(&workspace, Utc::now(), &mut memory, &mut sink, &stop) {
+        if let Err(error) = tick(&scope, Utc::now(), &mut memory, &mut sink, &stop) {
             log.note(&format!("watcher tick failed: {error:#}"));
         }
         sleep_until_next_tick(&stop);
@@ -293,21 +294,18 @@ fn sleep_until_next_tick(stop: &AtomicBool) {
 
 /// One pass: read the workspace, decide, deliver what the decision asked for.
 fn tick(
-    workspace: &Utf8Path,
+    scope: &Scope,
     now: DateTime<Utc>,
     memory: &mut WatchMemory,
     sink: &mut dyn Sink,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let mut snapshot = worker_snapshot(workspace).context("failed to read the workspace")?;
-    for worker in &mut snapshot {
-        if let Some(error) = &worker.read_error {
-            sink.note(&format!(
-                "worker {} metadata is unreadable: {error}",
-                worker.id
-            ));
-        } else if memory.reports_only {
-            wait::check_exit(workspace, worker)?;
+    let mut snapshot = scope
+        .snapshot(|line| sink.note(line))
+        .context("failed to read the workspace")?;
+    if memory.reports_only {
+        for worker in &mut snapshot {
+            wait::check_exit(&scope.workspace, worker)?;
         }
     }
     trust::inspect_starting_workers(&snapshot, now, sink);

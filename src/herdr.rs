@@ -93,6 +93,10 @@ impl Backend for Herdr {
         &self.namespace
     }
 
+    fn socket_environment(&self) -> Option<(&'static str, &str)> {
+        Some(("HERDR_SOCKET_PATH", self.socket.as_str()))
+    }
+
     fn current_pane(&self) -> Result<Option<String>> {
         let id = match env::var("HERDR_PANE_ID") {
             Ok(id) => id,
@@ -119,7 +123,7 @@ impl Backend for Herdr {
     }
 
     fn project_session(&self, session: &SessionName) -> Result<Option<String>> {
-        if self.managed && !self.listening()? {
+        if !self.socket.try_exists()? || !self.listening()? {
             return Ok(None);
         }
         let layout = self.layout()?;

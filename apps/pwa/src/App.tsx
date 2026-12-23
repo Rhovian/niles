@@ -77,19 +77,19 @@ export function App({ signInError }: { signInError?: string }) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     setSelected(undefined); setMenu(false); setHelp(false);
   };
-  const hasLead = (host: Host, project: Project) => project.state !== 'not running' && project.state !== 'missing' &&
+  const hasLead = (host: Host, project: Project) => !project.target_unavailable && project.state !== 'not running' && project.state !== 'missing' &&
     items.some(item => item.host.id === host.id && item.session.project === project.name);
   const openLead = (host: Extract<HostState, { state: 'ready' }>, project: Project) => {
     if (hasLead(host, project)) return openProject(host, project.name);
     if (opening) return;
     openProject(host, project.name);
-    const start = project.state === 'not running';
-    if (start || (project.state !== 'missing' && !project.session_error)) {
+    const start = project.state === 'not running' && !project.target_unavailable;
+    if (start || (project.state !== 'missing' && !project.target_unavailable && !project.session_error)) {
       setOpening({ host, project: project.name, start });
     } else setOpenError({
       project: qualified(host, project.name),
       message: project.state === 'missing' ? `The project directory for ${project.name} is missing.`
-        : `The lead chat for ${project.name} is unavailable. ${project.session_error}`,
+        : `The lead chat for ${project.name} is unavailable. ${project.session_error ?? ''}`,
     });
   };
   useEffect(() => {

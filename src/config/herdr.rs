@@ -1,3 +1,4 @@
+use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_SOUND: bool = true;
@@ -6,6 +7,8 @@ pub(crate) const DEFAULT_TAB_BAR: bool = false;
 #[derive(Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FileHerdr {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sockets: Vec<Utf8PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sound: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

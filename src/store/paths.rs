@@ -30,6 +30,7 @@ pub(crate) fn archive_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
 #[derive(Debug, serde::Serialize)]
 pub(crate) enum Scope<'a> {
     Project(&'a Utf8Path),
+    ProjectSession(&'a Utf8Path),
     #[serde(rename = "Project")] // Deregistration excludes shared project reservations.
     Deregister(&'a Utf8Path),
     Worker(&'a Utf8Path, &'a str),
@@ -57,7 +58,9 @@ impl Scope<'_> {
             Self::Pane(_) | Self::Trash(_) | Self::Manifest(_) => {
                 file.lock().map_err(TryLockError::Error)
             }
-            Self::Deregister(_) | Self::Worker(..) | Self::Tree(_) => file.try_lock(),
+            Self::Deregister(_) | Self::ProjectSession(_) | Self::Worker(..) | Self::Tree(_) => {
+                file.try_lock()
+            }
         }
         .with_context(|| format!("{self:?} is busy; cannot lock {path}"))?;
         Ok(Lock { _file: file })

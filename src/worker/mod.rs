@@ -1,6 +1,6 @@
 use crate::mux::TargetState;
 #[cfg(feature = "remote")]
-use crate::mux::WindowTarget;
+use crate::mux::{self, WindowTarget};
 use crate::skills::SkillName;
 use crate::store::{self, WorkerListEntry};
 #[cfg(feature = "remote")]
@@ -19,6 +19,8 @@ pub(crate) mod meta;
 pub(crate) mod pane;
 mod report;
 mod resolve;
+#[cfg(feature = "remote")]
+pub(crate) use resolve::project_window_state;
 mod skills;
 pub(crate) mod snapshot;
 mod spawn;
@@ -27,6 +29,7 @@ pub(crate) mod usage;
 mod validation;
 mod worktree;
 
+pub(crate) use close::close_owned_worker;
 pub use close::worker_close;
 pub(crate) use list::{print_json, workers};
 pub(crate) use pane::DEFAULT_PEEK_LINES;
@@ -34,7 +37,9 @@ pub use pane::{peek, send};
 pub use report::report;
 pub(crate) use resolve::resolve_worker as worker_dir;
 pub(crate) use skills::skill_workspace;
-pub(crate) use snapshot::{ActionableWake, WorkerSnapshot, status_log_len, worker_snapshot};
+#[cfg(test)]
+pub(crate) use snapshot::worker_snapshot;
+pub(crate) use snapshot::{ActionableWake, WorkerSnapshot, status_log_len};
 pub(crate) use spawn::Spawned;
 pub use spawn::{Assignment, SpawnTask, spawn};
 pub(crate) use usage::lead_session;
@@ -48,6 +53,7 @@ pub(crate) struct StatusWorker {
     pub id: String,
     pub skill: SkillName,
     pub window: String,
+    pub recorded_socket: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub usage: Option<Usage>,
     pub state: SessionState,
@@ -55,13 +61,17 @@ pub(crate) struct StatusWorker {
 
 pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<StatusWorker>> {
     let mut workers = Vec::new();
-    for worker in snapshot::view_snapshot(workspace)? {
+    for worker in snapshot::metadata_snapshot(workspace)? {
+        if worker.meta.is_none() {
+            continue;
+        }
         let Some((meta, record)) = usage::current_session(&worker)? else {
             continue;
         };
         workers.push(StatusWorker {
             skill: meta.skill.clone(),
             window: meta.window.clone(),
+            recorded_socket: meta.mux_socket.clone(),
             created_at: meta.created_at,
             usage: record.usage,
             state: record.state,
@@ -75,7 +85,9 @@ pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec
 pub(crate) fn window_labels(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<(String, String)>> {
     let mut labels = Vec::new();
     for entry in store::worker_locations(workspace)? {
-        if let Some(meta) = meta::read_meta_if_exists(&entry.worker_dir)? {
+        if let Some(meta) = meta::read_meta_if_exists(&entry.worker_dir)?
+            && meta.local_window().is_ok()
+        {
             labels.push((entry.id, meta.window));
         }
     }
@@ -146,22 +158,30 @@ pub(crate) fn location(
 #[cfg(feature = "remote")]
 pub(crate) struct ChatTarget {
     pub transcript: TranscriptSource,
-    pub window: Option<WindowTarget>,
+    pub window: Option<(&'static dyn mux::Backend, WindowTarget)>,
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn chat_target(dir: &camino::Utf8Path) -> anyhow::Result<Option<ChatTarget>> {
+pub(crate) fn chat_target(
+    dir: &camino::Utf8Path,
+    workspace: &camino::Utf8Path,
+    id: &str,
+) -> anyhow::Result<Option<ChatTarget>> {
     let Some(meta) = meta::read_meta_if_exists(dir)? else {
         return Ok(None);
     };
-    let window = match resolve::window_state(&meta) {
-        TargetState::Live => Some(WindowTarget::parse(&meta.window)?),
-        TargetState::OrphanRecovered { actual } => Some(actual),
-        TargetState::LaunchPending { .. }
-        | TargetState::PaneExited
-        | TargetState::WindowDead
-        | TargetState::OrphanGone
-        | TargetState::Unknown { .. } => None,
+    anyhow::ensure!(
+        meta.project == workspace && meta.id == id,
+        "worker metadata ownership mismatch"
+    );
+    let window = match resolve::action_window(&meta, workspace, id) {
+        Ok((server, TargetState::Live, target)) => Some((server, target)),
+        Ok((server, TargetState::OrphanRecovered { actual }, _)) => Some((server, actual)),
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("worker {id} target unavailable: {error:#}");
+            None
+        }
     };
     Ok(Some(ChatTarget {
         transcript: TranscriptSource {

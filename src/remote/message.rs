@@ -5,7 +5,7 @@ use crate::harness::{
     Harness, Prompt,
     acp::{Decision, DecisionResult},
 };
-use crate::mux::{self, Target};
+use crate::mux::{Backend, Target};
 use anyhow::{Result, ensure};
 use axum::Json;
 use axum::http::StatusCode;
@@ -60,8 +60,8 @@ pub(super) fn send(
     let Some(chat) = chat else {
         return Ok(StatusCode::NOT_FOUND);
     };
-    let delivery = deliver(chat, message, sender, |target, text| {
-        mux::backend().send_line(target, text)
+    let delivery = deliver(chat, message, sender, |server, target, text| {
+        server.send_line(target, text)
     })?;
     Ok(match delivery {
         Delivery::Sent => StatusCode::OK,
@@ -96,7 +96,7 @@ pub(super) fn deliver(
     session: Chat,
     message: Message,
     sender: Option<Sender>,
-    paste: impl FnOnce(&Target, &str) -> Result<()>,
+    paste: impl FnOnce(&dyn Backend, &Target, &str) -> Result<()>,
 ) -> Result<Delivery> {
     let origin = match (sender, message.sender_device) {
         (Some(sender), Some(device)) => Some((
@@ -123,7 +123,7 @@ pub(super) fn deliver(
         Input::Runner(runner) => Harness::negotiate(runner)
             .and_then(|mut harness| harness.prompt(Prompt(message.text.0)))
             .map(drop),
-        Input::Pane(pane) => paste(pane, &message.text.0),
+        Input::Pane(server, pane) => paste(server, pane, &message.text.0),
     };
     if result.is_err()
         && let Some((id, observer)) = receipt

@@ -43,60 +43,74 @@ fn prefixes_follow_the_view_and_global_configuration() {
     let home = SessionName::new(HOME_SESSION).unwrap();
     let explorer = TmuxTarget::pane(&explorer_pane()).unwrap();
     let prefixes = || {
-        query(&[
-            "display",
-            "-p",
-            "-t",
-            &explorer_pane(),
-            "#{prefix} #{prefix2}",
-        ])
-        .unwrap()
+        Tmux::AMBIENT
+            .query(&[
+                "display",
+                "-p",
+                "-t",
+                &explorer_pane(),
+                "#{prefix} #{prefix2}",
+            ])
+            .unwrap()
     };
-    run(&[
-        "set", "-g", "prefix", "C-a", ";", "set", "-g", "prefix2", "C-q",
-    ])
-    .unwrap();
-    run(&["new-session", "-d", "-s", "project", "-n", "niles"]).unwrap();
+    Tmux::AMBIENT
+        .run(&[
+            "set", "-g", "prefix", "C-a", ";", "set", "-g", "prefix2", "C-q",
+        ])
+        .unwrap();
+    Tmux::AMBIENT
+        .run(&["new-session", "-d", "-s", "project", "-n", "niles"])
+        .unwrap();
     let project = WindowTarget::new(SessionName::new("project").unwrap(), "niles").unwrap();
     // This calls the real split/tag/select path; removing its refresh leaves prefixes enabled.
-    configure_view_prefix(&home).unwrap();
-    show_in_view(&explorer, &project).unwrap();
+    configure_view_prefix(&Tmux::AMBIENT, &home).unwrap();
+    show_in_view(&Tmux::AMBIENT, &explorer, &project).unwrap();
     assert_eq!(prefixes().trim(), "None None");
     // Installing from another window must still cover the explorer/view window.
-    run(&["new-window", "-t", "=niles+home:", "-n", "other"]).unwrap();
-    run(&[
-        "set-hook",
-        "-u",
-        "-t",
-        &explorer_pane(),
-        "window-pane-changed",
-    ])
-    .unwrap();
-    configure_view_prefix(&home).unwrap();
-    let hooks = query(&["show-hooks", "-w", "-t", &explorer_pane()]).unwrap();
+    Tmux::AMBIENT
+        .run(&["new-window", "-t", "=niles+home:", "-n", "other"])
+        .unwrap();
+    Tmux::AMBIENT
+        .run(&[
+            "set-hook",
+            "-u",
+            "-t",
+            &explorer_pane(),
+            "window-pane-changed",
+        ])
+        .unwrap();
+    configure_view_prefix(&Tmux::AMBIENT, &home).unwrap();
+    let hooks = Tmux::AMBIENT
+        .query(&["show-hooks", "-w", "-t", &explorer_pane()])
+        .unwrap();
     assert!(hooks.contains("window-pane-changed"), "{hooks}");
-    run(&["select-window", "-t", &explorer_pane()]).unwrap();
-    focus_explorer().unwrap();
+    Tmux::AMBIENT
+        .run(&["select-window", "-t", &explorer_pane()])
+        .unwrap();
+    focus_explorer(&Tmux::AMBIENT).unwrap();
     assert_eq!(prefixes().trim(), "C-a C-q");
-    let view = view_pane(&explorer).unwrap().unwrap();
-    run(&["select-pane", "-t", &view.id]).unwrap();
+    let view = view_pane(&Tmux::AMBIENT, &explorer).unwrap().unwrap();
+    Tmux::AMBIENT.run(&["select-pane", "-t", &view.id]).unwrap();
     assert_eq!(prefixes().trim(), "None None");
     // Configuration must initialize routing even before a pane-change hook has fired.
-    run(&[
-        "set-hook",
-        "-u",
-        "-t",
-        &explorer_pane(),
-        "window-pane-changed",
-    ])
-    .unwrap();
-    run(&["set", "-u", "-t", "=niles+home:", "prefix"]).unwrap();
-    configure_view_prefix(&home).unwrap();
+    Tmux::AMBIENT
+        .run(&[
+            "set-hook",
+            "-u",
+            "-t",
+            &explorer_pane(),
+            "window-pane-changed",
+        ])
+        .unwrap();
+    Tmux::AMBIENT
+        .run(&["set", "-u", "-t", "=niles+home:", "prefix"])
+        .unwrap();
+    configure_view_prefix(&Tmux::AMBIENT, &home).unwrap();
     assert_eq!(prefixes().trim(), "None None");
-    run(&["set", "-g", "prefix", "C-x"]).unwrap();
-    focus_explorer().unwrap();
+    Tmux::AMBIENT.run(&["set", "-g", "prefix", "C-x"]).unwrap();
+    focus_explorer(&Tmux::AMBIENT).unwrap();
     assert_eq!(prefixes().trim(), "C-x C-q");
-    run(&["select-pane", "-t", &view.id]).unwrap();
-    run(&["kill-pane", "-t", &view.id]).unwrap();
+    Tmux::AMBIENT.run(&["select-pane", "-t", &view.id]).unwrap();
+    Tmux::AMBIENT.run(&["kill-pane", "-t", &view.id]).unwrap();
     assert_eq!(prefixes().trim(), "C-x C-q");
 }

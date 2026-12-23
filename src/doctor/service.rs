@@ -1,4 +1,5 @@
 use super::version_line;
+use crate::util::find_on_path;
 use anyhow::{Context, Result, ensure};
 use camino::Utf8PathBuf;
 use std::fs::{self, Metadata};
@@ -30,16 +31,30 @@ pub(super) fn print_status() -> Result<()> {
     println!("remote service program: {program}");
     let binary = fs::metadata(&program)
         .with_context(|| format!("could not inspect service program {program}"))?;
-    let matches = pid
-        .map(|pid| uses_binary(pid, &binary))
-        .transpose()
-        .context("could not compare running remote service to its configured program")?;
+    let shell = find_on_path("niles");
+    let shell_binary = shell.as_ref().map(fs::metadata).transpose()?;
+    let [matches, shell_running] = if let Some(pid) = pid {
+        uses_binaries(pid, [Some(&binary), shell_binary.as_ref()])
+            .context("could not identify the running remote service executable")?
+    } else {
+        [None, None]
+    };
     let status = match matches {
         Some(true) => "running binary matches",
         Some(false) => "running binary differs",
         None => "stopped",
     };
     println!("remote service: installed, {status}");
+    if let Some((shell, shell_binary)) = shell.zip(shell_binary) {
+        println!("remote shell program: {shell}");
+        let configured = match_status(same_binary(&binary, &shell_binary));
+        println!("remote shell vs configured service: {configured}");
+        if let Some(running) = shell_running {
+            println!("remote shell vs running service: {}", match_status(running));
+        }
+    } else {
+        println!("remote shell program: niles not found on PATH");
+    }
     let version = version_line(&program, "--version");
     let features = version
         .strip_prefix("niles ")
@@ -61,6 +76,14 @@ pub(super) fn print_status() -> Result<()> {
         println!("remote service repair: restart the service");
     }
     Ok(())
+}
+
+fn same_binary(left: &Metadata, right: &Metadata) -> bool {
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+fn match_status(matches: bool) -> &'static str {
+    if matches { "matches" } else { "differs" }
 }
 
 fn checked_stdout<'a>(output: &'a Output, command: &str) -> Result<&'a str> {
@@ -112,9 +135,12 @@ fn configured() -> Result<Option<ConfiguredService>> {
 }
 
 #[cfg(target_os = "linux")]
-fn uses_binary(pid: NonZeroU32, installed: &Metadata) -> Result<bool> {
+fn uses_binaries<const N: usize>(
+    pid: NonZeroU32,
+    candidates: [Option<&Metadata>; N],
+) -> Result<[Option<bool>; N]> {
     let running = fs::metadata(format!("/proc/{pid}/exe"))?;
-    Ok(installed.dev() == running.dev() && installed.ino() == running.ino())
+    Ok(candidates.map(|candidate| candidate.map(|binary| same_binary(binary, &running))))
 }
 
 #[cfg(target_os = "macos")]
@@ -168,7 +194,10 @@ fn configured() -> Result<Option<ConfiguredService>> {
 }
 
 #[cfg(target_os = "macos")]
-fn uses_binary(pid: NonZeroU32, installed: &Metadata) -> Result<bool> {
+fn uses_binaries<const N: usize>(
+    pid: NonZeroU32,
+    candidates: [Option<&Metadata>; N],
+) -> Result<[Option<bool>; N]> {
     // lsof 4.91 -F emits file sets with NUL-terminated device and inode fields:
     // https://github.com/lsof-org/lsof-linux/blob/devel/lsof.man
     let output = Command::new("lsof")
@@ -176,24 +205,24 @@ fn uses_binary(pid: NonZeroU32, installed: &Metadata) -> Result<bool> {
         .output()
         .context("could not run lsof")?;
     let records = checked_stdout(&output, "lsof")?;
-    let device = format!("D0x{:x}", installed.dev());
-    let inode = format!("i{}", installed.ino());
-    let files = records
+    let identities: Vec<_> = records
         .lines()
-        .filter_map(|line| line.strip_prefix("ftxt\0"));
-    let mut inspected = false;
-    for file in files {
-        let mut fields = file.split('\0');
-        let dev = fields.clone().find(|field| field.starts_with('D'));
-        let ino = fields.find(|field| field.starts_with('i'));
-        inspected |= dev.is_some() && ino.is_some();
-        if dev == Some(device.as_str()) && ino == Some(inode.as_str()) {
-            return Ok(true);
-        }
-    }
+        .filter_map(|line| {
+            let mut fields = line.strip_prefix("ftxt\0")?.split('\0');
+            let device = fields.clone().find(|field| field.starts_with('D'))?;
+            let inode = fields.find(|field| field.starts_with('i'))?;
+            Some((device, inode))
+        })
+        .collect();
     ensure!(
-        inspected,
+        !identities.is_empty(),
         "lsof returned no text file identities for PID {pid}"
     );
-    Ok(false)
+    Ok(candidates.map(|candidate| {
+        candidate.map(|binary| {
+            let device = format!("D0x{:x}", binary.dev());
+            let inode = format!("i{}", binary.ino());
+            identities.contains(&(device.as_str(), inode.as_str()))
+        })
+    }))
 }

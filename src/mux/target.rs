@@ -1,4 +1,4 @@
-use super::backend;
+use super::{Backend, backend};
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use serde::{Serialize, Serializer};
@@ -52,7 +52,11 @@ impl WindowTarget {
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self> {
-        let value = local_name(value)?;
+        Self::parse_on(backend(), value)
+    }
+
+    pub(crate) fn parse_on(server: &dyn Backend, value: &str) -> Result<Self> {
+        let value = on_server(server, value)?;
         let Some((session, window)) = value.rsplit_once(':') else {
             bail!("window target `{value}` must be session:window");
         };
@@ -136,9 +140,13 @@ pub(crate) fn recorded(session: &SessionName, window: &str) -> String {
 }
 
 pub(crate) fn local_name(value: &str) -> Result<&str> {
-    let local = value.strip_prefix(backend().namespace());
+    on_server(backend(), value)
+}
+
+fn on_server<'a>(server: &dyn Backend, value: &'a str) -> Result<&'a str> {
+    let local = value.strip_prefix(server.namespace());
     local
-        .filter(|name| !name.starts_with("herdr://"))
+        .filter(|name| !name.contains("://"))
         .with_context(|| format!("target {value} belongs to a different multiplexer or socket"))
 }
 
@@ -153,8 +161,20 @@ impl Target {
         Self::Window(target.clone())
     }
     pub(crate) fn pane(id: &str) -> Result<Self> {
-        let id = local_name(id.trim())?;
+        Self::pane_on(backend(), id)
+    }
+
+    pub(crate) fn pane_on(server: &dyn Backend, id: &str) -> Result<Self> {
+        let id = on_server(server, id.trim())?;
         anyhow::ensure!(!id.is_empty(), "pane id cannot be empty");
+        if server.recorded_socket_id().is_some() {
+            anyhow::ensure!(
+                id.strip_prefix('%')
+                    .is_some_and(|number| !number.is_empty()
+                        && number.bytes().all(|byte| byte.is_ascii_digit())),
+                "invalid tmux pane ID"
+            );
+        }
         Ok(Self::Pane(id.to_owned()))
     }
 }

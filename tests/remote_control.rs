@@ -6,23 +6,33 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::Duration;
 
 mod common;
+#[path = "common/herdr.rs"]
+mod herdr_fixture;
 #[path = "remote_control/issuer.rs"]
 mod issuer;
 #[path = "remote_control/listing.rs"]
 mod listing;
+#[path = "remote_control/ownership.rs"]
+mod ownership;
 
 const TMUX: &str = r#"#!/bin/sh
 [ "$1" != -u ] || shift
 printf '%s\n' "$*" >> "$TMUX_LOG"
 case "$1" in
 has-session) [ -f "$TMUX_LOG.running" ] || { echo "can't find session" >&2; exit 1; } ;;
-display) if [ -f "$TMUX_LOG.foreign" ]; then echo /foreign; else printf '%s\n' "$TMUX_PROJECT_TAG"; fi ;;
+display) case "$5" in
+  *niles-worker-id*) printf '%s\tlive\n' "$TMUX_PROJECT_TAG"; exit 0 ;;
+esac
+if [ -f "$TMUX_LOG.foreign" ]; then echo /foreign; else printf '%s\n' "$TMUX_PROJECT_TAG"; fi ;;
 list-windows) case "$*" in
   *' -a '*) exit 0 ;;
+  *) [ -f "$TMUX_LOG.running" ] || { echo "can't find session" >&2; exit 1; } ;;
+esac
+case "$*" in
   *'#{pane_dead}'*)
     if [ -f "$TMUX_LOG.lead-absent" ]; then printf 'w\t0\n';
     elif [ -f "$TMUX_LOG.lead-exited" ]; then printf 'niles\t1\nw\t0\n';
@@ -45,16 +55,25 @@ impl Server {
         Self::with_issuer(env, issuer::Issuer::start())
     }
     fn with_issuer(env: &TestEnv, issuer: issuer::Issuer) -> Self {
-        atomic_write(&env.tmux_log, "").unwrap();
         register_project(env, "api", &env.root);
+        Self::configured(env, issuer, "", |_| {})
+    }
+    fn configured(
+        env: &TestEnv,
+        issuer: issuer::Issuer,
+        config: &str,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
+        atomic_write(&env.tmux_log, "").unwrap();
         atomic_write(
             env.home.join(".niles/config.yaml"),
-            format!("remote:\n{}", issuer.config()),
+            format!("{config}remote:\n{}", issuer.config()),
         )
         .unwrap();
         // Workspace selection must not affect this multi-project service or its close children.
         let mut command = env.niles(&env.root, &["remote", "--port", "0"]);
         issuer.trust(&mut command);
+        configure(&mut command);
         let mut child = command
             .args(["--setup", "workspace:tdd"])
             .env("NILES_SETUP", "invalid:selection")
@@ -201,7 +220,11 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
         );
     }
     atomic_write(marker(&env, "panes"), "malformed listing\n").unwrap();
-    server.status("GET", "/api/projects", "", 500);
+    assert!(
+        server
+            .status("GET", "/api/projects", "", 200)
+            .contains("unavailable")
+    );
     assert!(log.contains("start --keep-skills"), "{log}");
     assert!(log.contains("env -u NILES_SETUP"));
     assert!(!log.contains("--setup"));
@@ -253,7 +276,10 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
             "/projects/0/workers/1/id": "lost", "/projects/0/workers/1/lost": true,
         }),
     );
-    assert!(!body.contains("foreign"), "{body}");
+    assert!(body.contains("worker target is unavailable"), "{body}");
+    assert!(body.contains("foreign"), "{body}");
+    server.status("DELETE", "/api/projects/api/workers/foreign", "", 409);
+    assert!(foreign.join("meta.json").is_file());
     fs::remove_file(foreign.join("meta.json")).unwrap();
     server.status("DELETE", "/api/projects/api/workers/lost", "", 200);
     assert!(!lost.join("meta.json").exists());

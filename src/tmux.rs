@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use std::env;
-use std::process::{Command, Output, Stdio};
+use std::{env, fmt, io};
 
+mod connection;
 mod home;
 mod panels;
 mod session;
@@ -16,130 +16,15 @@ use crate::theme::{StyleRender, Theme};
 use panels::open_panel;
 use ratatui::style::Style;
 use std::time::Duration;
-use target::{LIVE_WINDOW_FORMAT, TmuxTarget, WindowPresence, window_presence};
+use target::{TmuxTarget, WindowPresence};
 
-pub(crate) struct Tmux;
+pub(crate) struct Tmux {
+    socket: Option<camino::Utf8PathBuf>,
+    socket_id: String,
+}
 
 pub(crate) const TESTED_VERSION: &str = "3.8a";
 const BACKEND_ENV: &str = "NILES_BACKEND=tmux";
-
-/// Runs a tmux command whose output nobody reads.
-///
-/// Captured rather than inherited: the watcher types into the lead's pane from inside the lead's
-/// own process, so anything tmux printed here would land in the middle of the TUI it is nudging.
-/// tmux's own message belongs in the error either way — that is where the caller reads it.
-fn run(args: &[&str]) -> Result<()> {
-    let output = output(args)?;
-    if !output.status.success() {
-        bail!(
-            "tmux {} exited with {}: {}",
-            args.join(" "),
-            output.status,
-            normalize_stderr(&output.stderr)
-        );
-    }
-    Ok(())
-}
-
-/// Runs a tmux command for what it prints.
-fn query(args: &[&str]) -> Result<String> {
-    let output = output(args)?;
-    if !output.status.success() {
-        bail!(
-            "tmux {} exited with {}: {}",
-            args.join(" "),
-            output.status,
-            normalize_stderr(&output.stderr)
-        );
-    }
-    String::from_utf8(output.stdout)
-        .with_context(|| format!("tmux {} printed non-UTF-8", args.join(" ")))
-}
-
-fn output(args: &[&str]) -> Result<Output> {
-    Command::new("tmux")
-        // Without -u, tmux sanitizes even tab delimiters when the client has no UTF-8 locale.
-        // https://github.com/tmux/tmux/blob/3.8/tmux.1 (-u)
-        .arg("-u")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("failed to run tmux {}", args.join(" ")))
-}
-
-fn session_output(args: &[&str]) -> Result<Option<Output>> {
-    let output = output(args)?;
-    if !output.status.success() {
-        let error = normalize_stderr(&output.stderr);
-        if target::is_missing_session_error(&error) {
-            return Ok(None);
-        }
-        bail!("tmux {} failed: {error}", args.join(" "));
-    }
-    Ok(Some(output))
-}
-
-fn capture_pane(target: &TmuxTarget, lines: usize) -> Result<String> {
-    let start = capture_start(lines);
-    let arg = target.as_str();
-    capture(target, &["capture-pane", "-p", "-t", arg, "-S", &start])
-}
-
-/// Captures only the pane's currently visible screen, excluding scrollback.
-fn capture_visible_pane(target: &TmuxTarget) -> Result<String> {
-    capture(target, &["capture-pane", "-p", "-J", "-t", target.as_str()])
-}
-
-/// The visible screen with wrapped lines left unjoined, so each row lines up with `cursor_y`.
-fn capture_visible_rows(target: &TmuxTarget) -> Result<String> {
-    capture(target, &["capture-pane", "-p", "-t", target.as_str()])
-}
-
-fn cursor_position(target: &TmuxTarget) -> Result<CursorPosition> {
-    let value = display(target.as_str(), "#{cursor_x} #{cursor_y} #{cursor_flag}")?;
-    let [x, y, flag] = value.split_whitespace().collect::<Vec<_>>()[..] else {
-        bail!("unexpected tmux cursor position {value:?}");
-    };
-    Ok(CursorPosition {
-        x: x.parse()
-            .with_context(|| format!("unexpected tmux cursor position {value:?}"))?,
-        y: y.parse()
-            .with_context(|| format!("unexpected tmux cursor position {value:?}"))?,
-        visible: flag == "1",
-    })
-}
-
-fn capture(target: &TmuxTarget, args: &[&str]) -> Result<String> {
-    let output =
-        output(args).with_context(|| format!("failed to run tmux capture-pane for {target}"))?;
-
-    if !output.status.success() {
-        bail!(
-            "tmux capture-pane failed for {target}: {}",
-            normalize_stderr(&output.stderr)
-        );
-    }
-
-    Ok(format_capture(&String::from_utf8_lossy(&output.stdout)))
-}
-
-fn pane_pid(target: &TmuxTarget) -> Result<u32> {
-    display(target.as_str(), "#{pane_pid}")?
-        .trim()
-        .parse()
-        .context("invalid tmux pane PID")
-}
-
-fn display(target: &str, format: &str) -> Result<String> {
-    let output = output(&["display", "-p", "-t", target, format])?;
-    if !output.status.success() {
-        bail!(
-            "tmux display failed for {target}: {}",
-            normalize_stderr(&output.stderr)
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
 
 fn capture_start(lines: usize) -> String {
     if lines == 0 {
@@ -149,35 +34,6 @@ fn capture_start(lines: usize) -> String {
     }
 }
 
-fn window_presence_in(session: &SessionName, window: &str) -> Result<WindowPresence> {
-    let Some(output) = session_output(&[
-        "list-windows",
-        "-t",
-        &target::exact(session.as_str()),
-        "-F",
-        LIVE_WINDOW_FORMAT,
-    ])?
-    else {
-        return Ok(WindowPresence::Absent);
-    };
-    Ok(window_presence(&output.stdout, window))
-}
-
-fn kill_window(target: &WindowTarget) -> Result<()> {
-    run(&["kill-window", "-t", &target.target_arg()])
-}
-
-fn set_window_option(target: &WindowTarget, option: &str, value: &str) -> Result<()> {
-    run(&[
-        "set-option",
-        "-w",
-        "-t",
-        &target.target_arg(),
-        option,
-        value,
-    ])
-}
-
 fn normalize_stderr(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .split_whitespace()
@@ -185,21 +41,30 @@ fn normalize_stderr(stderr: &[u8]) -> String {
         .join(" ")
 }
 
-impl Pane for TmuxTarget {
+struct Terminal<'a>(&'a Tmux, TmuxTarget);
+
+impl fmt::Display for Terminal<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.1.fmt(formatter)
+    }
+}
+
+impl Pane for Terminal<'_> {
     fn leave_copy_mode(&self) -> Result<()> {
-        run(&["copy-mode", "-q", "-t", self.as_str()])
+        self.0.run(&["copy-mode", "-q", "-t", self.1.as_str()])
     }
 
     fn capture_watched_lines(&self) -> Result<String> {
-        capture_pane(self, send::SEND_WATCH_LINES)
+        self.0.capture_pane(&self.1, send::SEND_WATCH_LINES)
     }
 
     fn paste_literal(&self, line: &str) -> Result<()> {
-        run(&["send-keys", "-t", self.as_str(), "-l", line])
+        self.0
+            .run(&["send-keys", "-t", self.1.as_str(), "-l", line])
     }
 
     fn send_submit_key(&self) -> Result<()> {
-        run(&["send-keys", "-t", self.as_str(), "C-m"])
+        self.0.run(&["send-keys", "-t", self.1.as_str(), "C-m"])
     }
 }
 
@@ -233,6 +98,16 @@ impl Backend for Tmux {
         ""
     }
 
+    fn socket_environment(&self) -> Option<(&'static str, &str)> {
+        self.socket
+            .as_deref()
+            .map(|path| ("NILES_TMUX_SOCKET", path.as_str()))
+    }
+
+    fn recorded_socket_id(&self) -> Option<&str> {
+        Some(&self.socket_id)
+    }
+
     fn current_pane(&self) -> Result<Option<String>> {
         Ok(match env::var("TMUX_PANE") {
             Ok(id) if !id.trim().is_empty() => Some(id),
@@ -255,7 +130,8 @@ impl Backend for Tmux {
             );
         }
 
-        let output = output(&["display-message", "-p", "#S"])
+        let output = self
+            .output(&["display-message", "-p", "#S"])
             .context("failed to query current tmux session")?;
         if !output.status.success() {
             bail!(
@@ -268,15 +144,24 @@ impl Backend for Tmux {
     }
 
     fn project_session(&self, session: &SessionName) -> Result<Option<String>> {
-        session::project_session(session)
+        match session::project_session(self, session) {
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            result => result,
+        }
     }
 
     fn lead_running(&self, session: &SessionName) -> Result<bool> {
-        session::lead_running(session)
+        session::lead_running(self, session)
     }
 
     fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
-        session::live_pane(target, id)
+        session::live_pane(self, target, id)
     }
 
     fn open_session(
@@ -286,7 +171,7 @@ impl Backend for Tmux {
         start: LeadStart,
         theme: &Theme,
     ) -> Result<()> {
-        if let Err(error) = session::open_session(session, path, start) {
+        if let Err(error) = session::open_session(self, session, path, start) {
             // Another starter can win between lookup and exclusive session creation.
             if self.project_session(session)?.as_deref() != Some(path.as_str())
                 || !self.lead_running(session)?
@@ -295,14 +180,14 @@ impl Backend for Tmux {
             }
             eprintln!("concurrent project start: {error:#}");
         }
-        session::configure_status(session, theme)
+        session::configure_status(self, session, theme)
     }
 
     fn kill_session(&self, session: &SessionName) -> Result<()> {
-        session::kill_session(session)
+        session::kill_session(self, session)
     }
     fn windows(&self, session: &SessionName) -> Result<Option<Vec<Window>>> {
-        session::windows(session)
+        session::windows(self, session)
     }
 
     fn launch_worker(
@@ -316,7 +201,7 @@ impl Backend for Tmux {
     ) -> Result<()> {
         let command = format!("{BACKEND_ENV} {command}");
         if start == WorkerStart::Resume {
-            return run(&[
+            return self.run(&[
                 "respawn-window",
                 "-k",
                 "-t",
@@ -328,10 +213,10 @@ impl Backend for Tmux {
         }
         let session = target.session();
         let window_name = target.window();
-        if window_presence_in(session, window_name)? != WindowPresence::Absent {
+        if self.window_presence_in(session, window_name)? != WindowPresence::Absent {
             bail!("tmux window {session}:{window_name} already exists");
         }
-        run(&[
+        self.run(&[
             "new-window",
             "-d",
             "-t",
@@ -347,8 +232,8 @@ impl Backend for Tmux {
             ("@niles-worker-id", id),
             ("remain-on-exit", "on"),
         ] {
-            if let Err(error) = set_window_option(target, option, value) {
-                kill_window(target)
+            if let Err(error) = self.set_window_option(target, option, value) {
+                self.kill_window(target)
                     .with_context(|| format!("failed to tag {target}: {error:#}"))
                     .with_context(|| UnconfirmedLaunch(target.clone()))?;
                 return Err(error);
@@ -358,7 +243,7 @@ impl Backend for Tmux {
     }
     fn pane_alive(&self, target: &Target) -> Result<Option<bool>> {
         let target = TmuxTarget::resolve(target);
-        let output = output(&[
+        let output = self.output(&[
             "display-message",
             "-p",
             "-t",
@@ -379,7 +264,7 @@ impl Backend for Tmux {
 
     fn close_worker_window(&self, target: &WindowTarget) -> Result<Option<String>> {
         // Legacy tmux close archives even a lost window, reporting any kill error.
-        Ok(kill_window(target).err().map(|err| err.to_string()))
+        Ok(self.kill_window(target).err().map(|err| err.to_string()))
     }
 
     fn target_state(
@@ -388,29 +273,42 @@ impl Backend for Tmux {
         project: &Utf8Path,
         id: &str,
     ) -> Result<TargetState> {
-        Ok(target::target_state(recorded, project, id))
+        Ok(target::target_state(self, recorded, project, id))
     }
+    fn action_target_state(
+        &self,
+        target: &WindowTarget,
+        project: &Utf8Path,
+        id: &str,
+    ) -> Result<TargetState> {
+        target::action_target_state(self, target, project, id)
+    }
+
     fn pane_process_root(
         &self,
         target: &Target,
         _worker_launcher: Option<&Utf8Path>,
     ) -> Result<u32> {
-        pane_pid(&TmuxTarget::resolve(target))
+        self.pane_pid(&TmuxTarget::resolve(target))
     }
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String> {
-        capture_pane(&TmuxTarget::resolve(target), lines)
+        self.capture_pane(&TmuxTarget::resolve(target), lines)
     }
     fn capture_visible_pane(&self, target: &Target) -> Result<String> {
-        capture_visible_pane(&TmuxTarget::resolve(target))
+        self.capture_visible_pane(&TmuxTarget::resolve(target))
     }
     fn composer(&self, target: &Target) -> Result<(String, CursorPosition)> {
         let pane = TmuxTarget::resolve(target);
-        Ok((capture_visible_rows(&pane)?, cursor_position(&pane)?))
+        Ok((
+            self.capture_visible_rows(&pane)?,
+            self.cursor_position(&pane)?,
+        ))
     }
     fn send_line(&self, target: &Target, text: &str) -> Result<()> {
         let pane = TmuxTarget::resolve(target);
-        let identity = query(&["display", "-pt", pane.as_str(), "#{socket_path}:#{pane_id}"])?;
-        send::send_line(&pane, identity.trim(), text)
+        let identity =
+            self.query(&["display", "-pt", pane.as_str(), "#{socket_path}:#{pane_id}"])?;
+        send::send_line(&Terminal(self, pane), identity.trim(), text)
     }
 
     fn home(
@@ -421,28 +319,28 @@ impl Backend for Tmux {
         refresh: Duration,
         bindings: bool,
     ) -> Result<()> {
-        let home = home::open_home(cwd)?;
-        home::configure_home(&home, theme, refresh)?;
+        let home = home::open_home(self, cwd)?;
+        home::configure_home(self, &home, theme, refresh)?;
         if bindings {
-            home::install_home_bindings()?;
+            home::install_home_bindings(self)?;
         }
         if let Some(target) = initial {
-            home::show_in_view(&TmuxTarget::pane(&home::explorer_pane())?, target)?;
+            home::show_in_view(self, &TmuxTarget::pane(&home::explorer_pane())?, target)?;
         }
-        session::switch_or_attach(&TmuxTarget::session(&home))
+        session::switch_or_attach(self, &TmuxTarget::session(&home))
     }
 
     fn show_in_view(&self, explorer: &Target, target: &WindowTarget) -> Result<()> {
-        home::show_in_view(&TmuxTarget::resolve(explorer), target)
+        home::show_in_view(self, &TmuxTarget::resolve(explorer), target)
     }
     fn close_view(&self, explorer: &Target) -> Result<()> {
-        home::close_view(&TmuxTarget::resolve(explorer))
+        home::close_view(self, &TmuxTarget::resolve(explorer))
     }
     fn focus_explorer(&self) -> Result<()> {
-        home::focus_explorer()
+        home::focus_explorer(self)
     }
     fn open_panel(&self, name: &str, flags: &[&str]) -> Result<WindowTarget> {
-        open_panel(name, flags)
+        open_panel(self, name, flags)
     }
 }
 

@@ -81,7 +81,15 @@ fn update_reports_package_manager_or_missing_updater() {
     let metadata = root.path().join(".cargo/.crates.toml");
     atomic_write(&metadata, "[v1]\n'niles 1.0.0 (x)' = ['niles']\n").unwrap();
     let output = cargo.output().unwrap();
-    assert_prints(&output, &format!("Run: {cargo_command}\n"));
+    if cfg!(feature = "remote") {
+        let root = root.path().canonicalize().unwrap();
+        assert_prints(
+            &output,
+            &format!("Run: {cargo_command} --root '{}/.cargo'\n", root.display()),
+        );
+    } else {
+        assert_prints(&output, &format!("Run: {cargo_command}\n"));
+    }
 
     atomic_write(&metadata, "[v1]\n'other 1.0.0 (x)' = ['other']\n").unwrap();
     let output = cargo.output().unwrap();
@@ -113,6 +121,16 @@ fn update_reports_package_manager_or_missing_updater() {
             root.path().canonicalize().unwrap().display()
         ),
     );
+    if cfg!(feature = "remote") {
+        atomic_write(root.path().join("cargo root's/.niles-remote-setup"), "").unwrap();
+        let shell = root.path().join("niles");
+        symlink(custom.get_program(), &shell).unwrap();
+        let output = Command::new(shell).arg("update").output().unwrap();
+        assert_prints(
+            &output,
+            "Update the version in the remote setup plan, then run stage and apply.\n",
+        );
+    }
 }
 
 #[test]

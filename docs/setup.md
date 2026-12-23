@@ -7,12 +7,10 @@ Both backends ship in every binary. Niles uses tmux by default. To opt in to Her
 to override the file for one invocation and the sessions it starts. These are the two valid
 values. Installed tools, sockets and the enclosing multiplexer do not select a backend.
 
-Once you select Herdr, set `HERDR_SOCKET_PATH` to an absolute path to use your own server.
-Niles leaves that server's configuration and startup to you. A connection failure stops the
-command. Use the same backend for your shell and remote service. Close running projects before
-switching. A Herdr worker's recorded socket determines which server can receive messages or close
-its pane. Run `niles` to open the explorer and start projects there. Use a Niles project pane for
-`niles start` and `niles spawn`.
+When starting sessions on Herdr, set `HERDR_SOCKET_PATH` to an absolute path to use your own
+server. Niles leaves that server's configuration and startup to you. The recorded multiplexer
+and socket determine where Niles can act on an existing session. Run `niles` to open the
+explorer and start projects there. Use a Niles project pane for `niles start` and `niles spawn`.
 
 If Niles cannot connect to launch a worker, you can retry immediately. After an uncertain
 reply, Niles checks for the new pane and retains the files if the outcome is still unknown.
@@ -25,6 +23,29 @@ Niles can start a dedicated Herdr server (0.9.5 or later, protocol 22) with sess
 `niles`, socket `~/.niles/herdr.sock` and config `~/.niles/herdr.generated.toml`. Herdr keeps
 its session data in its own config directory. After closing your projects, stop this server
 with `HERDR_SOCKET_PATH="$HOME/.niles/herdr.sock" herdr server stop`.
+
+### Discovering Herdr sockets
+
+Niles automatically checks `~/.niles/herdr.sock` for existing sessions, including
+when tmux is the selected backend. To make external Herdr servers available to
+Remote and MCP, add their absolute socket paths to `herdr.sockets` in
+`~/.niles/config.yaml` under the account that runs `niles remote`. Use the same
+path you set in `HERDR_SOCKET_PATH` when starting sessions on that server.
+
+```yaml
+herdr:
+  sockets:
+    - /Users/alex/.local/share/herdr/work.sock
+    - /Users/alex/.local/share/herdr/lab.sock
+  sound: false
+```
+
+Restart `niles remote` and any running Niles explorer processes after changing
+the socket list. Herdr can keep running. When you select Herdr,
+`HERDR_SOCKET_PATH` chooses the server for new sessions and makes it available to
+that process. With the variable unset, new Herdr sessions use the managed socket.
+The service can keep its configured default backend and use the socket list to
+find sessions started from a shell with different settings.
 
 ## Status bar
 

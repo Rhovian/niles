@@ -33,7 +33,7 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
       </button>
       {expanded === project.name && <div class="project-details" id={`project-${encodeURIComponent(JSON.stringify([prefix, project.name]))}`}>
         {project.session_error && <p role="alert">Lead: {project.session_error}</p>}
-        {!liveStates.has(project.state) && <p class="badge">{project.state}</p>}
+        {!liveStates.has(project.state) && <p class="badge">{project.target_unavailable ? 'unavailable' : project.state}</p>}
         <button disabled={pending || Boolean(opening && !opening.hasLead(project))} onClick={() => openProject(project)}>Open {project.name} lead chat</button>
         {liveStates.has(project.state) && <button disabled={pending || opening?.project === project.name} onClick={() => {
           if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project.name, prefix));

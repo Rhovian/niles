@@ -7,6 +7,7 @@ use crate::harness::acp::Decision;
 use crate::projects::navigation::{self, Project};
 use crate::projects::status::ForegroundSession;
 use crate::projects::telemetry;
+use crate::{mux::OwnershipError, store::Scope};
 use anyhow::{Context, Result, bail, ensure};
 use auth::{Auth, authenticate};
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -228,6 +229,9 @@ impl From<anyhow::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         eprintln!("remote request: {:#}", self.0);
+        if let Some(reason) = self.0.downcast_ref::<OwnershipError>() {
+            return (StatusCode::CONFLICT, reason.to_string()).into_response();
+        }
         StatusCode::INTERNAL_SERVER_ERROR.into_response()
     }
 }
@@ -303,13 +307,14 @@ async fn lead_message(
     let access = grants.clone();
     let lookup = chat::lead(state.source, id, move |name| access.allows(name, Read));
     blocking(move || {
-        let chat = lookup()?;
-        if let Some(chat) = &chat
-            && !grants.allows(&chat.destination.project, Operate)
-        {
+        let Some(chat) = lookup()? else {
+            return Ok(StatusCode::NOT_FOUND);
+        };
+        if !grants.allows(&chat.destination.project, Operate) {
             return Ok(StatusCode::FORBIDDEN);
         }
-        message::send(chat, message, sender)
+        let _session = Scope::ProjectSession(&chat.transcript.workspace).reserve()?;
+        message::send(lookup()?, message, sender)
     })
     .await
     .map_err(Into::into)

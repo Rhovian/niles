@@ -116,7 +116,7 @@ pub fn send(
 fn worker_target(id: String) -> Result<WorkerPane> {
     let dir = worker_dir(&id)?;
     let meta = read_meta(&dir)?;
-    let target = WindowTarget::parse(&meta.window).with_context(|| {
+    let target = meta.local_window().with_context(|| {
         format!(
             "worker {id} metadata has invalid {} window target",
             mux::backend().binary()

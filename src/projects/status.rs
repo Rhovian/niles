@@ -1,10 +1,10 @@
-use super::{panels, registry, rows, windows};
+use super::{registry, rows, windows};
 use crate::cli::StatusLine;
 use crate::mux::Highlight;
 #[cfg(feature = "remote")]
 use crate::session::SessionMeta;
 use crate::theme::{self, StyleKey, Theme};
-use crate::worker::usage::SessionUsage;
+use crate::worker::usage::{self, SessionUsage};
 use crate::{mux, telemetry};
 use anyhow::Result;
 use camino::Utf8PathBuf;
@@ -33,7 +33,7 @@ pub(crate) fn run(line: StatusLine) -> Result<String> {
             let entries = registry::entries()?;
             let mut sessions = Vec::new();
             for entry in &entries {
-                sessions.extend(panels::open_sessions(entry)?);
+                sessions.extend(local_sessions(entry)?);
             }
             home(entries.len(), &sessions, &theme)
         }
@@ -42,10 +42,31 @@ pub(crate) fn run(line: StatusLine) -> Result<String> {
     }
 }
 
+fn local_sessions(entry: &registry::Entry) -> Result<Vec<SessionUsage>> {
+    let server = mux::backend();
+    let session = entry.name.session()?;
+    let lead = server.project_session(&session).and_then(|path| {
+        if path.as_deref() == Some(entry.path.as_str()) {
+            windows::current_lead(server, &session, &entry.path)
+        } else {
+            Ok(None)
+        }
+    });
+    let lead = match lead {
+        Ok(lead) => lead,
+        Err(error) => {
+            eprintln!("{} lead unavailable: {error:#}", entry.name.as_str());
+            None
+        }
+    };
+    usage::collect_local(&entry.path, lead)
+}
+
 #[cfg(feature = "remote")]
 #[derive(Clone)]
 pub(crate) struct ForegroundSession {
     pub project: String,
+    pub server: &'static dyn mux::Backend,
     pub meta: SessionMeta,
     pub waiting: bool,
     pub worker_count: usize,
@@ -55,11 +76,15 @@ pub(crate) struct ForegroundSession {
 fn home(projects: usize, sessions: &[SessionUsage], theme: &Theme) -> Result<String> {
     let lost = sessions
         .iter()
-        .filter(|session| session.window_gone)
+        .filter(|session| session.window_live == Some(false))
         .count();
     let live = sessions
         .iter()
-        .filter(|session| !session.window_gone)
+        .filter(|session| session.window_live == Some(true))
+        .count();
+    let unavailable = sessions
+        .iter()
+        .filter(|session| session.target_unavailable)
         .count();
     let tokens = sessions
         .iter()
@@ -78,6 +103,13 @@ fn home(projects: usize, sessions: &[SessionUsage], theme: &Theme) -> Result<Str
     if lost > 0 {
         parts.push(count(StyleKey::Lost, lost.to_string(), "lost"));
     }
+    if unavailable > 0 {
+        parts.push(count(
+            StyleKey::Lost,
+            unavailable.to_string(),
+            "unavailable",
+        ));
+    }
     parts.push(count(StyleKey::Heading, rows::abbreviate(tokens), "tok"));
     Ok(parts.join("  "))
 }
@@ -89,7 +121,7 @@ pub(crate) fn project(name: &str) -> Result<Option<Utf8PathBuf>> {
 fn project_line(theme: &Theme) -> Result<String> {
     let mut labels = Vec::new();
     for entry in registry::entries()? {
-        if entry.path.is_dir() && entry.has_live_session()? {
+        if entry.path.is_dir() && entry.live_owner().is_ok_and(|owner| owner.is_some()) {
             let name = entry.name.as_str();
             labels.push(mux::backend().status_field(
                 name,
@@ -134,7 +166,7 @@ mod tests {
             StyleKey::Lost,
         ]
         .map(|key| theme.style(key).tmux());
-        let session = |tokens: Option<u64>, window_gone| SessionUsage {
+        let session = |tokens: Option<u64>, window_gone: bool| SessionUsage {
             route: None,
             id: "w".into(),
             skill: "worker".parse().unwrap(),
@@ -145,7 +177,8 @@ mod tests {
                 input_tokens,
                 ..Usage::default()
             }),
-            window_gone,
+            window_live: Some(!window_gone),
+            target_unavailable: false,
             created_at: chrono::DateTime::UNIX_EPOCH,
         };
         let sessions = [

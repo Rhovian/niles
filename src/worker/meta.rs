@@ -1,4 +1,5 @@
 use crate::agents::gateway::Route;
+use crate::mux::{self, WindowTarget};
 use crate::skills::SkillName;
 use crate::store;
 use crate::telemetry::SessionLink;
@@ -41,6 +42,8 @@ pub(crate) struct WorkerMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tree: Option<Utf8PathBuf>,
     pub(crate) window: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) mux_socket: Option<String>,
     pub(super) brief: Utf8PathBuf,
     pub(super) launch: Utf8PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +51,21 @@ pub(crate) struct WorkerMeta {
 }
 
 impl WorkerMeta {
+    pub(super) fn local_window(&self) -> Result<WindowTarget> {
+        self.check_local_socket()?;
+        WindowTarget::parse(&self.window)
+    }
+
+    pub(super) fn check_local_socket(&self) -> Result<()> {
+        ensure!(
+            self.mux_socket
+                .as_deref()
+                .is_none_or(|id| mux::backend().recorded_socket_id() == Some(id)),
+            "worker target belongs to another multiplexer socket"
+        );
+        Ok(())
+    }
+
     pub(super) fn agent_dir(&self) -> &Utf8Path {
         match &self.tree {
             Some(tree) => tree,

@@ -91,7 +91,9 @@ impl Tree {
                     State::Running => (spinner(now, theme), theme.state(ThemeState::Running).1),
                     State::Waiting(_) => theme.state(ThemeState::Waiting),
                     State::Starting => theme.state(ThemeState::Starting),
-                    State::Missing | State::NotRunning => (" ", theme.style(StyleKey::Muted)),
+                    State::Missing | State::NotRunning | State::Unavailable => {
+                        (" ", theme.style(StyleKey::Muted))
+                    }
                 };
                 let mut line = Line::from(vec![
                     Span::styled(self.project_prefix(project), theme.style(StyleKey::Guide)),
@@ -99,10 +101,17 @@ impl Tree {
                     Span::styled(glyph, style),
                     Span::raw(format!(" {name}")),
                 ]);
-                if let State::Missing = project.row.state {
+                if matches!(project.row.state, State::Missing | State::Unavailable) {
                     line.spans.extend([
                         Span::raw("  "),
-                        Span::styled("missing", theme.style(StyleKey::Lost)),
+                        Span::styled(
+                            if matches!(project.row.state, State::Missing) {
+                                "missing"
+                            } else {
+                                "unavailable"
+                            },
+                            theme.style(StyleKey::Lost),
+                        ),
                     ]);
                 }
                 let runtime = project

@@ -3,6 +3,8 @@
 #[path = "watch/activity.rs"]
 mod activity;
 mod common;
+#[path = "watch/ownership.rs"]
+mod ownership;
 
 use common::*;
 use std::{fs, path::PathBuf, process::Output};

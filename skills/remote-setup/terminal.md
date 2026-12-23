@@ -95,6 +95,8 @@ apart from the command and the selected credential environment entry. Isolate a 
 configuration into a dedicated Niles instance before adopting it.
 
 On first adoption of a running service, supply that section's absolute `previous_binary`.
+If the Niles launch command was changed outside setup, inventory its running executable and
+set `backend.previous_binary` to that absolute path before reapplying.
 For the relay also supply `previous_caddyfile` and `previous_web` from the inventory.
 Set `backend.legacy` to true to migrate relay identity. This removes `remote.relay_node`,
 `remote.allowed_users` and `remote.wake_hosts` and merges old MCP issuer grants into
@@ -104,32 +106,26 @@ re-register notifications after migrating.
 
 ## Stage and apply
 
-Use Python 3.12 or newer. Backend setup also needs a remote-enabled Niles with
-`remote prepare-config`. If the `niles` on PATH supplies it, omit `--tool` from the
-commands below. Otherwise install the crate matching the release of the imported
-skill in a separate directory. Keep `skill_release` from the import step above.
+Use Python 3.12 or newer. On each backend, put the setup bin directory before other
+Niles installs, including Cargo or Homebrew, in the service user's shell PATH. Keep this setting
+in the shell profile.
+If you pass `--state-dir`, use its `bin` directory here.
 
 ```sh
-config_root="$HOME/.local/share/niles/remote-setup-tool/$skill_release"
-cargo install niles --locked --version "=$skill_release" --features remote --root "$config_root"
-config_tool="$config_root/bin/niles"
-"$config_tool" remote prepare-config --help
+export PATH="$HOME/.niles/remote-setup/bin:$PATH"
 ```
-
-The config tool release may differ from the backend and PWA release in the plan. For
-host-wide grants, both the config tool and backend must support omitting `project`.
-For a skill imported from an unpublished revision, supply an absolute path to a
-remote-enabled Niles built from that revision.
 
 ```sh
 python3 "$skill_dir/remote_setup.py" preview "$plan"
-python3 "$skill_dir/remote_setup.py" --tool "$config_tool" stage "$plan"
+python3 "$skill_dir/remote_setup.py" stage "$plan"
 ```
 
 Staging installs the pinned published crate with the remote feature under
 `~/.niles/remote-setup/releases` and downloads that tag's `niles-web.tar.gz` on the relay.
-It checks issuer discovery, prepares the merged config without listening, and validates
+It checks issuer discovery, uses the staged Niles to prepare config without listening, and validates
 the Caddy and service definitions before changing a running service.
+For Niles 1.16.0, pass `--tool /absolute/path/to/niles` before `stage` and `apply` with a
+remote-enabled build of 1.17.0 or later that provides `remote prepare-config`.
 Serve only the dedicated PWA directory and its public metadata. Keep the checkout,
 the rest of the deployment state and all credentials outside the served directory.
 
@@ -152,23 +148,27 @@ user units with `systemctl --user enable niles-remote.service` or
 lingering if the service must survive logout.
 
 ```sh
-python3 "$skill_dir/remote_setup.py" --tool "$config_tool" apply "$plan"
+python3 "$skill_dir/remote_setup.py" apply "$plan"
 python3 "$skill_dir/remote_setup.py" diagnose "$plan"
 ```
 
-Apply verifies the existing Serve root and rejects Funnel on that listener. It backs up the
-previous config, service definitions, executable and assets before shutdown, verifies the
-new listeners and HTTPS routes, and prints the backup location. It leaves a healthy
-deployment in place on repeated runs. If activation fails after shutdown, it restores
-the local previous deployment. After interruption, rerun the same apply or use
+Apply verifies the existing Serve root and rejects Funnel on that listener. It links the shell's
+`niles` to the exact executable installed in the service definition. Refresh the shell's command
+cache or open a new shell after the first apply. Apply backs up the previous config, service
+definitions, shell link, executable and assets before shutdown, verifies the new listeners and
+HTTPS routes, and prints the backup location. It leaves a healthy
+deployment in place on repeated runs. If activation fails after shutdown, it restores the
+previous local deployment. After interruption, rerun the same apply or use
 `python3 "$skill_dir/remote_setup.py" recover` to finish restoring before applying again.
 Use the same `--state-dir` on every invocation if overriding the default. A machine's
 backup and recovery cover only its own services. Keep the private backup directory until
 every host and the phone have passed verification.
 If an attended check fails after activation, `python3 "$skill_dir/remote_setup.py" rollback "$backup"`
-restores the latest activation using the absolute backup path printed by apply. It checks
-for later edits before replacing files. The merge rewrites Niles config as JSON-compatible
-YAML and the original formatting remains available in the backup.
+restores the pre-activation shell link and service using the absolute backup path printed by
+apply. It checks for later edits before replacing files. The merge rewrites Niles config as
+JSON-compatible YAML and the original formatting remains available in the backup.
+Rolling back the first migration restores the previous service command and removes the new shell
+link. Check `command -v niles` in a fresh shell to see which installation takes precedence.
 
 ### Configure tsidp
 

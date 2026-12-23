@@ -1,10 +1,10 @@
 use super::oidc::tests::{WEB_RESOURCE, authorization, authorization_until, web_auth};
 use super::*;
-use crate::session::SessionMeta;
 use crate::store::atomic_write;
 use crate::telemetry::SessionLink;
 use crate::telemetry::transcript::TranscriptSource;
 use crate::test_support::{TempDir, json_field, only_mut, temp_dir};
+use crate::{mux, session::SessionMeta};
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::{Request as HttpRequest, header};
 use serde_json::{Value, json};
@@ -37,6 +37,7 @@ impl Fixture {
             project: "project".into(),
             waiting: true,
             worker_count: 2,
+            server: mux::backend(),
             meta: SessionMeta {
                 setup: None,
                 id: "session".into(),
@@ -50,6 +51,7 @@ impl Fixture {
                 workspace: root.to_path_buf(),
                 brief: root.join("agent.md"),
                 lead_pane: None,
+                mux_socket: None,
                 lead_launch: None,
                 session_link: Some(SessionLink::Pi {
                     session_dir: root.to_path_buf(),

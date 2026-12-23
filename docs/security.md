@@ -14,15 +14,29 @@ invoking it authorizes fetching missing skills and writing the default project m
 `--start <project>` also registers the directory and launches the entry agent in a detached pane.
 The caller owns consent and CLI authentication; setup does not accept harness trust prompts.
 
-The selected multiplexer can run commands, read pane contents and type into agent sessions.
-Niles uses tmux by default. The user config and the process environment can select Herdr.
-Trust the executables on `PATH`, the server and its socket, including any `HERDR_SOCKET_PATH`
-you supply. Keep socket and session files private. A managed Herdr server reads generated
-configuration under `~/.niles` and executes `niles status home` when the tab bar is enabled. Herdr may
-persist pane state in its own session directory. Niles identifies managed panes by the launch
-arguments exported by the server. Renaming a pane cannot grant ownership. Herdr targets in
-worker and lead metadata include a hash of the socket path to prevent delivery or cleanup on
-a different backend or socket. This does not authenticate a replacement server at that path.
+The multiplexer can run commands, read pane contents and type into agent sessions.
+Niles uses tmux by default for new sessions. The user config and process environment can
+select Herdr. Discovery and existing-session actions also consider the ambient tmux socket,
+the managed Herdr socket at `~/.niles/herdr.sock`, a Herdr socket inherited by a selected Herdr
+process, and absolute paths listed in `tmux.sockets` or `herdr.sockets` in the host's
+`~/.niles/config.yaml`. Use the socket path as reported by the multiplexer when adding an
+external server. Trust the executables on `PATH` and each of these sockets. Keep socket and
+session files private. A managed Herdr server reads generated configuration under
+`~/.niles` and executes `niles status home` when the tab bar is enabled.
+
+Stored target identifiers select among these trusted sockets. Neither a remote caller nor a
+session record supplies a connection path. Project actions check the registered directory
+against the multiplexer’s live project tag. A second live claim for the same registration
+makes the action ambiguous. Niles checks Herdr’s launch arguments and terminal IDs and
+tmux’s project and worker tags. A tmux lead with a launch marker must match it. Legacy
+tmux records have only a pane or window name. Lead lookup also requires a live lead in the
+tagged session and checks its creation time when the pane has no launch marker. A legacy
+worker with several configured tmux sockets requires a unique live tag match. Socket
+fingerprints identify paths and rely on the operator to trust the server at each path.
+
+The home status bar counts agents and usage for its own socket. The project
+registry, explorer discovery, Remote, MCP, and project telemetry can span sockets.
+
 Each Herdr spawn and headless resume gets a unique directory under the worker's state.
 Only panes whose directory still exists belong to that launch. The shell must create its
 claim file before executing the script. Closing a pending launch removes the empty directory,
@@ -71,15 +85,36 @@ What Niles launches:
 The latest batch is saved in workspace state, so a later CLI process can acknowledge it.
 Unacknowledged wakes remain eligible for replay. Acknowledgements apply to matching worker
 generations and status logs and preserve later valid cursor advances.
-The watcher uses published receipts for the matching worker generation to suppress duplicate
-nudges. For a headless lead, the watcher uses the same liveness check as wait to record `gone`
-after an unreported exit. The workspace lock excludes new cursor claims and archives from the
-final check through ACP submission. The watcher defers reports owned by active senders and
-checks the worker generation under the check-in lock before updating an assignment. The
-prompt includes only worker IDs and report kinds. While `send` prints skipped reports, they
-remain readable by `wait`. Before advancing the cursor, `send` checks the worker generation
-and any new reports again. Native sends share a worker reservation through submission so
-close and respawn cannot redirect a paste to a reused window name.
+Waiter receipts and acknowledgements span the workspace.
+
+At startup the watcher binds to the lead's workspace, multiplexer socket, and
+session. It checks worker ownership before reading per-worker status logs, wake
+cursors, or check-ins. Herdr records must match the socket namespace and exact
+session name. Modern tmux records must match the socket fingerprint and exact
+session name.
+
+For older tmux records, the watcher checks the exact session name when the
+catalog contains only one tmux socket. With multiple sockets, it uses the same
+read-only ownership lookup used before worker actions. The lookup searches the
+active and configured tmux sockets. It ignores unconfigured sockets. The
+watcher requires a unique match on its bound socket and session, including when
+the lookup recovers a renamed window. It logs missing, ambiguous, or unavailable
+ownership for each affected worker and continues with verified workers. Native
+nudges always go to the lead's recorded pane on the bound connection.
+
+For headless delivery the watcher rereads worker metadata and wakes within the
+same scope under the workspace delivery lock before submitting to ACP. It defers
+submission if a queued item no longer matches. The lock excludes new cursor
+claims and archives through submission. The watcher uses published receipts for
+the matching worker generation to suppress duplicate nudges. It defers reports
+owned by active senders and checks the worker generation under the check-in lock
+before updating an assignment. The prompt includes only worker IDs and report
+kinds. `niles wait` records `gone` after detecting an unreported worker exit.
+
+While `send` prints skipped reports, they remain readable by `wait`. Before
+advancing the cursor, `send` checks the worker generation and any new reports
+again. Native sends share a worker reservation through submission so close and
+respawn cannot redirect a paste to a reused window name.
 
 Headless adapter configuration is generated in agent state, leaving user/project configuration
 files untouched. For direct launches, Codex ACP clears API-key and alternate-provider environment overrides and

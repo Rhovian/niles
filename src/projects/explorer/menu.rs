@@ -1,9 +1,9 @@
-use super::super::lifecycle;
 use super::tree::{Item, Member};
 use super::{
     Closing, Explorer, LEAD_WINDOW, Mode, State, StyleKey, Theme, mux, registry, shown,
     start_project,
 };
+use crate::worker;
 use camino::Utf8PathBuf;
 use ratatui::Frame;
 use ratatui::layout::Constraint::{Fill, Length};
@@ -41,6 +41,7 @@ impl Action {
         }
         Some(match project.row.state {
             State::Missing => vec![deregister()],
+            State::Unavailable => return None,
             State::NotRunning => vec![Self::Open(entry.clone()), deregister()],
             State::Running | State::Starting | State::Waiting(_) => {
                 let close = Self::Close(Closing::project(project)?);
@@ -170,8 +171,8 @@ impl Explorer {
                 self.mode = Mode::Close(closing.clone());
                 return;
             }
-            Action::CloseWorker(id, path) => lifecycle::niles_in(path, &["close", id]).map(Some),
-            Action::View(entry, window) => entry.window(window).and_then(view),
+            Action::CloseWorker(id, path) => worker::close_owned_worker(path, id),
+            Action::View(entry, window) => entry.local_window(window).and_then(view),
             Action::Open(entry) => start_project(entry, &self.theme).and_then(view),
             Action::Deregister(entry) => registry::deregister(entry)
                 .and_then(|()| mux::backend().close_view(&self.pane))

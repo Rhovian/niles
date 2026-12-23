@@ -204,6 +204,7 @@ pub fn spawn(
         project: project.clone(),
         tree,
         window: target.render(),
+        mux_socket: mux::backend().recorded_socket_id().map(str::to_owned),
         brief: brief_path,
         launch: launch_path,
         session_link,

@@ -112,7 +112,7 @@ pub(super) fn panel(entries: &[registry::Entry], range: Range, theme: &Theme) ->
         .map(|entry| {
             collect::project(
                 entry,
-                entry.has_live_session()?,
+                entry.live_owner().is_ok_and(|owner| owner.is_some()),
                 since,
                 &ModelCatalogue::default(),
             )

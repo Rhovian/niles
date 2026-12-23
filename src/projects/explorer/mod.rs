@@ -8,8 +8,10 @@ use super::rows::State;
 use super::windows::LEAD_WINDOW;
 use crate::config::user::{self, UserConfig};
 use crate::mux::{self, Target, WindowTarget};
+use crate::store::Scope;
 use crate::theme::{StyleKey, Theme};
 use crate::util::current_dir_utf8;
+use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use chrono::Utc;
@@ -45,8 +47,8 @@ pub fn home() -> Result<()> {
 }
 
 fn start_project(entry: &registry::Entry, theme: &Theme) -> Result<WindowTarget> {
-    super::lifecycle::start_entry(entry, mux::LeadStart::Attended, theme)?;
-    entry.window(LEAD_WINDOW)
+    let server = super::lifecycle::start_entry(entry, mux::LeadStart::Attended, theme)?;
+    entry.window_on_local(server, LEAD_WINDOW)
 }
 
 /// `niles explorer`: the tree in the home session's left pane.
@@ -231,8 +233,15 @@ impl Explorer {
             return false;
         };
         let outcome = match closing.workers.get(closing.next_worker) {
-            Some(id) => super::lifecycle::niles_in(&closing.path, &["close", id]).map(|_| None),
-            None => finish_project_close(&closing.name, &self.pane).map(Some),
+            Some(id) => worker::close_owned_worker(&closing.path, id).map(|_| None),
+            None => finish_project_close(
+                &registry::Entry {
+                    name: closing.name.clone(),
+                    path: closing.path.clone(),
+                },
+                &self.pane,
+            )
+            .map(Some),
         };
         if matches!(outcome, Ok(None)) {
             closing.next_worker = closing.next_worker.saturating_add(1);
@@ -262,13 +271,14 @@ impl Explorer {
             Item::Range(range) => panels::open(Panel::Telemetry { range })?,
             Item::Project(project) => match project.row.state {
                 State::Missing => return Ok(Some("project directory missing".to_owned())),
+                State::Unavailable => return Ok(Some("project session unavailable".to_owned())),
                 State::NotRunning => start_project(&project.row.entry, &self.theme)?,
                 State::Running | State::Starting | State::Waiting(_) => {
-                    project.row.entry.window(LEAD_WINDOW)?
+                    project.row.entry.local_window(LEAD_WINDOW)?
                 }
             },
             Item::Member(project, _, Member::Window(window)) => {
-                project.row.entry.window(&window.name)?
+                project.row.entry.local_window(&window.name)?
             }
             Item::Member(_, _, Member::Lost(id)) => return Ok(Some(format!("{id}: window lost"))),
         };
@@ -345,11 +355,14 @@ fn shown(outcome: Result<Option<String>>) -> Option<String> {
     }
 }
 
-fn finish_project_close(name: &ProjectName, explorer: &Target) -> Result<String> {
+fn finish_project_close(entry: &registry::Entry, explorer: &Target) -> Result<String> {
+    let _session = Scope::ProjectSession(&entry.path).reserve()?;
     // Before the session goes, so its client never moves to another session.
     mux::backend().close_view(explorer)?;
-    mux::backend().kill_session(&name.session()?)?;
-    Ok(format!("closed {}", name.as_str()))
+    if let Some(server) = entry.session_owner()? {
+        server.kill_session(&entry.name.session()?)?;
+    }
+    Ok(format!("closed {}", entry.name.as_str()))
 }
 
 #[cfg(test)]

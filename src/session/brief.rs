@@ -35,6 +35,8 @@ pub(crate) struct SessionMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_pane: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mux_socket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_launch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_link: Option<SessionLink>,
@@ -72,6 +74,7 @@ pub(super) fn prepare_manager_session(
         workspace: workspace.to_path_buf(),
         brief: path,
         lead_pane: mux::backend().current_pane()?,
+        mux_socket: mux::backend().recorded_socket_id().map(str::to_owned),
         lead_launch: env::var_os(mux::LEAD_LAUNCH_ENV)
             .map(|value| {
                 value
@@ -133,7 +136,13 @@ pub(crate) fn live_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
     let Some(pane) = mux::backend().current_pane()? else {
         return Ok(None);
     };
-    Ok(latest_lead(workspace)?.filter(|meta| meta.lead_pane.as_deref() == Some(&pane)))
+    Ok(latest_lead(workspace)?.filter(|meta| {
+        meta.lead_pane.as_deref() == Some(&pane)
+            && meta
+                .mux_socket
+                .as_deref()
+                .is_none_or(|id| mux::backend().recorded_socket_id() == Some(id))
+    }))
 }
 
 pub(crate) fn latest_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
@@ -181,6 +190,7 @@ mod tests {
             workspace: workspace.to_path_buf(),
             brief: workspace.join("lead.md"),
             lead_pane: Some("%7".to_owned()),
+            mux_socket: None,
             lead_launch: None,
             route: None,
             session_link: None,

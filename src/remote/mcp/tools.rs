@@ -1,11 +1,11 @@
 use crate::config::user::Access::{self, Operate, Read};
-use crate::mux;
 use crate::projects::lifecycle::{self, Closed, Start, Stop};
 use crate::projects::{navigation, status};
 use crate::remote::chat::{Chat, find_worker, with_worker_input};
 use crate::remote::message::Delivery;
 use crate::remote::oidc::Grants;
 use crate::remote::{Session, blocking, feed, message};
+use crate::{mux::OwnershipError, store::Scope};
 use anyhow::Result;
 use axum::http::request::Parts;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
@@ -128,7 +128,7 @@ impl LeadTools {
             &context,
             input.project,
             Operate,
-            |project| match lifecycle::stop(project, &lifecycle::niles_in)? {
+            |project| match lifecycle::stop(project)? {
                 Stop::Stopped => Ok(success(json!({"status": "stopped"}))),
                 Stop::NotRunning => missing(project, "No running lead session"),
             },
@@ -178,6 +178,10 @@ impl LeadTools {
         Parameters(input): Parameters<LeadMessage>,
     ) -> ToolResult {
         for_project(&context, input.project, Operate, move |project| {
+            let Some(workspace) = status::project(project)? else {
+                return missing(project, "No running lead session");
+            };
+            let _session = Scope::ProjectSession(&workspace).reserve()?;
             with_lead_chat(project, |chat| send(chat, input.text))
         })
         .await
@@ -209,11 +213,7 @@ impl LeadTools {
             &context,
             input.project,
             Operate,
-            move |project| match lifecycle::close_worker(
-                project,
-                &input.worker_id,
-                &lifecycle::niles_in,
-            )? {
+            move |project| match lifecycle::close_worker(project, &input.worker_id)? {
                 Closed::Closed => Ok(success(json!({"status": "closed"}))),
                 Closed::NotFound => missing(project, "Unknown worker"),
             },
@@ -246,9 +246,13 @@ async fn for_project(
             "{level} grant is required for project {project}"
         )));
     }
-    blocking(move || operation(&project))
-        .await
-        .map_err(internal)
+    match blocking(move || operation(&project)).await {
+        Ok(result) => Ok(result),
+        Err(error) => match error.downcast_ref::<OwnershipError>() {
+            Some(reason) => Ok(failure(reason.to_string())),
+            None => Err(internal(error)),
+        },
+    }
 }
 
 fn with_lead_chat(
@@ -288,8 +292,8 @@ fn send(chat: Chat, text: String) -> Result<CallToolResult> {
         Err(error) => return Ok(failure(error.to_string())),
     };
     Ok(
-        match message::deliver(chat, message, None, |target, text| {
-            mux::backend().send_line(target, text)
+        match message::deliver(chat, message, None, |server, target, text| {
+            server.send_line(target, text)
         })? {
             Delivery::Sent => success(json!({"status": "sent"})),
             Delivery::PaneUnavailable => failure("Agent pane is unavailable"),
