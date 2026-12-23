@@ -1,5 +1,6 @@
 use super::status::ForegroundSession;
 use super::{registry, rows, snapshot::LiveProject, windows::LEAD_WINDOW};
+use crate::mux::TargetState;
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
 use crate::worker;
@@ -121,7 +122,7 @@ fn records(
                 }
             };
             let state = worker::project_window_state(&meta, &entry.path, &snapshot.id);
-            if matches!(state, crate::mux::TargetState::Unknown { .. }) {
+            if matches!(state, TargetState::Unknown { .. }) {
                 workers.push(Worker::Unreadable {
                     id: snapshot.id,
                     error: "worker target is unavailable",

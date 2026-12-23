@@ -1,7 +1,7 @@
 use super::*;
-use std::process::Stdio;
-use std::thread;
+use serde_json::Value;
 use std::time::{Duration, Instant};
+use std::{path::Path, process::Stdio, thread};
 
 #[test]
 fn native_and_headless_watchers_require_a_unique_legacy_tmux_owner() {
@@ -144,18 +144,15 @@ case "$1" in"#,
     }
 }
 
-fn wait_for_idle(path: &std::path::Path, reason: &str) {
+fn wait_for_idle(path: &Path, reason: &str) {
     poll(|| {
         if !path.is_file() {
             return None;
         }
         let state = read_json(path);
-        (state["assignment_submitted"].as_bool() == Some(true)
-            && state
-                .pointer("/turn/state/Idle")
-                .and_then(serde_json::Value::as_str)
-                == Some(reason))
-        .then_some(())
+        let submitted = state.get("assignment_submitted").and_then(Value::as_bool);
+        let idle = state.pointer("/turn/state/Idle").and_then(Value::as_str);
+        (submitted == Some(true) && idle == Some(reason)).then_some(())
     });
 }
 

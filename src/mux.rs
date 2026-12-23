@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8Path;
 use ratatui::style::Style;
 use serde::{Deserialize, Serialize};
-use std::{env, fmt, iter, sync::OnceLock, time::Duration};
+use std::{env, error, fmt, iter, sync::OnceLock, time::Duration};
 
 mod connections;
 pub(crate) mod send;
@@ -105,7 +105,7 @@ impl fmt::Display for OwnershipError {
     }
 }
 
-impl std::error::Error for OwnershipError {}
+impl error::Error for OwnershipError {}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum LeadStart {

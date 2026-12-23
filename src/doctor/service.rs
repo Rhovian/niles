@@ -33,11 +33,12 @@ pub(super) fn print_status() -> Result<()> {
         .with_context(|| format!("could not inspect service program {program}"))?;
     let shell = find_on_path("niles");
     let shell_binary = shell.as_ref().map(fs::metadata).transpose()?;
-    let [matches, shell_running] = pid
-        .map(|pid| uses_binaries(pid, [Some(&binary), shell_binary.as_ref()]))
-        .transpose()
-        .context("could not identify the running remote service executable")?
-        .unwrap_or_default();
+    let [matches, shell_running] = if let Some(pid) = pid {
+        uses_binaries(pid, [Some(&binary), shell_binary.as_ref()])
+            .context("could not identify the running remote service executable")?
+    } else {
+        [None, None]
+    };
     let status = match matches {
         Some(true) => "running binary matches",
         Some(false) => "running binary differs",

@@ -11,7 +11,7 @@ use crate::wake::{self, WakeKind};
 use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
-use std::fs;
+use std::{fs, io};
 
 const FINAL_PANE_CAPTURE_LINES: usize = 2000;
 
@@ -214,7 +214,7 @@ pub(crate) fn close_owned_worker(project: &Utf8Path, id: &str) -> Result<Option<
         &outcome,
         &mut Output {
             out: &mut bytes,
-            err: &mut std::io::stderr(),
+            err: &mut io::stderr(),
         },
     )?;
     Ok(Some(

@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::Duration;
 
 mod common;
@@ -62,7 +62,7 @@ impl Server {
         env: &TestEnv,
         issuer: issuer::Issuer,
         config: &str,
-        configure: impl FnOnce(&mut std::process::Command),
+        configure: impl FnOnce(&mut Command),
     ) -> Self {
         atomic_write(&env.tmux_log, "").unwrap();
         atomic_write(

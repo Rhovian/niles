@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use std::{env, io};
+use std::{env, fmt, io};
 
 mod connection;
 mod home;
@@ -43,9 +43,9 @@ fn normalize_stderr(stderr: &[u8]) -> String {
 
 struct Terminal<'a>(&'a Tmux, TmuxTarget);
 
-impl std::fmt::Display for Terminal<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.1, formatter)
+impl fmt::Display for Terminal<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.1.fmt(formatter)
     }
 }
 

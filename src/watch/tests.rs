@@ -2,7 +2,7 @@ use super::cadence::{Cadence, Delay, Recheck};
 use super::checkin::Checkin;
 use super::trust::claude_prompt;
 use super::{Delivery, Scope, Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins};
-use crate::mux::Target;
+use crate::mux::{SessionName, Target, backend};
 use crate::store::{self, atomic_write};
 use crate::telemetry::{ResolvedSession, SessionState};
 use crate::test_support::{
@@ -28,8 +28,8 @@ const SESSION: &str = "niles-test";
 pub(super) fn scope(workspace: &Utf8Path) -> Scope {
     Scope {
         workspace: workspace.to_owned(),
-        server: crate::mux::backend(),
-        session: crate::mux::SessionName::new(SESSION).unwrap(),
+        server: backend(),
+        session: SessionName::new(SESSION).unwrap(),
     }
 }
 

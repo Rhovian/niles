@@ -1,7 +1,7 @@
 use super::{Backend, backend, selected};
 use crate::{config::user, herdr::Herdr, tmux::Tmux};
 use anyhow::{Context, Result, ensure};
-use std::sync::OnceLock;
+use std::{iter, sync::OnceLock};
 
 static SERVERS: OnceLock<Servers> = OnceLock::new();
 
@@ -43,7 +43,7 @@ fn configured() -> Result<&'static Servers> {
 
 pub(crate) fn tmux_connections() -> Result<impl Iterator<Item = &'static dyn Backend>> {
     let ambient = &selected().tmux;
-    Ok(std::iter::once(ambient as &dyn Backend).chain(
+    Ok(iter::once(ambient as &dyn Backend).chain(
         configured()?
             .tmux
             .iter()

@@ -1,8 +1,10 @@
 use super::*;
 use herdr_fixture::HerdrFixture;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
+use std::{io::ErrorKind, path::Path};
 
 #[test]
 fn mixed_backend_discovery_and_actions_follow_the_recorded_socket() {
@@ -51,7 +53,7 @@ fi"#,
     atomic_write(marker(&env, "panes"), marker_pane).unwrap();
     atomic_write(marker(&env, "custom.panes"), marker_pane).unwrap();
     let now = chrono::Utc::now();
-    let session = |root: &std::path::Path,
+    let session = |root: &Path,
                    id: &str,
                    pane: &str,
                    launch: Option<&str>,
@@ -73,8 +75,7 @@ fi"#,
         register_project(&env, name, &root);
         root
     };
-    let fingerprint =
-        |path: &std::path::Path| hex::encode(Sha256::digest(path.to_str().unwrap().as_bytes()));
+    let fingerprint = |path: &Path| hex::encode(Sha256::digest(path.to_str().unwrap().as_bytes()));
     let custom = register("custom");
     session(
         &custom,
@@ -114,17 +115,16 @@ fi"#,
         });
         let projects = server.status("GET", "/api/projects", "", 200);
         let (_, project_body) = projects.split_once("\r\n\r\n").unwrap();
-        let project_json: serde_json::Value = serde_json::from_str(project_body).unwrap();
-        let project_rows = project_json["projects"].as_array().unwrap();
+        let project_json: Value = serde_json::from_str(project_body).unwrap();
+        let project_rows = project_json.get("projects").unwrap().as_array().unwrap();
         let sessions = server.status("GET", "/api/sessions", "", 200);
         for project in ["api", "custom", "desk", "managed", "other", "stale"] {
             let row = project_rows
                 .iter()
-                .find(|row| row["name"] == project)
+                .find(|row| row.get("name").and_then(Value::as_str) == Some(project))
                 .unwrap();
             assert_eq!(
-                row.get("target_unavailable")
-                    .and_then(serde_json::Value::as_bool),
+                row.get("target_unavailable").and_then(Value::as_bool),
                 (project == "stale").then_some(true),
             );
             assert_eq!(
@@ -135,12 +135,14 @@ fi"#,
         }
         let telemetry = server.status("GET", "/api/telemetry", "", 200);
         let (_, body) = telemetry.split_once("\r\n\r\n").unwrap();
-        let data: serde_json::Value = serde_json::from_str(body).unwrap();
-        let rows = data["sessions"].as_array().unwrap();
+        let data: Value = serde_json::from_str(body).unwrap();
+        let rows = data.get("sessions").and_then(Value::as_array).unwrap();
         for project in ["api", "custom", "desk", "managed", "other", "stale"] {
-            let row = rows.iter().find(|row| row["project"] == project).unwrap();
+            let row = rows
+                .iter()
+                .find(|row| row.get("project").is_some_and(|v| v == project));
             assert_eq!(
-                row.get("target").and_then(serde_json::Value::as_str),
+                row.unwrap().get("target").and_then(Value::as_str),
                 (project == "stale").then_some("unavailable")
             );
         }
@@ -170,8 +172,5 @@ fi"#,
             assert!(env.tmux_log().contains("kill-session -t =api"));
         }
     }
-    assert_eq!(
-        foreign.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    assert_eq!(foreign.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }

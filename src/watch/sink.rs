@@ -144,6 +144,7 @@ mod tests {
     use crate::test_support::{at, remove_workspace, write_worker_meta};
     use crate::wait::cursor::open_lock_file;
     use crate::watch::tests::{scope, workspace, write_starting_worker};
+    use serde_json::{Map, Value, json};
     use std::fs::TryLockError;
 
     #[test]
@@ -194,8 +195,8 @@ mod tests {
             None,
         );
         let meta_path = socket_worker.join("meta.json");
-        let mut meta = store::read_optional_json::<serde_json::Value>(&meta_path)?.unwrap();
-        meta["mux_socket"] = serde_json::json!("foreign-tmux-socket");
+        let mut meta = store::read_optional_json::<Map<String, Value>>(&meta_path)?.unwrap();
+        meta.extend([("mux_socket".to_owned(), json!("foreign-tmux-socket"))]);
         store::write_json(&meta_path, &meta)?;
         atomic_write(socket_worker.join("status.cursor"), "incomplete")?;
         nudge.deliver(Some(now), submit)?;

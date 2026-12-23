@@ -108,9 +108,11 @@ mod herdr_fixture;
 
 #[cfg(test)]
 mod tests {
+    use super::registry::ProjectName;
     use super::*;
-    use crate::{herdr::Herdr, projects::registry::ProjectName, store, test_support};
-    use serde_json::json;
+    use crate::{herdr::Herdr, store, telemetry::fixtures, test_support};
+    use serde_json::{Value, json};
+    use std::fs;
 
     #[test]
     fn explorer_refresh_ignores_the_previous_tmux_lead_during_herdr_startup() {
@@ -129,9 +131,9 @@ mod tests {
         };
         let state = store::paths::project_dir(&entry.path).unwrap();
         let now = Utc::now();
-        let write = |id: &str, pane: &str, link: Option<serde_json::Value>| {
+        let write = |id: &str, pane: &str, link: Option<Value>| {
             let dir = state.join("sessions").join(id);
-            std::fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&dir).unwrap();
             store::write_json(
                 &dir.join("session.json"),
                 &json!({
@@ -164,10 +166,7 @@ mod tests {
         assert!(matches!(state, State::Waiting(_)));
         let segment = &agents.windows.first().unwrap().segment;
         assert_eq!(segment.age.as_deref(), Some("0m"));
-        assert_eq!(
-            segment.tokens,
-            Some(crate::telemetry::fixtures::pi().total_tokens().unwrap())
-        );
+        assert_eq!(segment.tokens, Some(fixtures::pi().total_tokens().unwrap()));
         assert!(fixture.closed().is_empty());
         test_support::remove_workspace(&entry.path).unwrap();
     }

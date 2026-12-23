@@ -11,6 +11,7 @@ use crate::mux::{self, Target, WindowTarget};
 use crate::store::Scope;
 use crate::theme::{StyleKey, Theme};
 use crate::util::current_dir_utf8;
+use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use chrono::Utc;
@@ -232,7 +233,7 @@ impl Explorer {
             return false;
         };
         let outcome = match closing.workers.get(closing.next_worker) {
-            Some(id) => crate::worker::close_owned_worker(&closing.path, id).map(|_| None),
+            Some(id) => worker::close_owned_worker(&closing.path, id).map(|_| None),
             None => finish_project_close(
                 &registry::Entry {
                     name: closing.name.clone(),

@@ -1,12 +1,12 @@
 use super::*;
+use crate::herdr::Herdr;
 use crate::watch::{Lead, WatchLog, spawn, start, tick as scoped_tick};
 use std::sync::OnceLock;
 
 #[test]
 fn each_watcher_disarms_and_nudges_only_its_own_worker_in_either_order() {
-    static HERDR: OnceLock<crate::herdr::Herdr> = OnceLock::new();
-    let herdr = HERDR
-        .get_or_init(|| crate::herdr::Herdr::new(Some("/fixture/herdr.sock".as_ref())).unwrap());
+    static HERDR: OnceLock<Herdr> = OnceLock::new();
+    let herdr = HERDR.get_or_init(|| Herdr::new(Some("/fixture/herdr.sock".as_ref())).unwrap());
     for tmux_first in [true, false] {
         let root = workspace("session-owners");
         let mut leads = [

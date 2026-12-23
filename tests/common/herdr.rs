@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
@@ -23,9 +24,9 @@ pub struct HerdrFixture {
 
 impl HerdrFixture {
     pub fn new(socket: PathBuf) -> Self {
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
-        let panes = Arc::new(Mutex::new(Vec::new()));
+        let panes = Arc::new(Mutex::new(Vec::<FixturePane>::new()));
         let closed = Arc::new(Mutex::new(Vec::new()));
         let (active, events) = (panes.clone(), closed.clone());
         let server = thread::spawn(move || {
@@ -36,9 +37,9 @@ impl HerdrFixture {
                     continue;
                 }
                 let request: Value = serde_json::from_str(&request).unwrap();
-                let id = request["params"]["pane_id"].as_str();
-                let mut panes: std::sync::MutexGuard<'_, Vec<FixturePane>> = active.lock().unwrap();
-                let result = match request["method"].as_str().unwrap() {
+                let id = request.pointer("/params/pane_id").and_then(Value::as_str);
+                let mut panes = active.lock().unwrap();
+                let result = match request.get("method").and_then(Value::as_str).unwrap() {
                     "test.stop_fixture" => break,
                     "pane.list" => json!({"panes": panes.iter().map(|pane| {
                         json!({"pane_id":pane.name, "terminal_id":pane.terminal, "tab_id":"tab", "workspace_id":"workspace", "focused":true})
@@ -124,6 +125,6 @@ impl Drop for HerdrFixture {
             writeln!(stream, r#"{{"method":"test.stop_fixture"}}"#).unwrap();
         }
         self.server.take().unwrap().join().unwrap();
-        std::fs::remove_file(&self.socket).unwrap();
+        fs::remove_file(&self.socket).unwrap();
     }
 }
