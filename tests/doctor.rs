@@ -6,6 +6,8 @@ use common::*;
 use std::fs;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::unix::fs::symlink;
 
 #[test]
 fn doctor_reports_binary_identity() {
@@ -152,7 +154,7 @@ printf 'service = {\n\tprogram = %s\n\tpid = %s\n}\n' "$SERVICE_PROGRAM" "$pid"
             Some("matches"),
         ),
     ] {
-        std::os::unix::fs::symlink(shell_target, &shell).unwrap();
+        symlink(shell_target, &shell).unwrap();
         let stdout = doctor(pid, program);
         fs::remove_file(&shell).unwrap();
         assert!(
