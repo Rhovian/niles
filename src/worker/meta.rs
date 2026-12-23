@@ -52,13 +52,18 @@ pub(crate) struct WorkerMeta {
 
 impl WorkerMeta {
     pub(super) fn local_window(&self) -> Result<WindowTarget> {
+        self.check_local_socket()?;
+        WindowTarget::parse(&self.window)
+    }
+
+    pub(super) fn check_local_socket(&self) -> Result<()> {
         ensure!(
             self.mux_socket
                 .as_deref()
                 .is_none_or(|id| mux::backend().recorded_socket_id() == Some(id)),
             "worker target belongs to another multiplexer socket"
         );
-        WindowTarget::parse(&self.window)
+        Ok(())
     }
 
     pub(super) fn agent_dir(&self) -> &Utf8Path {

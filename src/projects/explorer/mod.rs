@@ -47,8 +47,8 @@ pub fn home() -> Result<()> {
 }
 
 fn start_project(entry: &registry::Entry, theme: &Theme) -> Result<WindowTarget> {
-    super::lifecycle::start_entry(entry, mux::LeadStart::Attended, theme)?;
-    entry.local_window(LEAD_WINDOW)
+    let server = super::lifecycle::start_entry(entry, mux::LeadStart::Attended, theme)?;
+    entry.window_on_local(server, LEAD_WINDOW)
 }
 
 /// `niles explorer`: the tree in the home session's left pane.

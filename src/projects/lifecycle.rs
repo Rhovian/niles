@@ -59,13 +59,14 @@ pub(super) fn start_entry(
     entry: &registry::Entry,
     start: mux::LeadStart,
     theme: &Theme,
-) -> Result<()> {
+) -> Result<&'static dyn mux::Backend> {
     let _lock = Scope::ProjectSession(&entry.path).reserve()?;
     let server = match entry.session_owner()? {
         Some(server) => server,
         None => mux::backend(),
     };
-    start_on(server, entry, start, theme)
+    start_on(server, entry, start, theme)?;
+    Ok(server)
 }
 
 fn start_on(

@@ -139,6 +139,10 @@ pub(crate) fn recorded(session: &SessionName, window: &str) -> String {
     format!("{}{session}:{window}", backend().namespace())
 }
 
+pub(crate) fn local_name(value: &str) -> Result<&str> {
+    on_server(backend(), value)
+}
+
 fn on_server<'a>(server: &dyn Backend, value: &'a str) -> Result<&'a str> {
     let local = value.strip_prefix(server.namespace());
     local

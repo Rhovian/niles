@@ -9,7 +9,7 @@ mod connections;
 pub(crate) mod send;
 mod target;
 pub(crate) use connections::{connections, owner, tmux_connections};
-pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, recorded};
+pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, local_name, recorded};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -100,6 +100,14 @@ impl Entry {
         let server = self
             .session_owner()?
             .context("project session is unavailable")?;
+        self.window_on_local(server, window)
+    }
+
+    pub(super) fn window_on_local(
+        &self,
+        server: &dyn Backend,
+        window: &str,
+    ) -> Result<WindowTarget> {
         anyhow::ensure!(
             same_server(server, mux::backend()),
             "project session is on another multiplexer or socket"

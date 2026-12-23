@@ -235,7 +235,7 @@ fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<Worke
     let Some(meta) = read_meta_if_exists(&worker_dir)? else {
         return Ok(None);
     };
-    let (server, state, target) = match lookup {
+    let target = match lookup {
         Lookup::Owned => {
             let (server, state, target) =
                 action_window(&meta, project, id).context(mux::OwnershipError::Unavailable)?;
@@ -243,16 +243,23 @@ fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<Worke
                 return Err(anyhow::anyhow!("worker {id}: {error}")
                     .context(mux::OwnershipError::Unavailable));
             }
-            (server, state, target)
+            Ok((server, state, target))
         }
         Lookup::Local => {
             let server = mux::backend();
-            let target = meta.local_window()?;
-            (
-                server,
-                server.target_state(&target, &meta.project, id)?,
-                target,
-            )
+            meta.check_local_socket()?;
+            mux::local_name(&meta.window)?;
+            match WindowTarget::parse(&meta.window) {
+                Ok(target) => Ok((
+                    server,
+                    server.target_state(&target, &meta.project, id)?,
+                    target,
+                )),
+                Err(error) => Err(error.context(format!(
+                    "worker {id} metadata has invalid {} window target",
+                    server.binary()
+                ))),
+            }
         }
     };
     let tree = meta
@@ -260,7 +267,7 @@ fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<Worke
         .as_deref()
         .map(|tree| Scope::Tree(tree).reserve().map(|lock| (tree, lock)))
         .transpose()?;
-    let (window, capture) = close_window(server, state, target, &meta, &worker_dir, lookup)?;
+    let (window, capture) = close_window(target, &meta, &worker_dir, lookup)?;
     let finished_at = Utc::now();
     let archive_dir = archive_worker_dir(project, id, &worker_dir, finished_at)?;
     let pane = capture.and_then(|text| save_final_pane(&archive_dir, text));
@@ -285,9 +292,7 @@ fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<Worke
 }
 
 fn close_window(
-    server: &dyn mux::Backend,
-    state: TargetState,
-    recorded: WindowTarget,
+    resolved: Result<(&dyn mux::Backend, TargetState, WindowTarget)>,
     meta: &WorkerMeta,
     worker_dir: &Utf8Path,
     lookup: Lookup,
@@ -295,6 +300,18 @@ fn close_window(
     let id = &meta.id;
     let status = wake::status_log_path(worker_dir);
     let line = wake::line(WakeKind::Closed, id);
+    let (server, state, recorded) = match resolved {
+        Ok(target) => target,
+        Err(error) => {
+            util::append_on_success(&status, &line, || Ok(()))?;
+            return Ok((
+                WindowCloseOutcome::Unknown {
+                    error: format!("{error:#}"),
+                },
+                Ok(String::new()),
+            ));
+        }
+    };
     let kill = |target, recovered_from| {
         // Include reports that arrive during capture in the locked capacity check.
         let capture = server.capture_pane(&mux::Target::window(&target), FINAL_PANE_CAPTURE_LINES);
