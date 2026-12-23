@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { isReadableWorker, TAILNET_UNREACHABLE, incompatibleMessage, leadBase, workerBase, type Session } from './api';
-import { hostPrefix, qualified, useHosts, type Host } from './hosts';
+import { connectionError, isReadableWorker, startProject, TAILNET_UNREACHABLE, incompatibleMessage, leadBase, workerBase, type Project, type Session } from './api';
+import { hostPrefix, qualified, useHosts, type Host, type HostState } from './hosts';
 import { Navigation } from './Navigation';
 import { Chat } from './Chat';
 import { Notifications } from './push';
 import { selectedSession } from './notification';
 import { SignIn } from './SignIn';
 import { Telemetry } from './Telemetry';
+
+const OPEN_LEAD_TIMEOUT_MS = 60_000;
+const OPEN_LEAD_REFRESH_MS = 1_000;
+type OpeningLead = { host: Host; project: string } &
+  ({ phase: 'requesting' } | { phase: 'waiting'; previousSession: string | null });
 
 export function App({ signInError }: { signInError?: string }) {
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -15,10 +20,12 @@ export function App({ signInError }: { signInError?: string }) {
   const [menu, setMenu] = useState(false);
   const [help, setHelp] = useState(false);
   const [telemetry, setTelemetry] = useState(false);
-  const { hosts, manifest, error, refresh, onStatus: hostStatus } = useHosts();
+  const { hosts, error, refresh, onStatus: hostStatus } = useHosts();
   const [active, setActive] = useState<string | null>(() => localStorage.getItem('niles.activeProject'));
   const [selected, setSelected] = useState<string | undefined>(selectedSession(window.location.hash));
   const [worker, setWorker] = useState<{ host: Host; project: string; id: string }>();
+  const [opening, setOpening] = useState<OpeningLead>();
+  const [openError, setOpenError] = useState<{ project: string; message: string }>();
   useEffect(() => {
     if (!menu) return;
     closeButton.current?.focus();
@@ -31,20 +38,64 @@ export function App({ signInError }: { signInError?: string }) {
     window.addEventListener('hashchange', select);
     return () => window.removeEventListener('hashchange', select);
   }, []);
-  const items = hosts.flatMap(host => host.state === 'ready' ? host.sessions.map(session => ({ host, session })) : []);
+  // A restarted pane can appear in the session list before the new lead publishes its ID.
+  const items = hosts.flatMap(host => host.state === 'ready' ? host.sessions.map(session => ({ host, session })) : [])
+    .filter(({ host, session }) => !opening || opening.host.id !== host.id || opening.project !== session.project ||
+      (opening.phase === 'waiting' && session.id !== opening.previousSession));
+  const leadError = openError && openError.project === active && !selected ? openError.message : undefined;
   const current = selected ? items.find(({ host, session }) => qualified(host, session.id) === selected)
-    : items.find(({ host, session }) => qualified(host, session.project) === active);
+    : leadError ? undefined : items.find(({ host, session }) => qualified(host, session.project) === active);
+  const openingReady = opening && items.some(({ host, session }) => host.id === opening.host.id && session.project === opening.project);
+  useEffect(() => {
+    if (!opening) return;
+    if (openingReady) { setOpening(undefined); return; }
+    const { host, project } = opening;
+    const controller = new AbortController();
+    const fail = (message: string) => {
+      setOpenError({ project: qualified(host, project), message });
+      setOpening(undefined);
+    };
+    const timeout = setTimeout(() => fail(`The lead for ${project} did not become available. Check the project at the desk and try again.`), OPEN_LEAD_TIMEOUT_MS);
+    if (opening.phase === 'requesting') {
+      void startProject(project, hostPrefix(host), controller.signal).then(previousSession => {
+        if (!controller.signal.aborted) setOpening({ host, project, phase: 'waiting', previousSession });
+      }, cause => {
+        if (!controller.signal.aborted) fail(`Could not start ${project}. ${connectionError(cause)}`);
+      });
+      return () => { controller.abort(); clearTimeout(timeout); };
+    }
+    refresh(host.id);
+    const timer = setInterval(() => refresh(host.id), OPEN_LEAD_REFRESH_MS);
+    return () => { clearInterval(timer); clearTimeout(timeout); };
+  }, [opening, openingReady, refresh]);
   const currentHostId = current?.host.id;
   const onStatus = useCallback((status: Session) => {
     if (currentHostId !== undefined) hostStatus(currentHostId, status);
   }, [currentHostId, hostStatus]);
   const openProject = (host: Host, project: string, id?: string) => {
     setTelemetry(false);
+    setOpenError(undefined);
     const name = qualified(host, project);
     setWorker(id ? { host, project, id } : undefined);
     setActive(name); localStorage.setItem('niles.activeProject', name);
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     setSelected(undefined); setMenu(false); setHelp(false);
+  };
+  const hasLead = (host: Host, project: Project) => project.state !== 'not running' && project.state !== 'missing' &&
+    items.some(item => item.host.id === host.id && item.session.project === project.name);
+  const openLead = (host: Extract<HostState, { state: 'ready' }>, project: Project) => {
+    if (hasLead(host, project)) return openProject(host, project.name);
+    if (opening) return;
+    openProject(host, project.name);
+    const start = project.state === 'not running';
+    if (start || (project.state !== 'missing' && !project.session_error)) {
+      setOpening(start ? { host, project: project.name, phase: 'requesting' }
+        : { host, project: project.name, phase: 'waiting', previousSession: null });
+    } else setOpenError({
+      project: qualified(host, project.name),
+      message: project.state === 'missing' ? `The project directory for ${project.name} is missing.`
+        : `The lead chat for ${project.name} is unavailable. ${project.session_error}`,
+    });
   };
   useEffect(() => {
     if (!selected) return;
@@ -74,7 +125,8 @@ export function App({ signInError }: { signInError?: string }) {
         {host.id && <h3>{host.name}</h3>}
         {host.state === 'ready' ? <Navigation prefix={hostPrefix(host)} projects={host.projects}
           selected={host.projects.find(project => qualified(host, project.name) === active)?.name}
-          refresh={refresh} openProject={name => openProject(host, name)}
+          opening={opening && { project: opening.host.id === host.id ? opening.project : undefined,
+            hasLead: project => hasLead(host, project) }} refresh={refresh} openProject={project => openLead(host, project)}
           openWorker={(project, id) => openProject(host, project, id)} /> :
           host.state === 'loading' ? <p>Connecting…</p> : null}
         {host.state === 'ready' && host.projects.length === 0 && <p class="empty">No registered projects.</p>}
@@ -85,16 +137,18 @@ export function App({ signInError }: { signInError?: string }) {
     {menu && <button class="scrim" aria-label="Dismiss menu" onClick={() => setMenu(false)} />}
     {!telemetry && hosts.some(host => host.state === 'unreachable') && <p class="banner" role="alert">{TAILNET_UNREACHABLE}</p>}
     {(error || signInError) && <p class="banner" role="alert">{error || signInError}</p>}
-    {manifest && hosts.map(host => host.state === 'sign-in' ? <SignIn key={host.id} name={host.name} prefix={hostPrefix(host)} settings={{ ...manifest, client_id: host.client_id }} /> :
+    {hosts.map(host => host.state === 'sign-in' ? <SignIn key={host.id} name={host.name} prefix={hostPrefix(host)} settings={host} /> :
       host.state === 'incompatible' ? <p key={host.id} class="banner" role="alert">{host.name}: {incompatibleMessage(host.version)}</p> :
       host.state === 'error' ? <p key={host.id} class="banner" role="alert">{host.name}: {host.error}</p> :
       host.state === 'asleep' ? <p key={host.id} class="banner" role="alert">{host.name}: Asleep or unreachable.</p> : null)}
-    {telemetry ? <Telemetry /> : help ? <main class="empty"><p>Expand a project in the menu to open its lead chat or chat directly with a worker. Start launches the saved default lead; Stop and Close ask for confirmation. Workers are grouped by skill; Lost means their recorded window is gone.</p>
+    {telemetry ? <Telemetry /> : help ? <main class="empty"><p>Expand a project and choose <strong>Open … lead chat</strong>. With operate access, this starts a stopped project’s saved default lead. Expand a worker row to open its chat. Stop and Close ask for confirmation. Workers are grouped by skill. Lost means their recorded window is gone.</p>
       <a href="https://github.com/Rhovian/niles/blob/main/docs/remote.md" target="_blank" rel="noopener noreferrer">Remote setup guide</a></main> :
-      worker && workerHost?.state === 'ready' ? <Chat key={workerBase(worker.project, worker.id, hostPrefix(worker.host))} base={workerBase(worker.project, worker.id, hostPrefix(worker.host))} id={`${worker.project}/${worker.id}`} title={worker.id} pane={`${worker.host.id ? worker.host.name + ' · ' : ''}${member?.skill ?? 'worker'} · ${worker.id}`} subtitle={member?.model ?? ''} headerTarget={headerTarget} /> :
-      current ? <Chat key={qualified(current.host, current.session.id)} base={leadBase(current.session.id, hostPrefix(current.host))} id={current.session.id} title={current.session.project} pane={`${current.host.id ? current.host.name + ' · ' : ''}${current.session.agent.entry_skill}`} subtitle={current.session.agent.model ?? current.session.agent.family} headerTarget={headerTarget} working={!current.session.waiting} onStatus={onStatus} /> :
+      worker && workerHost?.state === 'ready' ? <Chat key={workerBase(worker.project, worker.id, hostPrefix(worker.host))} base={workerBase(worker.project, worker.id, hostPrefix(worker.host))} id={`${worker.project}/${worker.id}`} title={worker.id} pane={`${member?.skill ?? 'worker'} · ${worker.id}`} subtitle={member?.model ?? ''} headerTarget={headerTarget} /> :
+      current ? <Chat key={qualified(current.host, current.session.id)} base={leadBase(current.session.id, hostPrefix(current.host))} id={current.session.id} title={current.session.project} pane={current.session.agent.entry_skill} subtitle={current.session.agent.model ?? current.session.agent.family} headerTarget={headerTarget} working={!current.session.waiting} onStatus={onStatus} /> :
       <main class="empty welcome"><img src="/icon-192.png" alt="Niles logo" width="192" height="192" />
+        {opening && qualified(opening.host, opening.project) === active && !selected ? <p role="status">Opening {opening.project} lead chat…</p> :
+        leadError ? <p role="alert">{leadError}</p> :
         <p>{hosts.some(host => host.state === 'incompatible') && !compatible ? 'Install the matching web release to continue.' :
-          !loaded && !error ? 'Connecting…' : active || selected ? 'This project’s lead is not running. Open projects on the sidebar.' : 'Open projects on the sidebar.'}</p></main>}
+          !loaded && !error ? 'Connecting…' : active || selected ? 'This project’s lead is not running. Open projects on the sidebar.' : 'Open projects on the sidebar.'}</p>}</main>}
   </div>;
 }

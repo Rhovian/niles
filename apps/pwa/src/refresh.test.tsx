@@ -26,10 +26,13 @@ it('refreshes on focus and the 15s timer without overlapping, and reports ended 
   await openLead();
   tick();
   expect(fetch).toHaveBeenCalledTimes(5);
+  pending.resolve(response([{ ...session, id: 'replacement' }]));
+  await waitFor(() => expect(Stream.urls).toContain('/api/sessions/replacement/events'));
+  tick();
   pending.resolve(response([]));
   await screen.findByText(/This project’s lead is not running/);
   fireEvent(window, new Event('focus'));
-  expect(fetch).toHaveBeenCalledTimes(7);
+  expect(fetch).toHaveBeenCalledTimes(9);
   pending.resolve(response([]));
 });
 it('does not overwrite an SSE status with an older in-flight snapshot', async () => {

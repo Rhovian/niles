@@ -14,15 +14,15 @@ from pathlib import Path
 from deployment import Deployment, check_named, check_serve, explain
 from services import Service
 from setup_common import (
-    Plan, SetupError, absolute, binary_version, denied, discovery, proxy_checks, request, require, run,
+    Plan, SetupError, absolute, binary_version, denied, issuer_checks, proxy_checks, request, require, run,
 )
 
 
 def preview(plan, home, state):
-    print(f"Proposed Niles and PWA release {plan.version}; issuer {plan.issuer}")
+    print(f"Proposed Niles and PWA release {plan.version}")
     print(f'PWA redirect URI {plan.origin}/; exchange {"on each host" if plan.exchange else "in browser"}')
     for host_id, host in plan.hosts.items():
-        print(f"{host['name']}: {plan.resource(host_id)} -> {plan.upstream(host_id)}; client {host['client_id']}")
+        print(f"{host['name']}: {plan.resource(host_id)} -> {plan.upstream(host_id)}; issuer {host['issuer']}; client {host['client_id']}")
     for role, settings in (("remote", plan.backend), ("caddy", plan.relay)):
         if settings is None:
             continue
@@ -39,34 +39,36 @@ def preview(plan, home, state):
             scope = repr(grant["project"]) if "project" in grant else "all registered projects"
             print(f"  Proposed {grant['access']} grant {grant['subject']!r} on {scope}")
     if plan.relay is not None:
-        print(f"Dedicated Caddyfile {state / 'Caddyfile'}; Serve root forwards to 127.0.0.1:{plan.relay['port']}")
+        print(f"Dedicated Caddyfile {state / 'Caddyfile'}; {plan.service or 'Serve'} root forwards to {plan.local_relay()}")
 
 
 def diagnose(plan, home, state):
-    checks = [("issuer DNS/TLS and discovery", lambda: discovery(plan))]
+    checks = list(issuer_checks(plan))
     if plan.relay is not None:
-        checks.append(("Serve HTTPS root", lambda: check_serve(plan)))
+        checks.append(("Serve HTTPS root", lambda: check_serve(plan), False))
     if plan.backend is not None:
         def local_version():
             service = Service("remote", plan.backend, home, state)
             _, binary = service.status()
             require(binary is not None, "backend service is stopped; inspect its local service log")
             print(binary_version(binary, plan.version))
-        checks.append(("running local backend release", local_version))
+        checks.append(("running local backend release", local_version, False))
     for host_id in plan.hosts:
         if plan.relay is not None or (plan.backend is not None and plan.backend["id"] == host_id):
             checks.append((f"direct backend {host_id or 'direct'} (missing bearer)",
-                           lambda host_id=host_id: denied(f"http://{plan.upstream(host_id)}/api/projects")))
+                           lambda host_id=host_id: denied(f"http://{plan.upstream(host_id)}/api/projects"), plan.peer(host_id)))
         if plan.backend is None or plan.backend["id"] != host_id:
             print(f"UNTESTED backend release for {host_id or 'direct'}; run diagnose on that host")
     checks.extend(proxy_checks(plan))
     failed = False
-    for label, check in checks:
+    for label, check, peer in checks:
         try:
-            check_named(label, check)
+            check_named(label, check, peer=peer)
         except SetupError as error:
             print(f"FAIL {error}", file=sys.stderr)
             failed = True
+    if plan.service:
+        print("UNTESTED shared ingress from the phone; verify Service host approval and the HTTPS URL")
     print("UNTESTED browser sign-in, project list, transcript, refresh and cross-host token isolation")
     return int(failed)
 

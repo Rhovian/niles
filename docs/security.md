@@ -228,7 +228,7 @@ with host-wide grants, at the access level granted. Hosts verify JWTs locally an
 tokens to one configured issuer’s HTTPS introspection endpoint without following
 redirects or caching responses. Each host configures a distinct resource URL as
 its audience. The MCP endpoint has its own audience. The shell’s `hosts.json`
-publishes the issuer and the public identifiers of the OAuth clients.
+publishes each host’s issuer and public OAuth client ID, with a shared issuer as a fallback.
 
 With host token exchange enabled, the PWA submits a PKCE authorization code or
 refresh token to the selected host. The exchange route requires JSON and grants
@@ -253,9 +253,13 @@ token expires. tsidp refresh tokens last 30 days from issuance, and successful
 rotation issues a fresh token with a new lifetime. The relay can see both tokens
 and transcripts or replace the served app. [tsidp token lifetimes](https://github.com/tailscale/tsidp/blob/v0.0.21/server/token.go)
 
-Keep the relay, its asset publisher,
-the issuer, and the browser profile trusted. Keep credentials out of logs, URLs, and
-shared web caches. The provider should issue short-lived tokens. A live transcript
+With a shared Tailscale Service, either approved relay can serve scripts under the same
+origin and proxy both hosts. Compromise of either relay can expose both hosts’ browser
+tokens, messages and transcripts, even when the relays use different issuers. The tagged
+Service identities and tailnet grants control network access. Keep both relays, their asset
+publishers, each issuer and the browser profile trusted. Each backend retains its issuer
+credentials and enforces its own audience and project grants. Keep credentials out of logs,
+URLs and shared web caches. The provider should issue short-lived tokens. A live transcript
 stream closes on token expiry.
 
 `GET /api/telemetry` applies the same project grants as other read routes. It exposes usage
@@ -282,6 +286,9 @@ The relay publishes only the built shell, public release metadata and host manif
 Diagnostics use unauthenticated probes unless an operator provides a short-lived token
 at a hidden prompt for a two-host test. That token goes only to the planned HTTPS
 origin and probes do not follow redirects.
+
+The web start response can give an operator the previous lead's session ID so
+the app waits for a replacement. Transcript access still requires authorization.
 
 An operator can instruct the entry agent and workers in their granted projects, and so can
 run commands as the host user. They can start a registered project only with its saved

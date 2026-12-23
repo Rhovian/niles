@@ -73,16 +73,17 @@ def keys(value, required, optional=()):
 class Plan:
     def __init__(self, path):
         data = json.loads(path.read_bytes(), object_pairs_hook=unique_object)
-        keys(data, ("version", "origin", "issuer", "exchange", "hosts"), ("backend", "relay", "tsidp"))
+        keys(data, ("version", "origin", "exchange", "hosts"), ("issuer", "backend", "relay", "tsidp"))
         self.version = data["version"]
         require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", self.version),
                 "version must be a published release without the v prefix")
         require(tuple(map(int, self.version.split("-")[0].split("."))) >= (1, 16, 0),
                 "token-based setup needs Niles 1.16.0 or later")
         self.origin = data["origin"]
-        self.issuer = data["issuer"]
+        self.default_issuer = data.get("issuer")
         https(self.origin, origin=True)
-        https(self.issuer)
+        if "issuer" in data:
+            https(self.default_issuer)
         self.exchange = data["exchange"]
         self.tsidp = data.get("tsidp", False)
         require(type(self.exchange) is bool and type(self.tsidp) is bool, "exchange and tsidp must be booleans")
@@ -92,23 +93,30 @@ class Plan:
         upstreams = set()
         clients = set()
         for host in data["hosts"]:
-            keys(host, ("id", "name", "client_id", "bind"), ("port",))
+            keys(host, ("id", "name", "client_id", "bind"), ("port", "issuer", "token_origin"))
             host_id = host["id"]
-            client = host["client_id"]
+            issuer = host.get("issuer", self.default_issuer)
+            require(issuer is not None, f"set an issuer for host {host_id or 'direct'}")
+            https(issuer)
+            client = host["client_id"].strip()
+            if "token_origin" in host:
+                require(not self.exchange, "token_origin is only used for browser exchange")
+                https(host["token_origin"], origin=True)
             require(host_id == "" or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", host_id),
                     "invalid host ID")
-            require(host_id.lower() not in route_ids and host["name"].strip() and client.strip(),
+            require(host_id.lower() not in route_ids and host["name"].strip() and client,
                     "duplicate host ID or empty host name or client ID")
             bind = ipaddress.IPv4Address(host["bind"])
             require(bind in ipaddress.IPv4Network("100.64.0.0/10"), "host bind must be a Tailscale IPv4 address")
             port = host.get("port", 8765)
             require(type(port) is int and 0 < port < 65536, "invalid backend port")
             require((bind, port) not in upstreams, "duplicate backend address")
-            require(not self.exchange or client not in clients, "host exchange needs distinct client IDs")
+            require(not self.exchange or (issuer, client) not in clients,
+                    "host exchange needs distinct client IDs within an issuer")
             upstreams.add((bind, port))
-            clients.add(client)
+            clients.add((issuer, client))
             route_ids.add(host_id.lower())
-            self.hosts[host_id] = {**host, "port": port}
+            self.hosts[host_id] = {**host, "issuer": issuer, "client_id": client, "port": port}
         require(self.hosts and ("" not in self.hosts or len(self.hosts) == 1),
                 "an empty ID is only valid for a single direct host")
         self.backend = data.get("backend")
@@ -138,12 +146,24 @@ class Plan:
                 require(not self.tsidp or re.fullmatch(r"[0-9]+", subject), "tsidp subject must be a decimal user ID")
                 require((subject, project) not in scopes, "multiple proposed grants for the same subject and project")
                 scopes.add((subject, project))
+        self.service = None
         if self.relay is not None:
             keys(self.relay, ("caddy",),
-                 ("port", "previous_binary", "previous_web", "previous_caddyfile", "service", "service_path"))
+                 ("port", "previous_binary", "previous_web", "previous_caddyfile", "service", "service_path",
+                  "tailscale_service", "tailscale_socket"))
             port = self.relay.get("port", 8080)
             require(type(port) is int and 0 < port < 65536, "invalid Caddy port")
             self.relay = {**self.relay, "caddy": str(absolute(self.relay["caddy"])), "port": port}
+            if "tailscale_socket" in self.relay:
+                absolute(self.relay["tailscale_socket"])
+            if "tailscale_service" in self.relay:
+                service = self.relay["tailscale_service"]
+                require(isinstance(service, str) and re.fullmatch(r"svc:[a-z0-9][a-z0-9-]*", service),
+                        "use a Tailscale Service name such as svc:niles-remote")
+                require(self.origin.startswith(f"https://{service[4:]}.") and urlsplit(self.origin).port is None,
+                        "use the Tailscale Service HTTPS origin on port 443")
+                require(self.backend is not None, "include the local backend in a Service relay plan")
+                self.service = service
         for local in (self.backend, self.relay):
             if local is not None:
                 for key in ("previous_binary", "previous_web", "previous_caddyfile"):
@@ -151,8 +171,15 @@ class Plan:
                         absolute(local[key])
 
     def manifest(self):
-        return {"issuer": self.issuer, "host_token_exchange": self.exchange,
-                "hosts": [{key: host[key] for key in ("id", "name", "client_id")} for host in self.hosts.values()]}
+        return {**({"issuer": self.default_issuer} if self.default_issuer else {}), "host_token_exchange": self.exchange,
+                "hosts": [{key: host[key] for key in ("id", "name", "client_id", "issuer")
+                           if key != "issuer" or host[key] != self.default_issuer} for host in self.hosts.values()]}
+
+    def local_relay(self):
+        return f'http://127.0.0.1:{self.relay["port"]}'
+
+    def peer(self, host_id):
+        return self.service is not None and host_id != self.backend["id"]
 
     def resource(self, host_id):
         prefix = f"/h/{host_id}" if host_id else ""
@@ -176,28 +203,37 @@ def request(url, *, headers=None):
     except HTTPError as error:
         response = error
     except URLError as error:
-        category = "connection"
         if isinstance(error.reason, ssl.SSLError):
-            category = "TLS"
-        elif isinstance(error.reason, socket.gaierror):
+            raise SetupError("TLS failed; check the hostname, issuer listener and trust store") from None
+        category = "connection"
+        if isinstance(error.reason, socket.gaierror):
             category = "DNS"
         raise Unavailable(f"{category} unavailable from this device; check network, hostname and trust") from None
-    except (ssl.SSLError, TimeoutError):
-        raise Unavailable("TLS or connection timed out from this device") from None
+    except (ConnectionError, TimeoutError):
+        raise Unavailable("connection lost or timed out from this device") from None
     with response:
         try:
             return response.status, response.headers, response.read(2 * 1024 * 1024)
-        except (TimeoutError, HTTPException):
-            raise Unavailable("HTTPS response incomplete or timed out from this device") from None
+        except (ConnectionError, TimeoutError, HTTPException):
+            raise Unavailable("HTTP response incomplete or timed out from this device") from None
 
 
-def discovery(plan):
-    code, headers, body = request(plan.issuer.rstrip("/") + "/.well-known/openid-configuration",
+def issuer_checks(plan):
+    for issuer in dict.fromkeys(host["issuer"] for host in plan.hosts.values()):
+        peer = plan.service is not None and issuer != plan.hosts[plan.backend["id"]]["issuer"]
+        yield f"issuer {issuer} discovery", lambda issuer=issuer: discovery(plan, issuer), peer
+
+
+def discovery(plan, issuer):
+    code, headers, body = request(issuer.rstrip("/") + "/.well-known/openid-configuration",
                                   headers={"Origin": plan.origin})
+    if code in (502, 503, 504):
+        raise Unavailable(f"issuer discovery returned HTTP {code}; check the issuer listener")
     require(code == 200, f"issuer discovery returned HTTP {code}; check the exact issuer URL")
     doc = json.loads(body)
-    require(doc.get("issuer") == plan.issuer, "issuer discovery does not match the planned issuer")
-    require(https(plan.issuer) == plan.origin
+    require(doc.get("issuer") == issuer, "issuer discovery does not match the planned issuer")
+    issuer_origin = https(issuer)
+    require(issuer_origin == plan.origin
             or headers.get("Access-Control-Allow-Origin") in ("*", plan.origin),
             "issuer discovery CORS excludes the PWA origin")
     endpoints = ["authorization_endpoint", "token_endpoint",
@@ -213,9 +249,17 @@ def discovery(plan):
             require(methods is None or "client_secret_post" in methods,
                     f"issuer {endpoint} endpoint does not advertise client_secret_post")
     if not plan.exchange:
+        token_origin = https(doc["token_endpoint"], query=True)
+        for host in plan.hosts.values():
+            if host["issuer"] == issuer and (plan.service or "token_origin" in host):
+                require(token_origin == host.get("token_origin", issuer_origin),
+                        f"set token_origin to {token_origin} for {host['name']}")
         code, _, body = request(doc["jwks_uri"])
+        if code in (502, 503, 504):
+            raise Unavailable(f"issuer JWKS returned HTTP {code}; check the issuer listener")
         require(code == 200 and json.loads(body).get("keys"), "issuer JWKS unavailable or empty")
-    return sorted({https(plan.issuer), https(doc["token_endpoint"], query=True)})
+        return {token_origin}
+    return set() if plan.service else {https(doc["token_endpoint"], query=True)}
 
 
 def binary_version(binary, version):
@@ -242,8 +286,11 @@ def denied(url, host_id=None):
 
 
 def proxy_checks(plan):
+    base = plan.local_relay() if plan.service else plan.origin
+    ingress = "local relay" if plan.service else "HTTPS"
+
     def proxy_request(path):
-        response = request(plan.origin + path)
+        response = request(base + path)
         if response[0] in (502, 503, 504):
             raise Unavailable(f"proxy returned HTTP {response[0]}; check Serve and Caddy")
         return response
@@ -269,10 +316,18 @@ def proxy_checks(plan):
         code, _, _ = proxy_request(f"/h/{unknown}/api/projects")
         require(code == 404, f"unknown host route returned HTTP {code}; check Caddy fallback")
 
-    yield "HTTPS PWA shell and release", shell
-    yield "HTTPS host manifest", manifest
-    yield "HTTPS unknown host", unknown_route
+    def route(host_id):
+        path = plan.resource(host_id).removeprefix(plan.origin)
+        try:
+            denied(base + path + "/projects", host_id)
+        except Unavailable:
+            if plan.peer(host_id):
+                denied(f"http://{plan.upstream(host_id)}/api/projects")
+                raise SetupError("proxy could not reach a backend that answered directly") from None
+            raise
+
+    yield f"{ingress} PWA shell and release", shell, False
+    yield f"{ingress} host manifest", manifest, False
+    yield f"{ingress} unknown host", unknown_route, False
     for host_id in plan.hosts:
-        yield f"HTTPS route {host_id or 'direct'} (missing bearer)", (
-            lambda host_id=host_id: denied(plan.resource(host_id) + "/projects", host_id)
-        )
+        yield f"{ingress} route {host_id or 'direct'} (missing bearer)", lambda host_id=host_id: route(host_id), plan.peer(host_id)

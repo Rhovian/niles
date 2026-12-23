@@ -15,6 +15,8 @@ the first output line. For an import this directory ends in `/@skill`. The helpe
 is `$skill_dir/remote_setup.py` and this guide is `$skill_dir/terminal.md`.
 For a local checkout, set `skill_dir` to its absolute `skills/remote-setup` path.
 
+For two relays at one HTTPS origin, follow the [Tailscale Service guide](failover.md).
+
 ## Prerequisites
 
 - Rust and system OpenSSL development files to build the published crate with
@@ -80,6 +82,7 @@ apply. For a backend, set `backend.id` to that machine's host ID.
 }
 ```
 
+Each host may set its own `issuer`. An entry that omits `issuer` uses the top-level value.
 Keep existing route IDs and pick lowercase IDs for new hosts. Backend entries can
 specify a TCP `port` (default 8765).
 The relay's optional `port` controls its loopback Caddy listener (default 8080).
@@ -200,7 +203,8 @@ resource audiences.
 
 ## Enroll another host
 
-Reuse the relay's current release, issuer and PWA origin. Pick a new named route ID and
+Reuse the relay's current release and PWA origin. Preserve each existing host's issuer.
+Pick a new named route ID and
 derive its resource as `https://<relay>/h/<id>/api`. If the live app uses an empty ID,
 first schedule a migration of its existing host to a named route and new audience, then
 verify sign-in there. Enroll against the managed relay state created by `apply`.

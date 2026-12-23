@@ -93,7 +93,7 @@ impl Session {
             },
         };
         Self {
-            id: session_id(record),
+            id: session_id(&record.project, &record.meta.id),
             project: record.project.clone(),
             agent: Agent {
                 model: record.meta.model.clone(),
@@ -106,8 +106,8 @@ impl Session {
     }
 }
 
-fn session_id(record: &ForegroundSession) -> String {
-    format!("{}:{}", record.project, record.meta.id)
+fn session_id(project: &str, id: &str) -> String {
+    format!("{project}:{id}")
 }
 
 pub(crate) async fn run(port: u16) -> Result<()> {

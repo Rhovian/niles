@@ -1,4 +1,4 @@
-import { type Project, isReadableWorker, startProject, stopProject, closeWorker } from './api';
+import { type Project, isReadableWorker, stopProject, closeWorker } from './api';
 import { useState } from 'preact/hooks';
 
 const stateGlyphs = { working: '●', starting: '◌', idle: '○', waiting: '⚠', live: '●' } as const;
@@ -6,8 +6,9 @@ function StateIcon({ state = 'live', id }: { state?: keyof typeof stateGlyphs; i
   return <span id={id} class={`agent-state state-${state}`} role="img" aria-label={state} title={state}><span aria-hidden="true">{stateGlyphs[state]}</span><span class="sr-only">{state}</span></span>;
 }
 const liveStates = new Set<Project['state']>(['running', 'starting', 'waiting']);
-export function Navigation({ projects, selected, openProject, openWorker, refresh, help, prefix = '' }: {
-  prefix?: string; projects: Project[]; selected?: string; openProject: (name: string) => void; openWorker: (project: string, id: string) => void; refresh: () => void; help?: () => void;
+export function Navigation({ projects, selected, openProject, openWorker, refresh, opening, prefix = '' }: {
+  prefix?: string; projects: Project[]; selected?: string; openProject: (project: Project) => void; openWorker: (project: string, id: string) => void; refresh: () => void;
+  opening?: { project?: string; hasLead: (project: Project) => boolean };
 }) {
   const [expanded, setExpanded] = useState<string>();
   const [expandedWorker, setExpandedWorker] = useState<string>();
@@ -33,11 +34,10 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
       {expanded === project.name && <div class="project-details" id={`project-${encodeURIComponent(JSON.stringify([prefix, project.name]))}`}>
         {project.session_error && <p role="alert">Lead: {project.session_error}</p>}
         {!liveStates.has(project.state) && <p class="badge">{project.state}</p>}
-        <button onClick={() => openProject(project.name)}>Open {project.name} lead chat</button>
-        {project.state !== 'missing' && <button disabled={pending} onClick={() => {
-          if (project.state === 'not running') void act(() => startProject(project.name, prefix));
-          else if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project.name, prefix));
-        }}>{project.state === 'not running' ? 'Start' : 'Stop'} {project.name}</button>}
+        <button disabled={pending || Boolean(opening && !opening.hasLead(project))} onClick={() => openProject(project)}>Open {project.name} lead chat</button>
+        {liveStates.has(project.state) && <button disabled={pending || opening?.project === project.name} onClick={() => {
+          if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project.name, prefix));
+        }}>Stop {project.name}</button>}
         {project.workers.map(worker => 'error' in worker && <p key={worker.id} role="alert">{worker.id}: {worker.error}</p>)}
         {[...new Set(project.workers.filter(isReadableWorker).map(worker => worker.skill))].sort().map(skill => {
           const workers = project.workers.filter(isReadableWorker).filter(worker => worker.skill === skill);
@@ -65,6 +65,5 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
         })}
       </div>}
     </section>)}
-    {help && <button onClick={help}>Help</button>}
   </nav>;
 }

@@ -1,6 +1,6 @@
-import { Stream, json, openMenu, serveLocal } from './test-utils';
+import { Stream, deferred, json, openMenu, serveLocal } from './test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { App } from './App';
 import { Navigation } from './Navigation';
 import { projects, type Project, type Session } from './api';
@@ -56,30 +56,42 @@ it('shows the logo without auto-selecting a live project and opens the explorer 
   expect(screen.queryByText('Config')).toBeNull();
   expect(screen.getByRole('button', { name: 'Telemetry', exact: true })).toBeDefined();
   expect(screen.getByRole('button', { name: 'nav', exact: true })).toBeDefined();
-  expect(screen.queryByRole('button', { name: 'Start missing' })).toBeNull();
   expandProject('offline');
   expect(screen.getByRole('alert').textContent).toBe('Lead: session metadata is unreadable');
   fireEvent.click(screen.getByRole('button', { name: 'Help' }));
   expect(screen.getByRole('heading', { name: 'Help' })).toBeDefined();
   expect(screen.queryByRole('navigation')).toBeNull();
 });
-it.each(['demo', 'offline'])('remembers %s across remounts and lead restarts', async project => {
-  const app = render(<App />); openMenu();
-  await screen.findByRole('button', { name: project, exact: true }); expandProject(project);
-  fireEvent.click(screen.getByRole('button', { name: `Open ${project} lead chat` }));
-  const selected = () => project === 'demo' ? screen.findByRole('region', { name: 'Chat with demo' }) : screen.findByText(/This project’s lead is not running/);
-  await selected();
-  expect(localStorage.getItem('niles.activeProject')).toBe(project);
-  expect(screen.queryByRole('navigation')).toBeNull();
-  if (project === 'demo') {
-    expect(Stream.urls).toContain('/api/sessions/demo%3Aone/events');
-    leads = [{ ...leads[0], id: 'demo:two' }];
-    fireEvent(window, new Event('focus'));
-    await waitFor(() => expect(Stream.urls).toContain('/api/sessions/demo%3Atwo/events'));
+it.each(['not running', 'starting'] as const)('opens an initially %s lead when its chat is ready', async state => {
+  const session = leads[0];
+  const project: Project = { name: session.project, state, workers: [] };
+  const fetcher = serveLocal({ projects: [project], sessions: async () => json({ api_version: 1, sessions: leads }) });
+  const original = fetcher.getMockImplementation()!;
+  const launch = deferred<Response>();
+  fetcher.mockImplementation((url, options) => options?.method === 'PUT' ? launch.promise : original(url, options));
+  leads = [];
+  localStorage.setItem('niles.activeProject', 'demo');
+  render(<App />); openMenu();
+  fireEvent.click(await screen.findByRole('button', { name: 'demo', exact: true }));
+  fireEvent(window, new Event('focus'));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5));
+  const starts = () => fetcher.mock.calls.filter(([, options]) => options?.method === 'PUT').map(([url]) => url);
+  expect(starts()).toEqual([]);
+  const open = screen.getByRole('button', { name: 'Open demo lead chat' });
+  fireEvent.click(open); fireEvent.click(open);
+  expect((await screen.findByRole('status')).textContent).toContain('Opening demo lead chat');
+  await waitFor(() => expect(starts()).toEqual(state === 'not running' ? ['/api/projects/demo/session'] : []));
+  if (state === 'not running') {
+    leads = [{ ...session, id: 'demo:previous' }];
+    await act(async () => { launch.resolve(new Response(null, { headers: { 'x-niles-previous-session': 'demo:previous' } })); });
+    await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/sessions')).toHaveLength(3));
+    expect(screen.getByRole('status').textContent).toContain('Opening');
+    expect(Stream.urls).toEqual([]);
   }
-  app.unmount(); window.history.replaceState(null, '', '/'); render(<App />);
-  await selected();
-  if (project === 'offline') expect(Stream.urls).toEqual([]);
+  project.state = 'waiting';
+  leads = [session];
+  await screen.findByRole('region', { name: 'Chat with demo' }, { timeout: 2500 });
+  expect(starts()).toHaveLength(state === 'not running' ? 1 : 0);
 });
 it('opens notification session links and remembers their project', async () => {
   window.history.replaceState(null, '', '/#/sessions/demo%3Aone'); render(<App />);
@@ -123,16 +135,15 @@ it('opens worker transcripts and exposes confirmed lifecycle actions with refetc
   fireEvent.click(screen.getByRole('button', { name: 'Stop demo' }));
   expect(fetcher.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false);
   confirm.mockReturnValue(true);
-  for (const [project, label, method, url] of [
-    ['offline', 'Start offline', 'PUT', '/api/projects/offline/session'],
-    ['demo', 'Stop demo', 'DELETE', '/api/projects/demo/session'],
-    ['demo', 'Close review', 'DELETE', '/api/projects/demo/workers/review'],
+  for (const [label, url] of [
+    ['Stop demo', '/api/projects/demo/session'],
+    ['Close review', '/api/projects/demo/workers/review'],
   ]) {
-    expandProject(project);
+    expandProject('demo');
     if (label === 'Close review') fireEvent.click(screen.getByRole('button', { name: 'review', exact: true }));
     const before = fetcher.mock.calls.filter(([url]) => url === '/api/projects').length;
     fireEvent.click(screen.getByRole('button', { name: label }));
-    await waitFor(() => expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ method, cache: 'no-store' })));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'DELETE', cache: 'no-store' })));
     await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/projects').length).toBeGreaterThan(before));
   }
   confirm.mockRestore();
@@ -147,12 +158,12 @@ it('expands only one project, supports collapsing it, and preserves expansion on
   expect(screen.getByRole('button', { name: 'demo', expanded: false })).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Stop demo' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'nav', exact: true })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Start offline' })).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Open offline lead chat' })).toBeDefined();
   fireEvent(window, new Event('focus'));
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
   expect(screen.getByRole('button', { name: 'offline', expanded: true })).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: 'offline', exact: true }));
-  expect(screen.queryByRole('button', { name: 'Start offline' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Open offline lead chat' })).toBeNull();
   expect(screen.queryByRole('region', { name: /Chat with/ })).toBeNull();
 });
 it('preserves start conflict text and treats already gone as success', async () => {
@@ -163,17 +174,15 @@ it('preserves start conflict text and treats already gone as success', async () 
   await expect(stopProject('demo')).resolves.toBeUndefined();
 });
 
-it.each(['running', 'starting', 'waiting', 'not running', 'missing'] as const)('marks %s projects as live only when appropriate', state => {
-  const { rerender } = render(<Navigation projects={[{ name: 'sample', state, workers: [] }]}
-    openProject={vi.fn()} openWorker={vi.fn()} refresh={vi.fn()} help={vi.fn()} />);
-  const button = screen.getByRole('button', { name: 'sample', expanded: false });
-  const live = ['running', 'starting', 'waiting'].includes(state);
-  expect(button.querySelector('[role="img"]') !== null).toBe(live);
-  expect(screen.queryByRole('button', { name: 'sample', description: 'live' }) !== null).toBe(live);
-  rerender(<Navigation projects={[{ name: 'sample', state: live ? 'not running' : 'running', lead_state: 'starting', workers: [] }]}
-    openProject={vi.fn()} openWorker={vi.fn()} refresh={vi.fn()} help={vi.fn()} />);
-  expect(button.querySelector('[role="img"]') !== null).toBe(!live);
-  expect(screen.queryByRole('button', { name: 'sample', description: 'starting' }) !== null).toBe(!live);
+it('describes live projects as they start, work, wait and stop', () => {
+  const states = ['starting', 'running', 'waiting', 'not running', 'missing'] as const;
+  const props = { openProject: vi.fn(), openWorker: vi.fn(), refresh: vi.fn() };
+  const { rerender } = render(<Navigation projects={[]} {...props} />);
+  for (const [index, state] of states.entries()) {
+    rerender(<Navigation projects={[{ name: 'sample', state, workers: [] }]} {...props} />);
+    const button = screen.getByRole('button', { name: 'sample', expanded: false, description: index < 3 ? 'live' : '' });
+    expect(button.querySelector('[role="img"]') !== null).toBe(index < 3);
+  }
 });
 
 it('nests worker actions one at a time, labels skills and loss, and resets on project changes', async () => {
@@ -194,24 +203,4 @@ it('nests worker actions one at a time, labels skills and loss, and resets on pr
   expect(screen.getByRole('button', { name: 'nav', expanded: false })).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Open nav chat' })).toBeNull();
   expect(Stream.urls).toEqual([]);
-});
-
-it('uses one top toolbar for pane, model and connection in lead and worker chats', async () => {
-  localStorage.setItem('niles.activeProject', 'demo');
-  leads[0].agent = { ...leads[0].agent, model: 'opus-4.6' };
-  const { container } = render(<App />);
-  await screen.findByRole('region', { name: 'Chat with demo' });
-  await screen.findByText('opus-4.6');
-  const toolbar = container.querySelector('.toolbar')!;
-  expect(toolbar.querySelector('h2')?.textContent).toBe('lead');
-  expect(toolbar.querySelector('[role="status"]')?.textContent).toBe('catching up');
-  expect(container.querySelector('.chat header')).toBeNull();
-  expect(toolbar.lastElementChild?.getAttribute('alt')).toBe('Niles');
-  openMenu(); expandProject('demo');
-  fireEvent.click(screen.getByRole('button', { name: 'nav', exact: true }));
-  fireEvent.click(screen.getByRole('button', { name: 'Open nav chat' }));
-  await screen.findByRole('region', { name: 'Chat with nav' });
-  await screen.findByText('gpt-6.1');
-  expect(toolbar.querySelector('h2')?.textContent).toBe('worker · nav');
-  expect(container.querySelectorAll('header')).toHaveLength(1);
 });

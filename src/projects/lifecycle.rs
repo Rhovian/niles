@@ -1,7 +1,7 @@
 use super::registry;
 use crate::{mux, theme::Theme};
 #[cfg(feature = "remote")]
-use crate::{worker, workspace_manifest};
+use crate::{session, worker, workspace_manifest};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use std::{
@@ -11,7 +11,7 @@ use std::{
 
 #[cfg(feature = "remote")]
 pub(crate) enum Start {
-    Running,
+    Running { previous_lead: Option<String> },
     Unregistered,
     Conflict(&'static str),
 }
@@ -49,10 +49,11 @@ pub(crate) fn start(name: &str) -> Result<Start> {
         ));
     }
     if entry.has_live_session()? {
-        return Ok(Start::Running);
+        return Ok(Start::Running { previous_lead: None });
     }
+    let previous_lead = session::latest_lead(&entry.path)?.map(|meta| meta.id);
     start_entry(&entry, mux::LeadStart::Unattended, &Theme::load()?)?;
-    Ok(Start::Running)
+    Ok(Start::Running { previous_lead })
 }
 
 pub(super) fn start_entry(

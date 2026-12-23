@@ -15,7 +15,7 @@ from pathlib import Path
 from release import caddyfile, stage_release
 from services import Service
 from setup_common import (
-    SetupError, Unavailable, absolute, denied, discovery, json_bytes, proxy_checks,
+    SetupError, Unavailable, absolute, denied, https, issuer_checks, json_bytes, proxy_checks,
     require, run, shell_release,
 )
 
@@ -54,11 +54,21 @@ def check_serve(plan):
     target = plan.origin.removeprefix("https://")
     if ":" not in target:
         target += ":443"
-    expected = f'http://127.0.0.1:{plan.relay["port"]}'
-    serve = json.loads(run("tailscale", "serve", "status", "--json", timeout=10))
-    handler = serve.get("Web", {}).get(target, {}).get("Handlers", {}).get("/", {})
-    require(handler.get("Proxy") == expected,
+    expected = plan.local_relay()
+    socket = plan.relay.get("tailscale_socket")
+    cli = ("tailscale", f"--socket={socket}") if socket else ("tailscale",)
+    serve = json.loads(run(*cli, "serve", "status", "--json", timeout=10))
+    # Tailscale v1.96.2 stores Service handlers under Services[svc:name].
+    # https://github.com/tailscale/tailscale/blob/v1.96.2/ipn/serve.go
+    config = serve
+    if plan.service:
+        config = serve.get("Services", {}).get(plan.service, {})
+        require(config.get("TCP", {}).get("443", {}).get("HTTPS") is True,
+                f"configure {plan.service} to serve HTTPS on port 443")
+    handlers = config.get("Web", {}).get(target, {}).get("Handlers", {})
+    require(handlers.get("/", {}).get("Proxy") == expected,
             f"Serve HTTPS root must forward to {expected}; inspect existing mounts before adding it")
+    require(not plan.service or set(handlers) == {"/"}, "use only the root mount for the Remote Service")
     require(not serve.get("AllowFunnel", {}).get(target), "disable Funnel on the PWA HTTPS listener")
 
 
@@ -85,7 +95,12 @@ class Deployment:
 
     def prepare(self, plan, tool, scratch):
         require(plan.backend is not None or plan.relay is not None, "plan has no local role")
-        origins = check_named("issuer discovery", lambda: discovery(plan))
+        origins = {https(host["issuer"]) for host in plan.hosts.values()}
+        origins.update(host["token_origin"] for host in plan.hosts.values() if "token_origin" in host)
+        for label, check, peer in issuer_checks(plan):
+            discovered = check_named(label, check, peer=peer)
+            if discovered is not None:
+                origins.update(discovered)
         binary, web = stage_release(self.state, plan)
         prepared = {}
         for role, settings in (("remote", plan.backend), ("caddy", plan.relay)):
@@ -101,7 +116,7 @@ class Deployment:
                         f"{service.name}: run setup with the service's HOME")
                 host = plan.hosts[settings["id"]]
                 overlay = {"web": {"bind": host["bind"], "resource": plan.resource(settings["id"])},
-                           "issuer": plan.issuer, "grants": settings["grants"]}
+                           "issuer": host["issuer"], "grants": settings["grants"]}
                 env = {}
                 if plan.exchange:
                     secret_file = absolute(settings["secret_file"])
@@ -112,7 +127,7 @@ class Deployment:
                     require(secret and not any(ord(char) < 32 for char in secret),
                             "secret_file must contain a single nonempty secret")
                     env[settings["secret_env"]] = secret
-                    overlay["introspection"] = {"issuer": plan.issuer, "client_id": host["client_id"],
+                    overlay["introspection"] = {"issuer": host["issuer"], "client_id": host["client_id"],
                                                 "client_secret_env": settings["secret_env"]}
                 args = [tool, "remote", "prepare-config", "--config", config]
                 if settings.get("legacy"):
@@ -125,7 +140,7 @@ class Deployment:
                 payload = {"binary": str(binary)}
                 address = plan.upstream(settings["id"])
                 probes = [(f"backend {host['id'] or 'direct'}", lambda: denied(
-                    f"http://{address}/api/projects"))]
+                    f"http://{address}/api/projects"), False)]
             else:
                 env = {}
                 metadata = {"hosts.json": json_bytes(plan.manifest()), "niles-release.json":
@@ -141,7 +156,7 @@ class Deployment:
                         assets.rename(bundle)
                 config = self.state / "Caddyfile"
                 candidate = scratch / "Caddyfile"
-                candidate.write_bytes(caddyfile(plan, bundle, origins))
+                candidate.write_bytes(caddyfile(plan, bundle, sorted(origins)))
                 run(settings["caddy"], "validate", "--config", candidate, "--adapter", "caddyfile", timeout=20)
                 files = {config: candidate.read_bytes()}
                 argv = [settings["caddy"], "run", "--config", config, "--adapter", "caddyfile"]
@@ -180,12 +195,12 @@ class Deployment:
                 jobs[role] = item
         if not jobs:
             for item in prepared.values():
-                for label, check in item["probes"]:
-                    check_named(label, check)
-            print("Healthy deployment already matches the plan")
+                for label, check, peer in item["probes"]:
+                    check_named(label, check, peer=peer)
+            print("Local deployment already matches the plan")
             return
         # Check every other host from the relay before changing its route table.
-        if plan.relay is not None:
+        if plan.relay is not None and not plan.service:
             local = plan.backend["id"] if plan.backend is not None else None
             for host_id in plan.hosts:
                 if host_id != local:
@@ -205,8 +220,8 @@ class Deployment:
                     service.refresh()
                     service.start()
                     await_ready(service, item["payload"]["binary"])
-                for label, check in item["probes"]:
-                    check_named(label, lambda: await_probe(check))
+                for label, check, peer in item["probes"]:
+                    check_named(label, check if peer else lambda: await_probe(check), peer=peer)
         except Exception as failure:
             print(f"Activation failed: {explain(failure)}. Restoring {backup}", flush=True)
             self.restore()
@@ -344,7 +359,7 @@ def retire_subscriptions(backup, *, restoring):
 
 
 def publication(plan):
-    return {"origin": plan.origin, "issuer": plan.issuer, "exchange": plan.exchange,
+    return {"origin": plan.origin, "exchange": plan.exchange,
             "version": plan.version, "hosts": plan.hosts}
 
 
@@ -353,9 +368,10 @@ def check_enrollment(plan, previous):
     old = previous.get("caddy", {}).get("publication")
     require(old is not None, "apply the existing relay deployment before using enroll")
     new = publication(plan)
-    require(all(new[key] == old[key] for key in ("version", "origin", "issuer", "exchange")),
-            "enrollment must reuse the deployed release, origin, issuer and exchange mode")
-    require(all(new["hosts"].get(host_id) == host for host_id, host in old["hosts"].items()),
+    require(all(new[key] == old[key] for key in ("version", "origin", "exchange")),
+            "enrollment must reuse the deployed release, origin and exchange mode")
+    require(all(new["hosts"].get(host_id) == {"issuer": old.get("issuer"), **host}
+                for host_id, host in old["hosts"].items()),
             "enrollment must preserve every existing host and route")
 
 
@@ -371,10 +387,13 @@ def await_probe(check):
         time.sleep(0.25)
 
 
-def check_named(label, check):
+def check_named(label, check, *, peer=False):
     try:
         result = check()
     except (SetupError, OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError) as error:
+        if peer and isinstance(error, Unavailable):
+            print(f"UNAVAILABLE {label}: {error}")
+            return
         raise SetupError(f"{label}: {explain(error)}") from None
     print(f"OK {label}")
     return result
