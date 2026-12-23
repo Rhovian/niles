@@ -8,7 +8,7 @@ import { selectedSession } from './notification';
 import { SignIn } from './SignIn';
 import { Telemetry } from './Telemetry';
 
-const OPEN_LEAD_TIMEOUT_MS = 60_000;
+export const OPEN_LEAD_TIMEOUT_MS = 60_000;
 const OPEN_LEAD_REFRESH_MS = 1_000;
 type OpeningLead = { host: Host; project: string; start: boolean };
 

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::{env, fs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionMeta {
@@ -72,7 +72,7 @@ pub(super) fn prepare_manager_session(
         workspace: workspace.to_path_buf(),
         brief: path,
         lead_pane: mux::backend().current_pane()?,
-        lead_launch: std::env::var_os(mux::LEAD_LAUNCH_ENV)
+        lead_launch: env::var_os(mux::LEAD_LAUNCH_ENV)
             .map(|value| {
                 value
                     .into_string()

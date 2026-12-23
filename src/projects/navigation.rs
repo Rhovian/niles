@@ -1,7 +1,7 @@
 use super::status::ForegroundSession;
 use super::{
     registry, rows,
-    windows::{LEAD_WINDOW, current_lead},
+    windows::{LEAD_WINDOW, live_lead},
 };
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
@@ -112,10 +112,10 @@ fn records(
         } else {
             None
         };
-        let lead = if windows.is_some() {
-            current_lead(&session, &entry.path)
-        } else {
-            session::latest_lead(&entry.path).map(|_| None)
+        let lead = match session::latest_lead(&entry.path) {
+            Ok(meta) if windows.is_some() => Ok(live_lead(&session, meta)?),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error),
         };
         let session_error = lead.is_err().then_some("session metadata is unreadable");
         let activity = match &lead {

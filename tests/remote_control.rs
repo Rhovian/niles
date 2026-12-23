@@ -163,21 +163,18 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
     fs::create_dir_all(session.parent().unwrap()).unwrap();
     atomic_write(&session, "{").unwrap();
     server.status("PUT", "/api/projects/api/session", "", 200);
+    assert!(
+        server
+            .status("GET", "/api/projects", "", 200)
+            .contains("session metadata is unreadable")
+    );
     let log = env.tmux_log();
-    let command = log
-        .lines()
-        .find_map(|line| line.split_once("env -u NILES_SETUP "))
-        .unwrap()
-        .1;
-    let launch_id = command
+    let launch_id = log
         .split_whitespace()
-        .next()
-        .unwrap()
-        .strip_prefix("NILES_LEAD_LAUNCH=")
-        .unwrap();
-    let command = format!("env -u NILES_SETUP {command}");
-    let mut meta = json!({"id":"test", "entry_skill":"lead", "agent":"claude", "workspace":env.root,
-        "brief":env.root.join("lead.md"), "created_at":"2026-01-01T00:00:00Z", "lead_pane":"%0"});
+        .find_map(|argument| argument.strip_prefix("NILES_LEAD_LAUNCH="))
+        .expect("the tmux lead launch must carry an identity");
+    let command =
+        format!("env -u NILES_SETUP NILES_BACKEND=tmux NILES_LEAD_LAUNCH={launch_id} niles start");
     let since = 1767225599;
     for (pane, dead, launch, command, created, expected) in [
         ("%0", 0, None, command.as_str(), since, false),
@@ -188,7 +185,8 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
         ("%0", 0, None, "niles start", since, true),
         ("%0", 0, None, "niles start", since + 2, false),
     ] {
-        meta["lead_launch"] = json!(launch);
+        let meta = json!({"id":"test", "entry_skill":"lead", "agent":"claude", "workspace":env.root,
+            "brief":env.root.join("lead.md"), "created_at":"2026-01-01T00:00:00Z", "lead_pane":"%0", "lead_launch":launch});
         atomic_write(&session, meta.to_string()).unwrap();
         atomic_write(
             marker(&env, "panes"),
@@ -202,6 +200,8 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
             "{pane} {dead} {command}: {response}"
         );
     }
+    atomic_write(marker(&env, "panes"), "malformed listing\n").unwrap();
+    server.status("GET", "/api/projects", "", 500);
     assert!(log.contains("start --keep-skills"), "{log}");
     assert!(log.contains("env -u NILES_SETUP"));
     assert!(!log.contains("--setup"));

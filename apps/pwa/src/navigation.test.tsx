@@ -1,7 +1,7 @@
 import { Stream, deferred, json, openMenu, serveLocal } from './test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
-import { App } from './App';
+import { App, OPEN_LEAD_TIMEOUT_MS } from './App';
 import { Navigation } from './Navigation';
 import { projects, type Project, type Session } from './api';
 
@@ -84,7 +84,7 @@ it.each(['not running', 'starting'] as const)('opens an initially %s lead when i
   if (state === 'not running') {
     launch.resolve(new Response(null));
   } else {
-    const timeout = timers.mock.calls.find(([, delay]) => delay === 60_000)![0];
+    const timeout = timers.mock.calls.find(([, delay]) => delay === OPEN_LEAD_TIMEOUT_MS)![0];
     await act(async () => { if (typeof timeout === 'function') timeout(); });
     await screen.findByText(/did not become available/);
   }

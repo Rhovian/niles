@@ -1,8 +1,8 @@
 use crate::{
     agent_window,
     mux::{
-        self, Backend, CursorPosition, Highlight, LeadStart, SessionName, Target, TargetState,
-        Window, WindowTarget, WorkerStart, send,
+        self, Backend, CursorPosition, Highlight, LeadStart, PaneLaunch, SessionName, Target,
+        TargetState, Window, WindowTarget, WorkerStart, send,
     },
     store::{self, Scope},
     theme::Theme,
@@ -121,27 +121,19 @@ impl Backend for Herdr {
 
     fn lead_running(&self, session: &SessionName) -> Result<bool> {
         let target = WindowTarget::new(session.clone(), "niles")?;
-        match self.layout()?.find(&target) {
-            Some(m) => Ok(!m.pane.process(self)?.exited()),
-            None => Ok(false),
-        }
+        Ok(self.live_pane(&target, None)?.is_some())
     }
 
-    fn lead_matches(
-        &self,
-        target: &WindowTarget,
-        meta: &crate::session::SessionMeta,
-    ) -> Result<bool> {
-        let Some(id) = meta
-            .lead_pane
-            .as_deref()
-            .and_then(|id| id.strip_prefix(&self.namespace))
-        else {
-            return Ok(false);
-        };
+    fn live_pane(&self, target: &WindowTarget, id: Option<&str>) -> Result<Option<PaneLaunch>> {
         match self.layout()?.find(target) {
-            Some(m) if m.pane.terminal_id == id => Ok(!m.pane.process(self)?.exited()),
-            _ => Ok(false),
+            Some(m)
+                if id.is_none_or(|id| {
+                    id.strip_prefix(&self.namespace) == Some(m.pane.terminal_id.as_str())
+                }) =>
+            {
+                Ok((!m.pane.process(self)?.exited()).then_some(PaneLaunch::Stable))
+            }
+            _ => Ok(None),
         }
     }
 

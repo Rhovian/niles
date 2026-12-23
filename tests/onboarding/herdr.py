@@ -1,6 +1,7 @@
 """Drive the CLI against a private protocol-22 socket without launching any agents."""
 import base64
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -190,6 +191,19 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
         threading.Thread(target=server.serve_forever, daemon=True).start()
     run(*sys.argv[2:])
     other_home = run("status", "home", HERDR_SOCKET_PATH=socket + "2")
+    workspace = Path.cwd()
+    session = Path.home() / ".niles/state" / sha256(os.fsencode(workspace)).hexdigest() / "@state/sessions/lead/session.json"
+    session.parent.mkdir(parents=True)
+    terminal = panes[lead]["terminal_id"]
+    session.write_text(json.dumps(dict(id="lead", entry_skill="solo", agent="claude",
+        created_at="2026-01-01T00:00:00Z", workspace=str(workspace), brief=str(session.with_name("lead.md")),
+        lead_pane=f"herdr://{sha256(os.fsencode(socket)).hexdigest()}/{terminal}")))
+    assert "1 agents" in run("status", "home")
+    assert run("status", "home", HERDR_SOCKET_PATH=socket + "2") == other_home
+    panes[lead]["terminal_id"] = "replacement"
+    assert run("status", "home") == other_home
+    panes[lead]["terminal_id"] = terminal
+    session.unlink()
     run("spawn", "--skill", "worker", "--agent", "claude:sonnet:high", "a", "task")
     log = next(Path.home().glob(".niles/state/**/worker/a/status.log"))
     workers = log.parents[1]
