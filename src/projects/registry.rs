@@ -70,7 +70,7 @@ impl Entry {
                     }
                 }
                 Err(error) if relevant(server) => unavailable = Some(error),
-                _ => {}
+                Ok(_) | Err(_) => continue,
             }
         }
         match unavailable {
