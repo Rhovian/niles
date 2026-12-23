@@ -1,7 +1,7 @@
 use super::archive::{archive_worker_dir, save_final_pane};
 use super::meta::{WorkerMeta, meta_path, read_meta_if_exists};
-use super::resolve::{no_live_worker_message, resolve_worker_if_exists};
-use super::validation::validate_task_label;
+use super::resolve::{action_window, no_live_worker_message};
+use super::validation::{validate_id, validate_task_label};
 use super::worktree;
 use crate::commands::Output;
 use crate::mux::{self, TargetState, WindowTarget};
@@ -191,21 +191,78 @@ fn print_group_close_success(outcome: &WorkerCloseOutcome, output: &mut Output<'
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Lookup {
+    Local,
+    Owned,
+}
+
 fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
-    let project = util::current_dir_utf8()?;
-    let _project_lock = Scope::Project(&project).reserve()?;
-    let _worker_lock = Scope::Worker(&project, id).reserve()?;
-    let worker_dir = resolve_worker_if_exists(id)?.with_context(|| no_live_worker_message(id))?;
-    let meta = read_meta_if_exists(&worker_dir)?.with_context(|| no_live_worker_message(id))?;
-    mux::local_name(&meta.window)?;
+    close_at(&util::current_dir_utf8()?, id, Lookup::Local)?
+        .with_context(|| no_live_worker_message(id))
+}
+
+pub(crate) fn close_owned_worker(project: &Utf8Path, id: &str) -> Result<Option<String>> {
+    if validate_id(id).is_err() {
+        return Ok(None);
+    }
+    let Some(outcome) = close_at(project, id, Lookup::Owned)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    print_single_close_outcome(
+        &outcome,
+        &mut Output {
+            out: &mut bytes,
+            err: &mut std::io::stderr(),
+        },
+    )?;
+    Ok(Some(
+        String::from_utf8(bytes)?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    ))
+}
+
+fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<WorkerCloseOutcome>> {
+    validate_id(id)?;
+    let _project_lock = Scope::Project(project).reserve()?;
+    let _worker_lock = Scope::Worker(project, id).reserve()?;
+    let Some(worker_dir) = store::worker_location(project, id)? else {
+        return Ok(None);
+    };
+    let Some(meta) = read_meta_if_exists(&worker_dir)? else {
+        return Ok(None);
+    };
+    let (server, state, target) = match lookup {
+        Lookup::Owned => {
+            let (server, state, target) =
+                action_window(&meta, project, id).context(mux::OwnershipError::Unavailable)?;
+            if let TargetState::Unknown { error } = &state {
+                return Err(anyhow::anyhow!("worker {id}: {error}")
+                    .context(mux::OwnershipError::Unavailable));
+            }
+            (server, state, target)
+        }
+        Lookup::Local => {
+            let server = mux::backend();
+            let target = meta.local_window()?;
+            (
+                server,
+                server.target_state(&target, &meta.project, id)?,
+                target,
+            )
+        }
+    };
     let tree = meta
         .tree
         .as_deref()
         .map(|tree| Scope::Tree(tree).reserve().map(|lock| (tree, lock)))
         .transpose()?;
-    let (window, capture) = close_window(&meta, &worker_dir)?;
+    let (window, capture) = close_window(server, state, target, &meta, &worker_dir, lookup)?;
     let finished_at = Utc::now();
-    let archive_dir = archive_worker_dir(&project, id, &worker_dir, finished_at)?;
+    let archive_dir = archive_worker_dir(project, id, &worker_dir, finished_at)?;
     let pane = capture.and_then(|text| save_final_pane(&archive_dir, text));
     let tree = match tree {
         Some(_)
@@ -218,28 +275,35 @@ fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
             .with_context(|| format!("worker {id} closed but the tree was not retired"))?,
         None => None,
     };
-    Ok(WorkerCloseOutcome {
+    Ok(Some(WorkerCloseOutcome {
         id: id.to_owned(),
         archive_dir,
         pane,
         tree,
         window,
-    })
+    }))
 }
 
 fn close_window(
+    server: &dyn mux::Backend,
+    state: TargetState,
+    recorded: WindowTarget,
     meta: &WorkerMeta,
     worker_dir: &Utf8Path,
+    lookup: Lookup,
 ) -> Result<(WindowCloseOutcome, Result<String>)> {
     let id = &meta.id;
     let status = wake::status_log_path(worker_dir);
     let line = wake::line(WakeKind::Closed, id);
     let kill = |target, recovered_from| {
         // Include reports that arrive during capture in the locked capacity check.
-        let capture =
-            mux::backend().capture_pane(&mux::Target::window(&target), FINAL_PANE_CAPTURE_LINES);
+        let capture = server.capture_pane(&mux::Target::window(&target), FINAL_PANE_CAPTURE_LINES);
         let error = util::append_on_success(&status, &line, || {
-            mux::backend().close_worker_window(&target)
+            let error = server.close_worker_window(&target)?;
+            if let (Lookup::Owned, Some(error)) = (lookup, &error) {
+                bail!("worker {id} window was not closed: {error}");
+            }
+            Ok(error)
         })?;
         let actual = KilledWindow { target, error };
         let window = match recovered_from {
@@ -249,25 +313,17 @@ fn close_window(
         Ok((window, capture))
     };
     let mut pending = None;
-    let window = match WindowTarget::parse(&meta.window) {
-        Ok(recorded) => match mux::backend().target_state(&recorded, &meta.project, id)? {
-            TargetState::Live | TargetState::PaneExited => return kill(recorded, None),
-            TargetState::OrphanRecovered { actual } => return kill(actual, Some(recorded)),
-            TargetState::WindowDead => WindowCloseOutcome::WindowDead,
-            TargetState::LaunchPending { ticket } => {
-                ensure!(ticket.starts_with(worker_dir), "foreign launch for {id}");
-                pending = Some(ticket);
-                WindowCloseOutcome::WindowDead
-            }
-            TargetState::OrphanGone => WindowCloseOutcome::OrphanGone,
-            TargetState::Unknown { error } => WindowCloseOutcome::Unknown { error },
-        },
-        Err(err) => WindowCloseOutcome::Unknown {
-            error: format!(
-                "worker {id} metadata has invalid {} window target: {err:#}",
-                mux::backend().binary()
-            ),
-        },
+    let window = match state {
+        TargetState::Live | TargetState::PaneExited => return kill(recorded, None),
+        TargetState::OrphanRecovered { actual } => return kill(actual, Some(recorded)),
+        TargetState::WindowDead => WindowCloseOutcome::WindowDead,
+        TargetState::LaunchPending { ticket } => {
+            ensure!(ticket.starts_with(worker_dir), "foreign launch for {id}");
+            pending = Some(ticket);
+            WindowCloseOutcome::WindowDead
+        }
+        TargetState::OrphanGone => WindowCloseOutcome::OrphanGone,
+        TargetState::Unknown { error } => WindowCloseOutcome::Unknown { error },
     };
 
     util::append_on_success(&status, &line, || {

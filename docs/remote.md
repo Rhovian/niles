@@ -16,10 +16,8 @@ operators can use it from the skill cache.
 Use the [two-machine failover guide](../skills/remote-setup/failover.md) to install once at
 a shared Tailscale Service URL and reach either host with its own issuer.
 
-Use the same multiplexer backend in the host service and your local Niles sessions. Put the
-persistent choice in the service account's user config, or set `NILES_BACKEND` in the service
-environment. For an external Herdr server, set `HERDR_SOCKET_PATH` there as well.
-See [backend selection](setup.md#backend-selection).
+The service uses each existing session's recorded multiplexer and socket. Set the service account's
+default backend for new sessions in its user config. See [backend selection](setup.md#backend-selection).
 
 ### Configure tsidp
 
@@ -94,7 +92,8 @@ text is returned. Run matching web/backend releases on every host.
   `handle_path /h/<id>/*` route. Strip only `/h/<id>`, retaining `/api/...`.
 - A 502 for one host usually means its backend is asleep, stopped or unreachable. Run
   `diagnose` on the serving relay to check the local deployment and the peer route.
-- No sessions: only registered, running projects appear.
+- If a session is unavailable, check its multiplexer and socket on the host. Its project remains
+  in the list as long as your grant covers it.
 - Message 503: the session has no recorded agent pane. Push 503: run `niles remote init`, then
   restart.
 - A device stops getting notifications: a 404 or 410 from its push service removes it. Other push
@@ -102,12 +101,9 @@ text is returned. Run matching web/backend releases on every host.
 
 ## Restart, upgrade and uninstall
 
-Run `niles doctor` to see the documented user service's configured executable, whether that
-file includes `remote`, and whether the running service uses it. Older binaries that omit
-features from `--version` report `unknown`. If doctor reports a different
-running binary, first make sure the configured executable includes `remote`, then restart the
-service. For a remote-enabled binary, `niles update` preserves the feature in Cargo instructions
-and refuses to run the release updater.
+Run `niles doctor` from the service user's terminal to compare the `niles` on PATH, the service's
+configured executable, and the running executable. Doctor also checks whether the configured
+binary includes `remote`. Older binaries that omit features from `--version` report `unknown`.
 
 Restart after any config or key change:
 
@@ -116,9 +112,20 @@ launchctl kickstart -k gui/$(id -u)/dev.niles.remote   # macOS
 systemctl --user restart niles-remote                   # Linux
 ```
 
-For a release upgrade, update `version` in each plan, run `stage` everywhere, then
-`apply` on the backends and relay. Close and reopen every app window after activation.
-For a checkout build, rerun `scripts/install-remote.sh`.
+Put the setup bin directory first in the service user's shell PATH before applying a plan.
+The [terminal guide](../skills/remote-setup/terminal.md#stage-and-apply) covers this step and
+how to migrate an existing service. Setup then links the shell's `niles` to the same
+remote-enabled executable used by the service.
+
+For a managed release upgrade, update `version` in each plan, run `stage` everywhere, then
+`apply` on the backends and relay. Apply moves the shell and service to the staged release,
+and rollback restores both. Use the deployment plan for managed upgrades, including when an
+older `niles update` prints Cargo instructions. Close and reopen every app window after activation.
+
+For a manually managed checkout build, use `scripts/install-remote.sh` with the same Cargo
+install root each time. Put that root's `bin` directory first on the shell PATH, use its absolute
+`bin/niles` in the service definition, and restart after reinstalling. `niles update` preserves
+the remote feature and the install root in Cargo update instructions.
 
 To uninstall, inspect the files and services recorded by the setup skill. Stop and remove
 only the Niles and dedicated Caddy services it created, then remove only its Serve root mount

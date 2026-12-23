@@ -1,7 +1,5 @@
 use super::registry::Entry;
 use crate::telemetry::{SessionState, Usage};
-use crate::worker;
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 pub(super) struct Row {
@@ -12,44 +10,21 @@ pub(super) struct Row {
 pub(super) enum State {
     Missing,
     NotRunning,
+    Unavailable,
     Running,
     Starting,
     Waiting(Option<DateTime<Utc>>),
-}
-
-pub(super) fn collect(entries: Vec<Entry>) -> Result<Vec<Row>> {
-    let mut rows = Vec::new();
-    for entry in entries {
-        let state = if !entry.path.is_dir() {
-            State::Missing
-        } else if !entry.has_live_session()? {
-            State::NotRunning
-        } else {
-            let lead = super::windows::current_lead(&entry.name.session()?, &entry.path)?;
-            let record = lead
-                .as_ref()
-                .map(|meta| worker::lead_session(meta, Utc::now()))
-                .transpose()?;
-            let state = record
-                .as_ref()
-                .map_or(SessionState::Unknown, |record| record.state);
-            let usage = record.and_then(|record| record.usage);
-            let workers_working = worker::status_workers(&entry.path)?
-                .iter()
-                .any(|worker| worker.state == SessionState::Working);
-            project_state(state, usage.as_ref(), workers_working)
-        };
-        rows.push(Row { entry, state });
-    }
-    rows.sort_by_key(|row| sort_key(&row.state));
-    Ok(rows)
 }
 
 pub(super) fn sort_key(state: &State) -> (u8, Option<DateTime<Utc>>) {
     match state {
         State::Waiting(Some(since)) => (0, Some(*since)),
         State::Waiting(None) => (1, None),
-        State::Missing | State::NotRunning | State::Running | State::Starting => (2, None),
+        State::Missing
+        | State::NotRunning
+        | State::Unavailable
+        | State::Running
+        | State::Starting => (2, None),
     }
 }
 

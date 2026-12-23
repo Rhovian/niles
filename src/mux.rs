@@ -5,9 +5,11 @@ use ratatui::style::Style;
 use serde::{Deserialize, Serialize};
 use std::{env, fmt, iter, sync::OnceLock, time::Duration};
 
+mod connections;
 pub(crate) mod send;
 mod target;
-pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, local_name, recorded};
+pub(crate) use connections::{connections, owner, tmux_connections};
+pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, recorded};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,12 +22,14 @@ pub(crate) const DEFAULT_BACKEND: &str = "tmux";
 
 struct Selection {
     herdr: Option<Herdr>,
+    tmux: Tmux,
     source: &'static str,
 }
 
 static SELECTED: OnceLock<Selection> = OnceLock::new();
 static BUILTIN: Selection = Selection {
     herdr: None,
+    tmux: Tmux::AMBIENT,
     source: "builtin",
 };
 
@@ -50,7 +54,13 @@ pub(crate) fn select() -> Result<()> {
         Name::Herdr => Some(Herdr::new(env::var_os("HERDR_SOCKET_PATH").as_deref())?),
     };
     ensure!(
-        SELECTED.set(Selection { herdr, source }).is_ok(),
+        SELECTED
+            .set(Selection {
+                herdr,
+                tmux: Tmux::ambient()?,
+                source
+            })
+            .is_ok(),
         "backend already selected"
     );
     Ok(())
@@ -66,7 +76,7 @@ fn selected() -> &'static Selection {
 pub(crate) fn backend() -> &'static dyn Backend {
     match &selected().herdr {
         Some(server) => server,
-        None => &Tmux,
+        None => &selected().tmux,
     }
 }
 
@@ -76,12 +86,26 @@ pub(crate) fn source() -> &'static str {
 
 /// Pin backend and socket for children even if the config file changes.
 pub(crate) fn environment() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let socket = selected()
-        .herdr
-        .as_ref()
-        .map(|server| ("HERDR_SOCKET_PATH", server.socket.as_str()));
-    iter::once(("NILES_BACKEND", backend().binary())).chain(socket)
+    let server = backend();
+    iter::once(("NILES_BACKEND", server.binary())).chain(server.socket_environment())
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OwnershipError {
+    Ambiguous,
+    Unavailable,
+}
+
+impl fmt::Display for OwnershipError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ambiguous => "Session ownership is ambiguous",
+            Self::Unavailable => "Session ownership is unavailable",
+        })
+    }
+}
+
+impl std::error::Error for OwnershipError {}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum LeadStart {
@@ -142,11 +166,17 @@ pub(crate) fn format_capture(text: &str) -> String {
     }
 }
 
-pub(crate) trait Backend {
+pub(crate) trait Backend: Sync {
     fn help(&self, first_run: bool) -> &'static str;
     fn status_field(&self, label: &str, style: Style, highlight: Highlight<'_>) -> String;
     fn binary(&self) -> &'static str;
     fn namespace(&self) -> &str;
+    fn recorded_socket_id(&self) -> Option<&str> {
+        None
+    }
+    fn socket_environment(&self) -> Option<(&'static str, &str)> {
+        None
+    }
     fn current_pane(&self) -> Result<Option<String>>;
     fn current_session(&self) -> Result<SessionName>;
     fn project_session(&self, session: &SessionName) -> Result<Option<String>>;
@@ -180,6 +210,14 @@ pub(crate) trait Backend {
         project: &Utf8Path,
         id: &str,
     ) -> Result<TargetState>;
+    fn action_target_state(
+        &self,
+        target: &WindowTarget,
+        project: &Utf8Path,
+        id: &str,
+    ) -> Result<TargetState> {
+        self.target_state(target, project, id)
+    }
     fn pane_alive(&self, target: &Target) -> Result<Option<bool>>;
     fn pane_process_root(&self, target: &Target, worker_launcher: Option<&Utf8Path>)
     -> Result<u32>;

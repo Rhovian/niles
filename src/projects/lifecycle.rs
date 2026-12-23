@@ -1,13 +1,8 @@
 use super::registry;
-use crate::{mux, theme::Theme};
+use crate::{mux, store::Scope, theme::Theme};
 #[cfg(feature = "remote")]
 use crate::{worker, workspace_manifest};
-use anyhow::{Context, Result, bail};
-use camino::Utf8Path;
-use std::{
-    env,
-    process::{Command, Stdio},
-};
+use anyhow::Result;
 
 #[cfg(feature = "remote")]
 pub(crate) enum Start {
@@ -26,9 +21,6 @@ pub(crate) enum Closed {
     NotFound,
 }
 #[cfg(feature = "remote")]
-type Run = dyn Fn(&Utf8Path, &[&str]) -> Result<String>;
-
-#[cfg(feature = "remote")]
 pub(crate) fn start(name: &str) -> Result<Start> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Start::Unregistered);
@@ -39,19 +31,27 @@ pub(crate) fn start(name: &str) -> Result<Start> {
     if !workspace_manifest::unattended(&entry.path)? {
         return Ok(Start::Conflict("No saved manifest; start once at the desk"));
     }
-    let session = entry.name.session()?;
-    if mux::backend()
-        .project_session(&session)?
-        .is_some_and(|tag| tag != entry.path.as_str())
-    {
-        return Ok(Start::Conflict(
-            "Project session belongs to another directory",
-        ));
-    }
-    if entry.has_live_session()? {
-        return Ok(Start::Running);
-    }
-    start_entry(&entry, mux::LeadStart::Unattended, &Theme::load()?)?;
+    let _lock = Scope::ProjectSession(&entry.path).reserve()?;
+    let server = match entry.session_owner() {
+        Ok(Some(server)) => server,
+        Ok(None) => {
+            let server = mux::backend();
+            if server
+                .project_session(&entry.name.session()?)?
+                .is_some_and(|tag| tag != entry.path.as_str())
+            {
+                return Ok(Start::Conflict(
+                    "Project session belongs to another directory",
+                ));
+            }
+            server
+        }
+        Err(error) => {
+            eprintln!("{} start unavailable: {error:#}", entry.name.as_str());
+            return Ok(Start::Conflict("Project session ownership is unavailable"));
+        }
+    };
+    start_on(server, &entry, mux::LeadStart::Unattended, &Theme::load()?)?;
     Ok(Start::Running)
 }
 
@@ -60,34 +60,48 @@ pub(super) fn start_entry(
     start: mux::LeadStart,
     theme: &Theme,
 ) -> Result<()> {
+    let _lock = Scope::ProjectSession(&entry.path).reserve()?;
+    let server = match entry.session_owner()? {
+        Some(server) => server,
+        None => mux::backend(),
+    };
+    start_on(server, entry, start, theme)
+}
+
+fn start_on(
+    server: &dyn mux::Backend,
+    entry: &registry::Entry,
+    start: mux::LeadStart,
+    theme: &Theme,
+) -> Result<()> {
     let session = entry.name.session()?;
-    mux::backend().open_session(&session, &entry.path, start, theme)
+    if server.project_session(&session)?.as_deref() == Some(entry.path.as_str())
+        && server.lead_running(&session)?
+    {
+        return Ok(());
+    }
+    server.open_session(&session, &entry.path, start, theme)
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn stop(name: &str, run: &Run) -> Result<Stop> {
+pub(crate) fn stop(name: &str) -> Result<Stop> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Stop::NotRunning);
     };
+    let _lock = Scope::ProjectSession(&entry.path).reserve()?;
     let session = entry.name.session()?;
-    if mux::backend().project_session(&session)?.as_deref() != Some(entry.path.as_str()) {
+    let Some(server) = entry.session_owner()? else {
+        return Ok(Stop::NotRunning);
+    };
+    for worker in worker::live_worker_locations(&entry.path)? {
+        worker::close_owned_worker(&entry.path, &worker.id)?;
+    }
+    if server.project_session(&session)?.as_deref() != Some(entry.path.as_str()) {
         return Ok(Stop::NotRunning);
     }
-    for worker in worker::live_worker_locations(&entry.path)? {
-        if let Err(error) = run(&entry.path, &["close", &worker.id]) {
-            // A concurrent desk/lead close satisfies the same postcondition.
-            if worker::live_worker_locations(&entry.path)?
-                .iter()
-                .any(|live| live.id == worker.id)
-            {
-                return Err(error);
-            }
-            eprintln!("remote concurrent close: {error:#}");
-        }
-    }
-    if let Err(error) = mux::backend().kill_session(&session) {
+    if let Err(error) = server.kill_session(&session) {
         // A concurrent stop is success only once our tagged session is gone.
-        if mux::backend().project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
+        if server.project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
             return Err(error);
         }
         eprintln!("remote concurrent stop: {error:#}");
@@ -96,48 +110,12 @@ pub(crate) fn stop(name: &str, run: &Run) -> Result<Stop> {
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn close_worker(name: &str, id: &str, run: &Run) -> Result<Closed> {
+pub(crate) fn close_worker(name: &str, id: &str) -> Result<Closed> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Closed::NotFound);
     };
-    let Some(_) = worker::location(&entry.path, id)? else {
-        return Ok(Closed::NotFound);
-    };
-    if let Err(error) = run(&entry.path, &["close", id]) {
-        // A concurrent close may already have archived it; preserve genuine failures.
-        if worker::location(&entry.path, id)?.is_some() {
-            return Err(error);
-        }
-        eprintln!("remote concurrent close: {error:#}");
-        return Ok(Closed::NotFound);
-    }
-    Ok(Closed::Closed)
+    Ok(match worker::close_owned_worker(&entry.path, id)? {
+        Some(_) => Closed::Closed,
+        None => Closed::NotFound,
+    })
 }
-
-/// Runs a worker command as its own process in the worker's project, so the explorer writes
-/// nothing the CLI wouldn't.
-pub(crate) fn niles_in(project: &Utf8Path, args: &[&str]) -> Result<String> {
-    let output = Command::new(env::current_exe().context("failed to find niles executable")?)
-        .args(args)
-        .envs(mux::environment())
-        .current_dir(project)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("failed to run niles {}", args.join(" ")))?;
-    let stream = if output.status.success() {
-        &output.stdout
-    } else {
-        &output.stderr
-    };
-    let text = String::from_utf8_lossy(stream)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if !output.status.success() {
-        bail!(text);
-    }
-    Ok(text)
-}
-
-#[cfg(all(test, feature = "remote"))]
-mod tests;

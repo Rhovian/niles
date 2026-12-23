@@ -5,7 +5,6 @@ import argparse
 import getpass
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +33,7 @@ def preview(plan, home, state):
             version = run(program, "--version", timeout=10).decode().splitlines()[0]
             print(f"  Running {program}: {version}")
     if plan.backend is not None:
+        print(f"Shell executable {Deployment(state, home).shell}")
         print(f"Backend config {home / '.niles/config.yaml'}")
         for grant in plan.backend["grants"]:
             scope = repr(grant["project"]) if "project" in grant else "all registered projects"
@@ -52,6 +52,11 @@ def diagnose(plan, home, state):
             _, binary = service.status()
             require(binary is not None, "backend service is stopped; inspect its local service log")
             print(binary_version(binary, plan.version))
+            deployment = Deployment(state, home)
+            deployment.check_shell_path()
+            shell = deployment.shell
+            require(shell.exists() and shell.samefile(binary),
+                    "shell and service differ; check PATH and reapply the plan")
         checks.append(("running local backend release", local_version, False))
     for host_id in plan.hosts:
         if plan.relay is not None or (plan.backend is not None and plan.backend["id"] == host_id):
@@ -93,7 +98,7 @@ def isolation(plan, source, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=absolute, default=Path.home() / ".niles/remote-setup")
-    parser.add_argument("--tool", type=absolute, help="absolute path to Niles with remote prepare-config")
+    parser.add_argument("--tool", type=absolute, help="override the staged Niles for prepare-config on older releases")
     subs = parser.add_subparsers(dest="command", required=True)
     for command in ("preview", "stage", "apply", "enroll", "diagnose", "isolation"):
         subs.add_parser(command).add_argument("plan", type=Path)
@@ -126,16 +131,13 @@ def main():
     else:
         require(os.geteuid() != 0, "run as the logged-in service user")
         with deployment.lock():
-            tool = args.tool or shutil.which("niles")
-            require(deployment.pending.exists() or plan.backend is None or tool is not None,
-                    "supply --tool with a remote-enabled Niles")
             if args.command == "stage":
                 require(not deployment.pending.exists(), "recover the interrupted deployment before staging")
                 with tempfile.TemporaryDirectory(dir=args.state_dir) as work:
-                    deployment.prepare(plan, tool, Path(work))
+                    deployment.prepare(plan, args.tool, Path(work))
                 print("Release and configuration validated. Running services left in place.")
             else:
-                deployment.apply(plan, tool, enroll=args.command == "enroll")
+                deployment.apply(plan, args.tool, enroll=args.command == "enroll")
     return 0
 
 

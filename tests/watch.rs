@@ -2,6 +2,8 @@
 
 #[path = "watch/activity.rs"]
 mod activity;
+#[path = "watch/ownership.rs"]
+mod ownership;
 mod common;
 
 use common::*;

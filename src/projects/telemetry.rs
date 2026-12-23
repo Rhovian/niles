@@ -4,7 +4,7 @@ use crate::session;
 #[cfg(test)]
 use crate::store::atomic_write;
 use crate::telemetry::{BUCKET, Buckets};
-use crate::worker::usage;
+use crate::worker::{snapshot::metadata_snapshot, usage};
 use anyhow::{Context, Result};
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use serde::Serialize;
@@ -19,6 +19,8 @@ pub(crate) struct Session {
     created_at: DateTime<Utc>,
     closed_at: Option<DateTime<Utc>>,
     buckets: Buckets,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<&'static str>,
 }
 
 const HISTORY: TimeDelta = TimeDelta::days(30);
@@ -41,39 +43,74 @@ pub(crate) fn collect_for(allows: impl Fn(&str) -> bool) -> Result<Vec<Session>>
 // race accepted: close/supersede can move a session between these reads. Like the local panel,
 // one snapshot can miss or double-count it; refreshing replaces that cached snapshot.
 fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>> {
-    let make_session = |id,
-                        entry_session,
-                        agent: &str,
-                        created_at,
-                        (closed_at, buckets): (Option<DateTime<Utc>>, Buckets)|
-     -> Result<Session> {
-        let (family, model) = agents::recorded_model(agent)?;
-        Ok(Session {
-            project: entry.name.as_str().to_owned(),
-            id,
-            entry: entry_session,
-            family: family.to_owned(),
-            model: model.map(str::to_owned),
-            created_at,
-            closed_at,
-            buckets: buckets.since(since),
-        })
+    let make_session =
+        |id,
+         entry_session,
+         agent: &str,
+         created_at,
+         (closed_at, buckets, target): (Option<DateTime<Utc>>, Buckets, Option<&'static str>)|
+         -> Result<Session> {
+            let (family, model) = agents::recorded_model(agent)?;
+            Ok(Session {
+                project: entry.name.as_str().to_owned(),
+                id,
+                entry: entry_session,
+                family: family.to_owned(),
+                model: model.map(str::to_owned),
+                created_at,
+                closed_at,
+                buckets: buckets.since(since),
+                target,
+            })
+        };
+    let lead = session::latest_lead(&entry.path)?;
+    let lead_server = if let Some(meta) = lead.as_ref().filter(|meta| meta.lead_pane.is_some()) {
+        match entry.live_owner().and_then(|owner| {
+            owner
+                .map(|server| {
+                    super::windows::current_lead(server, &entry.name.session()?, &entry.path)
+                        .map(|record| record.filter(|record| record.id == meta.id).map(|_| server))
+                })
+                .transpose()
+                .map(Option::flatten)
+        }) {
+            Ok(server) => server,
+            Err(error) => {
+                eprintln!(
+                    "{} telemetry target unavailable: {error:#}",
+                    entry.name.as_str()
+                );
+                None
+            }
+        }
+    } else {
+        None
     };
-    let open = super::navigation::usage(&entry.path, session::latest_lead(&entry.path)?)?
-        .into_iter()
-        .map(|open| {
-            let buckets = match open.usage {
-                Some(usage) => usage.buckets,
-                None => Buckets::default(),
-            };
-            make_session(
-                open.id,
-                open.entry,
-                &open.agent,
-                open.created_at,
-                (None, buckets),
-            )
-        });
+    let open = usage::collect_snapshots(
+        metadata_snapshot(&entry.path)?
+            .into_iter()
+            .filter(|worker| worker.meta.is_some()),
+        lead,
+        lead_server,
+    )?
+    .into_iter()
+    .map(|open| {
+        let buckets = match open.usage {
+            Some(usage) => usage.buckets,
+            None => Buckets::default(),
+        };
+        make_session(
+            open.id,
+            open.entry,
+            &open.agent,
+            open.created_at,
+            (
+                None,
+                buckets,
+                open.target_unavailable.then_some("unavailable"),
+            ),
+        )
+    });
     let closed = usage::closed_workers(&entry.path, since)?
         .into_iter()
         .chain(usage::superseded_leads(&entry.path, since)?)
@@ -83,7 +120,7 @@ fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>
                 closed.entry,
                 &closed.agent,
                 closed.created_at,
-                (Some(closed.closed_at), closed.buckets),
+                (Some(closed.closed_at), closed.buckets, None),
             )
         });
     open.chain(closed).collect()

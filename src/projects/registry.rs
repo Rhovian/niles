@@ -1,9 +1,9 @@
-use crate::mux::{self, SessionName, WindowTarget};
+use crate::mux::{self, Backend, SessionName, WindowTarget};
 #[cfg(test)]
 use crate::store::atomic_write;
 use crate::store::{Scope, paths};
 use crate::util::{self, read_dir_utf8_paths, utf8_path};
-use crate::worker;
+use crate::{session, worker};
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::fs;
@@ -43,13 +43,79 @@ impl Entry {
         WindowTarget::new(self.name.session()?, window)
     }
 
-    pub(super) fn has_live_session(&self) -> Result<bool> {
-        let session = self.name.session()?;
-        Ok(
-            mux::backend().project_session(&session)?.as_deref() == Some(self.path.as_str())
-                && mux::backend().lead_running(&session)?,
-        )
+    pub(super) fn session_owner(&self) -> Result<Option<&'static dyn Backend>> {
+        let owner = self.scan_owners(|_| true)?;
+        if owner.is_none()
+            && let Ok(Some(meta)) = session::latest_lead(&self.path)
+            && let Some(Err(error)) = recorded_owner(Some(&meta))
+        {
+            return Err(error.context(mux::OwnershipError::Unavailable));
+        }
+        Ok(owner)
     }
+
+    fn scan_owners(
+        &self,
+        relevant: impl Fn(&dyn Backend) -> bool,
+    ) -> Result<Option<&'static dyn Backend>> {
+        let session = self.name.session()?;
+        let mut owner = None;
+        let mut unavailable = None;
+        for server in mux::connections()? {
+            match server.project_session(&session) {
+                Ok(Some(path)) if path == self.path.as_str() => {
+                    if owner.replace(server).is_some() {
+                        return Err(mux::OwnershipError::Ambiguous)
+                            .with_context(|| format!("project {}", self.name.as_str()));
+                    }
+                }
+                Err(error) if relevant(server) => unavailable = Some(error),
+                _ => {}
+            }
+        }
+        match unavailable {
+            Some(error) => Err(error.context(mux::OwnershipError::Unavailable)),
+            None => Ok(owner),
+        }
+    }
+
+    pub(super) fn live_owner(&self) -> Result<Option<&'static dyn Backend>> {
+        let saved = session::latest_lead(&self.path)?;
+        let expected = recorded_owner(saved.as_ref());
+        let server = self.scan_owners(
+            |server| matches!(&expected, Some(Ok(expected)) if same_server(*expected, server)),
+        )?;
+        let Some(server) = server else {
+            if let Some(Err(error)) = expected {
+                return Err(error);
+            }
+            return Ok(None);
+        };
+        Ok(server
+            .lead_running(&self.name.session()?)?
+            .then_some(server))
+    }
+
+    pub(super) fn local_window(&self, window: &str) -> Result<WindowTarget> {
+        let server = self
+            .session_owner()?
+            .context("project session is unavailable")?;
+        anyhow::ensure!(
+            same_server(server, mux::backend()),
+            "project session is on another multiplexer or socket"
+        );
+        self.window(window)
+    }
+}
+
+fn recorded_owner(meta: Option<&session::SessionMeta>) -> Option<Result<&'static dyn Backend>> {
+    let meta = meta?;
+    let pane = meta.lead_pane.as_deref()?;
+    Some(mux::owner(pane, meta.mux_socket.as_deref()))
+}
+
+fn same_server(left: &dyn Backend, right: &dyn Backend) -> bool {
+    left.namespace() == right.namespace() && left.recorded_socket_id() == right.recorded_socket_id()
 }
 
 pub(super) fn directory() -> Result<Utf8PathBuf> {
@@ -103,10 +169,10 @@ pub(super) fn deregister(entry: &Entry) -> Result<()> {
     {
         bail!("unsafe project path: {}", entry.path);
     }
+    let _session = Scope::ProjectSession(&entry.path).reserve()?;
     let _lock = Scope::Deregister(&entry.path).reserve()?;
-    let session = entry.name.session()?;
-    if mux::backend().project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
-        mux::backend().kill_session(&session)?;
+    if let Some(server) = entry.session_owner()? {
+        server.kill_session(&entry.name.session()?)?;
     }
     worker::remove_project_worktrees(&entry.path)?;
     util::remove_dir_all_if_exists(&paths::project_dir(&entry.path)?)?;

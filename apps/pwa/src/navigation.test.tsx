@@ -173,8 +173,12 @@ it.each([
   ['not running', 403, /operate.*grant/], ['not running', 404, /no longer registered/],
   ['not running', 409, /<b>No saved manifest<\/b>/], ['missing', 0, /directory.*missing/],
   ['running', 0, /lead chat.*unavailable.*unreadable/],
+  ['unavailable', 0, /lead chat.*unavailable.*ownership/],
 ] as const)('explains a %s lead failure (%s)', async (state, status, message) => {
-  const fetcher = serveLocal({ projects: [{ ...registered[1], state }], sessions: [] });
+  const project = state === 'unavailable'
+    ? { ...registered[1], state: 'not running' as const, target_unavailable: true, session_error: 'session ownership is unavailable' }
+    : { ...registered[1], state };
+  const fetcher = serveLocal({ projects: [project], sessions: [] });
   const load = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((url, options) => options?.method === 'PUT' && status
     ? Promise.resolve(new Response('<b>No saved manifest</b>', { status })) : load(url, options));

@@ -142,12 +142,14 @@ fn remote_is_empty(remote: &FileRemote) -> bool {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct FileTmux {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sockets: Vec<Utf8PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bindings: Option<bool>,
 }
 
 fn tmux_is_empty(tmux: &FileTmux) -> bool {
-    tmux.bindings.is_none()
+    tmux.bindings.is_none() && tmux.sockets.is_empty()
 }
 
 impl FileConfig {

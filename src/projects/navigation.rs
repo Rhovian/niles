@@ -1,12 +1,8 @@
 use super::status::ForegroundSession;
-use super::{
-    registry, rows,
-    windows::{LEAD_WINDOW, live_lead},
-};
+use super::{registry, rows, snapshot::LiveProject, windows::LEAD_WINDOW};
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
-use crate::worker::usage::SessionUsage;
-use crate::{mux, session, worker};
+use crate::worker;
 use anyhow::Result;
 use camino::Utf8PathBuf;
 use serde::{Serialize, Serializer};
@@ -21,6 +17,8 @@ pub(crate) struct Project {
     lead_state: Option<AgentState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_unavailable: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -57,10 +55,10 @@ pub(crate) fn collect_for(allows: impl Fn(&str) -> bool) -> Result<Vec<Project>>
 }
 
 pub(crate) fn sessions_for(allows: impl Fn(&str) -> bool) -> Result<Vec<ForegroundSession>> {
-    records(allows, None)?
+    Ok(records(allows, None)?
         .into_iter()
-        .filter_map(|(_, session)| session.transpose())
-        .collect()
+        .filter_map(|(_, session)| session)
+        .collect())
 }
 
 pub(crate) struct WorkerAttention {
@@ -78,24 +76,12 @@ pub(crate) struct PushSessions {
 pub(crate) fn push_sessions() -> Result<PushSessions> {
     let mut sessions = PushSessions::default();
     for (_, lead) in records(|_| true, Some(&mut sessions.workers))? {
-        sessions.leads.extend(lead.into_iter().flatten());
+        sessions.leads.extend(lead);
     }
     Ok(sessions)
 }
 
-pub(crate) fn usage(
-    workspace: &camino::Utf8Path,
-    lead: Option<session::SessionMeta>,
-) -> Result<Vec<SessionUsage>> {
-    worker::usage::collect_snapshots(
-        worker::snapshot::metadata_snapshot(workspace)?
-            .into_iter()
-            .filter(|worker| worker.meta.is_some()),
-        lead,
-    )
-}
-
-type Record = (Project, Result<Option<ForegroundSession>>);
+type Record = (Project, Option<ForegroundSession>);
 fn records(
     allows: impl Fn(&str) -> bool,
     mut attention: Option<&mut Vec<WorkerAttention>>,
@@ -105,31 +91,24 @@ fn records(
         .into_iter()
         .filter(|entry| allows(entry.name.as_str()))
     {
-        let live = entry.path.is_dir() && entry.has_live_session()?;
-        let session = entry.name.session()?;
-        let windows = if live {
-            mux::backend().windows(&session)?
+        let now = chrono::Utc::now();
+        let (live, session_error) = if entry.path.is_dir() {
+            match LiveProject::observe(&entry, now) {
+                Ok(live) => (live, None),
+                Err(error) => {
+                    eprintln!("{} session unavailable: {error:#}", entry.name.as_str());
+                    (
+                        None,
+                        Some("session metadata is unreadable or ownership is unavailable"),
+                    )
+                }
+            }
         } else {
-            None
-        };
-        let lead = match session::latest_lead(&entry.path) {
-            Ok(meta) if windows.is_some() => Ok(live_lead(&session, meta)?),
-            Ok(_) => Ok(None),
-            Err(error) => Err(error),
-        };
-        let session_error = lead.is_err().then_some("session metadata is unreadable");
-        let activity = match &lead {
-            Ok(Some(meta)) => Some(worker::lead_session(meta, chrono::Utc::now())?),
-            Ok(None) => None,
-            Err(_error) => None,
+            (None, None)
         };
         let mut workers = Vec::new();
         let mut working = false;
-        let snapshots = if attention.is_some() {
-            worker::snapshot::metadata_snapshot(&entry.path)?
-        } else {
-            worker::snapshot::view_snapshot(&entry.path)?
-        };
+        let snapshots = worker::snapshot::metadata_snapshot(&entry.path)?;
         for snapshot in snapshots {
             let meta = match snapshot.meta {
                 Some(meta) => meta,
@@ -141,58 +120,67 @@ fn records(
                     continue;
                 }
             };
-            if let Some(windows) = &windows {
-                let record = worker::usage::meta_session(&meta, chrono::Utc::now())?;
-                working |= record.state == SessionState::Working;
-                if record.state == SessionState::NeedsAttention
-                    && let Some(attention) = &mut attention
-                {
-                    attention.push(WorkerAttention {
-                        project: entry.name.as_str().to_owned(),
-                        id: snapshot.id.clone(),
-                        dir: snapshot.worker_dir,
-                    });
-                }
-                let lost = !windows
-                    .iter()
-                    .any(|window| meta.window == mux::recorded(&session, &window.name));
-                workers.push(Worker::Readable {
+            let state = worker::project_window_state(&meta, &entry.path, &snapshot.id);
+            if matches!(state, crate::mux::TargetState::Unknown { .. }) {
+                workers.push(Worker::Unreadable {
                     id: snapshot.id,
-                    model: match meta.model {
-                        Some(model) => model,
-                        None => meta.agent,
-                    },
-                    skill: meta.skill,
-                    lost,
-                    state: if lost {
-                        None
-                    } else {
-                        Some(agent_state(record.state))
-                    },
+                    error: "worker target is unavailable",
+                });
+                continue;
+            }
+            let lost = state.is_gone();
+            let activity = if lost {
+                None
+            } else {
+                match worker::usage::meta_session(&meta, now) {
+                    Ok(record) => Some(record.state),
+                    Err(error) => {
+                        eprintln!("{} worker {}: {error:#}", entry.name.as_str(), snapshot.id);
+                        workers.push(Worker::Unreadable {
+                            id: snapshot.id,
+                            error: "worker activity is unavailable",
+                        });
+                        continue;
+                    }
+                }
+            };
+            working |= activity == Some(SessionState::Working);
+            if activity == Some(SessionState::NeedsAttention)
+                && let Some(attention) = &mut attention
+            {
+                attention.push(WorkerAttention {
+                    project: entry.name.as_str().to_owned(),
+                    id: snapshot.id.clone(),
+                    dir: snapshot.worker_dir,
                 });
             }
+            workers.push(Worker::Readable {
+                id: snapshot.id,
+                model: match meta.model {
+                    Some(model) => model,
+                    None => meta.agent,
+                },
+                skill: meta.skill,
+                lost,
+                state: activity.map(agent_state),
+            });
         }
         workers.sort_by_key(|worker| match worker {
             Worker::Readable { lost, .. } => u8::from(*lost),
             Worker::Unreadable { .. } => 2,
         });
-        let lead_activity = activity
+        let lead_activity = live
             .as_ref()
-            .map_or(SessionState::Unknown, |record| record.state);
-        let state = if !entry.path.is_dir() {
-            rows::State::Missing
-        } else if windows.is_none() {
-            rows::State::NotRunning
-        } else {
-            rows::project_state(
-                lead_activity,
-                activity.as_ref().and_then(|record| record.usage.as_ref()),
-                working,
-            )
+            .map_or(SessionState::Unknown, LiveProject::lead_state);
+        let state = match &live {
+            Some(live) => live.state(working),
+            None if session_error.is_some() => rows::State::Unavailable,
+            None if !entry.path.is_dir() => rows::State::Missing,
+            None => rows::State::NotRunning,
         };
-        let lead_state = windows
+        let lead_state = live
             .as_ref()
-            .and_then(|windows| windows.iter().find(|window| window.name == LEAD_WINDOW))
+            .filter(|live| live.windows.iter().any(|window| window.name == LEAD_WINDOW))
             .map(|_| match lead_activity {
                 SessionState::Working => AgentState::Working,
                 SessionState::Starting => AgentState::Starting,
@@ -205,20 +193,18 @@ fn records(
             .iter()
             .filter(|worker| matches!(worker, Worker::Readable { lost: false, .. }))
             .count();
-        let foreground = if windows.is_some() {
-            lead.map(|lead| {
-                lead.map(|meta| ForegroundSession {
-                    project: entry.name.as_str().to_owned(),
-                    meta,
-                    waiting,
-                    worker_count,
-                })
+        let foreground = live.and_then(|live| {
+            live.lead.map(|meta| ForegroundSession {
+                project: entry.name.as_str().to_owned(),
+                server: live.server,
+                meta,
+                waiting,
+                worker_count,
             })
-        } else {
-            Ok(None)
-        };
+        });
         let project = Project {
             name: entry.name.as_str().to_owned(),
+            target_unavailable: matches!(state, rows::State::Unavailable).then_some(true),
             state,
             workers,
             lead_state,
@@ -243,7 +229,7 @@ fn agent_state(state: SessionState) -> AgentState {
 fn serialize_state<S: Serializer>(state: &rows::State, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(match state {
         rows::State::Missing => "missing",
-        rows::State::NotRunning => "not running",
+        rows::State::NotRunning | rows::State::Unavailable => "not running",
         rows::State::Running => "running",
         rows::State::Starting => "starting",
         rows::State::Waiting(_) => "waiting",
@@ -271,6 +257,7 @@ mod tests {
                 workers: Vec::new(),
                 lead_state: None,
                 session_error: None,
+                target_unavailable: None,
             };
             assert_eq!(
                 serde_json::to_value(project).unwrap(),

@@ -37,6 +37,7 @@ impl Fixture {
             project: "project".into(),
             waiting: true,
             worker_count: 2,
+            server: crate::mux::backend(),
             meta: SessionMeta {
                 setup: None,
                 id: "session".into(),
@@ -50,6 +51,7 @@ impl Fixture {
                 workspace: root.to_path_buf(),
                 brief: root.join("agent.md"),
                 lead_pane: None,
+                mux_socket: None,
                 lead_launch: None,
                 session_link: Some(SessionLink::Pi {
                     session_dir: root.to_path_buf(),

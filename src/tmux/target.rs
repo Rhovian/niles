@@ -1,4 +1,4 @@
-use super::{SessionName, Target, TargetState, WindowTarget};
+use super::{SessionName, Target, TargetState, Tmux, WindowTarget};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use std::fmt;
@@ -69,21 +69,44 @@ struct TaggedWindow {
     worker_id: Option<String>,
 }
 
-pub(crate) fn target_state(recorded: &WindowTarget, project: &Utf8Path, id: &str) -> TargetState {
-    let recorded_query = recorded_window_state(recorded);
+pub(crate) fn target_state(
+    server: &Tmux,
+    recorded: &WindowTarget,
+    project: &Utf8Path,
+    id: &str,
+) -> TargetState {
+    let recorded_query = recorded_window_state(server, recorded);
     match recorded_query {
         RecordedWindowState::Live => TargetState::Live,
         RecordedWindowState::PaneExited => TargetState::PaneExited,
         // A missing window in a live session still runs tag-based recovery; a
         // matching project/id tag is a positive identity match and safe to kill.
-        RecordedWindowState::WindowMissing => recover_missing_target(project, id, false),
-        RecordedWindowState::SessionMissing => recover_missing_target(project, id, true),
+        RecordedWindowState::WindowMissing => recover_missing_target(server, project, id, false),
+        RecordedWindowState::SessionMissing => recover_missing_target(server, project, id, true),
         RecordedWindowState::Unknown { error } => TargetState::Unknown { error },
     }
 }
 
-fn recorded_window_state(recorded: &WindowTarget) -> RecordedWindowState {
-    let output = match super::output(&[
+pub(super) fn action_target_state(
+    server: &Tmux,
+    target: &WindowTarget,
+    project: &Utf8Path,
+    id: &str,
+) -> Result<TargetState> {
+    let state = target_state(server, target, project, id);
+    if matches!(state, TargetState::Live | TargetState::PaneExited) {
+        let arg = target.target_arg();
+        let tag = server.display(&arg, "#{@niles-project}\t#{@niles-worker-id}")?;
+        anyhow::ensure!(
+            tag.trim_end().split_once('\t') == Some((project.as_str(), id)),
+            "tmux worker tags do not identify {id} at {target}"
+        );
+    }
+    Ok(state)
+}
+
+fn recorded_window_state(server: &Tmux, recorded: &WindowTarget) -> RecordedWindowState {
+    let output = match server.output(&[
         "list-windows",
         "-t",
         &exact(recorded.session().as_str()),
@@ -119,8 +142,13 @@ fn recorded_window_state(recorded: &WindowTarget) -> RecordedWindowState {
     }
 }
 
-fn recover_missing_target(project: &Utf8Path, id: &str, session_missing: bool) -> TargetState {
-    let windows = match list_tagged_windows() {
+fn recover_missing_target(
+    server: &Tmux,
+    project: &Utf8Path,
+    id: &str,
+    session_missing: bool,
+) -> TargetState {
+    let windows = match list_tagged_windows(server) {
         Ok(windows) => windows,
         Err(err) => {
             return TargetState::Unknown {
@@ -164,20 +192,16 @@ fn recover_missing_target(project: &Utf8Path, id: &str, session_missing: bool) -
     }
 }
 
-fn list_tagged_windows() -> Result<Vec<TaggedWindow>> {
-    let output = super::output(&[
+fn list_tagged_windows(server: &Tmux) -> Result<Vec<TaggedWindow>> {
+    let Some(output) = server.session_output(&[
         "list-windows",
         "-a",
         "-F",
         "#{session_name}:#{window_name}\t#{@niles-project}\t#{@niles-worker-id}\t#{pane_dead}",
-    ])
-    .context("failed to list tmux windows across sessions")?;
-    if !output.status.success() {
-        bail!(
-            "tmux list-windows across sessions failed: {}",
-            super::normalize_stderr(&output.stderr)
-        );
-    }
+    ])?
+    else {
+        return Ok(Vec::new());
+    };
     parse_tagged_windows(&output.stdout)
 }
 
@@ -202,7 +226,7 @@ fn parse_tagged_windows(stdout: &[u8]) -> Result<Vec<TaggedWindow>> {
             continue;
         }
         rows.push(TaggedWindow {
-            target: WindowTarget::parse(target).with_context(|| {
+            target: WindowTarget::parse_on(&Tmux::AMBIENT, target).with_context(|| {
                 format!("invalid tmux target on tagged window line {}", line_number)
             })?,
             project: nonempty(project),

@@ -1,19 +1,19 @@
 use super::{
-    WatchLog, composer, decide,
+    Scope, WatchLog, composer, decide,
     digest::{self, Item},
 };
-use crate::mux::{self, Target};
+use crate::mux::Target;
 use crate::telemetry::ResolvedSession;
 use crate::{wait, worker};
 use anyhow::{Context, Result, ensure};
-use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use std::{fs::File, time::Instant};
 use tokio::sync::{mpsc, oneshot};
 
 pub(crate) struct Nudge {
     tick_started: Instant,
-    workspace: Utf8PathBuf,
+    scope: Scope,
+    log: WatchLog,
     items: Vec<Item>,
     delivered: oneshot::Sender<Result<Delivery>>,
 }
@@ -41,12 +41,12 @@ impl Nudge {
         if idle_since.is_none_or(|idle| self.tick_started < idle) {
             return Ok(None);
         }
-        let Some(gate) = wait::try_delivery_lock(&self.workspace)? else {
+        let Some(gate) = wait::try_delivery_lock(&self.scope.workspace)? else {
             return Ok(None);
         };
         // Wait, send or close may have removed work since the first snapshot.
         // Both snapshots are in worker order. Rebuild on any stale item.
-        let snapshot = worker::worker_snapshot(&self.workspace)?;
+        let snapshot = self.scope.snapshot(|line| self.log.note(line))?;
         let mut pending = snapshot
             .iter()
             .filter_map(|w| decide::report(w, Default::default(), true));
@@ -88,7 +88,7 @@ pub(super) enum Lead {
 
 pub(super) struct WatchSink<'a> {
     pub(super) lead: &'a Lead,
-    pub(super) workspace: &'a Utf8Path,
+    pub(super) scope: &'a Scope,
     pub(super) log: &'a WatchLog,
     pub(super) tick_started: Instant,
 }
@@ -98,7 +98,9 @@ impl Sink for WatchSink<'_> {
         let Lead::Pane { target, composer } = self.lead else {
             return Ok(false);
         };
-        let (screen, cursor) = mux::backend()
+        let (screen, cursor) = self
+            .scope
+            .server
             .composer(target)
             .context("could not read lead composer")?;
         Ok(composer.is_some_and(|markers| composer::recognize(&screen, cursor, markers)))
@@ -107,7 +109,7 @@ impl Sink for WatchSink<'_> {
         match self.lead {
             Lead::Pane { target, .. } => {
                 let text = digest::text(items);
-                mux::backend().send_line(target, &text)?;
+                self.scope.server.send_line(target, &text)?;
                 Ok(Delivery::Sent(text))
             }
             Lead::Headless(runner) => {
@@ -115,7 +117,8 @@ impl Sink for WatchSink<'_> {
                 runner
                     .blocking_send(Nudge {
                         tick_started: self.tick_started,
-                        workspace: self.workspace.to_owned(),
+                        scope: self.scope.clone(),
+                        log: self.log.clone(),
                         items: items.to_vec(),
                         delivered,
                     })
@@ -126,7 +129,7 @@ impl Sink for WatchSink<'_> {
     }
 
     fn capture_visible(&mut self, target: &Target) -> Result<String> {
-        mux::backend().capture_visible_pane(target)
+        self.scope.server.capture_visible_pane(target)
     }
 
     fn note(&mut self, line: &str) {
@@ -138,9 +141,9 @@ impl Sink for WatchSink<'_> {
 mod tests {
     use super::*;
     use crate::store::{self, atomic_write};
-    use crate::test_support::{at, remove_workspace};
+    use crate::test_support::{at, remove_workspace, write_worker_meta};
     use crate::wait::cursor::open_lock_file;
-    use crate::watch::tests::{workspace, write_starting_worker};
+    use crate::watch::tests::{scope, workspace, write_starting_worker};
     use std::fs::TryLockError;
 
     #[test]
@@ -167,7 +170,10 @@ mod tests {
                 .iter()
                 .filter_map(|w| decide::report(w, Default::default(), true))
                 .collect(),
-            workspace: root.clone(),
+            scope: scope(&root),
+            log: WatchLog {
+                path: root.join("watch.log"),
+            },
             delivered,
         };
         // Contention must defer before reading even the first cursor.
@@ -177,6 +183,21 @@ mod tests {
         let claim = wait::with_worker_change(&first, || nudge.claim(Some(now)))?;
         assert!(claim.is_none());
         atomic_write(&cursor, "")?;
+        write_worker_meta(&root, "other", "other-session:niles-other", at(0), None);
+        atomic_write(workers.join("other/status.cursor"), "incomplete")?;
+        let socket_worker = workers.join("other-socket");
+        write_worker_meta(
+            &root,
+            "other-socket",
+            &format!("{}:niles-other-socket", nudge.scope.session),
+            at(0),
+            None,
+        );
+        let meta_path = socket_worker.join("meta.json");
+        let mut meta = store::read_optional_json::<serde_json::Value>(&meta_path)?.unwrap();
+        meta["mux_socket"] = serde_json::json!("foreign-tmux-socket");
+        store::write_json(&meta_path, &meta)?;
+        atomic_write(socket_worker.join("status.cursor"), "incomplete")?;
         nudge.deliver(Some(now), submit)?;
         assert!(matches!(receipt.blocking_recv()??, Delivery::Sent(_)));
         remove_workspace(&root)

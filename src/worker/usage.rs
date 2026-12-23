@@ -1,10 +1,10 @@
 use super::WorkerSnapshot;
 use super::list::print_json;
 use super::meta::{WorkerMeta, meta_path, read_meta_if_exists, report_path};
-use super::resolve::window_state;
-use super::snapshot::worker_snapshot;
+use super::resolve::{action_window, owned_window, window_state};
+use super::snapshot::{metadata_snapshot, worker_snapshot};
 use crate::agents::gateway;
-use crate::mux::{Target, TargetState, WindowTarget};
+use crate::mux::{self, Target, TargetState};
 use crate::skills::SkillName;
 use crate::telemetry::{self, Buckets, SessionState};
 use crate::util::{current_dir_utf8, parse_timestamp_id};
@@ -24,9 +24,10 @@ pub(crate) struct SessionUsage {
     pub(crate) agent: String,
     pub(crate) state: SessionState,
     pub(crate) usage: Option<telemetry::Usage>,
-    /// Always `false` for the lead.
     #[serde(skip)]
-    pub(crate) window_gone: bool,
+    pub(crate) window_live: Option<bool>,
+    #[serde(skip)]
+    pub(crate) target_unavailable: bool,
     #[serde(skip)]
     pub(crate) created_at: DateTime<Utc>,
 }
@@ -50,7 +51,11 @@ struct UsageOutput {
 
 pub fn usage() -> Result<()> {
     let workspace = current_dir_utf8()?;
-    let mut sessions = collect(&workspace, session::live_lead(&workspace)?)?;
+    let mut sessions = collect_snapshots(
+        worker_snapshot(&workspace)?,
+        session::live_lead(&workspace)?,
+        Some(mux::backend()),
+    )?;
     for session in &mut sessions {
         if let Some(usage) = &mut session.usage
             && let Some(route) = &session.route
@@ -68,7 +73,7 @@ pub(crate) fn collect(
     workspace: &Utf8Path,
     lead: Option<session::SessionMeta>,
 ) -> Result<Vec<SessionUsage>> {
-    collect_snapshots(worker_snapshot(workspace)?, lead)
+    collect_snapshots(worker_snapshot(workspace)?, lead, None)
 }
 
 pub(super) fn current_session(
@@ -94,12 +99,40 @@ pub(super) fn current_session(
 pub(crate) fn collect_snapshots(
     workers: impl IntoIterator<Item = WorkerSnapshot>,
     lead: Option<session::SessionMeta>,
+    lead_server: Option<&dyn mux::Backend>,
+) -> Result<Vec<SessionUsage>> {
+    collect_with(workers, lead, lead_server, |meta, id| {
+        action_window(meta, &meta.project, id).map_or(None, |(_, state, _)| state.liveness())
+    })
+}
+
+pub(crate) fn collect_local(
+    workspace: &Utf8Path,
+    lead: Option<session::SessionMeta>,
+) -> Result<Vec<SessionUsage>> {
+    let workers = metadata_snapshot(workspace)?.into_iter().filter(|worker| {
+        worker
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.local_window().is_ok())
+    });
+    collect_with(workers, lead, Some(mux::backend()), |meta, _| {
+        window_state(meta).liveness()
+    })
+}
+
+fn collect_with(
+    workers: impl IntoIterator<Item = WorkerSnapshot>,
+    lead: Option<session::SessionMeta>,
+    lead_server: Option<&dyn mux::Backend>,
+    liveness: impl Fn(&WorkerMeta, &str) -> Option<bool>,
 ) -> Result<Vec<SessionUsage>> {
     let mut sessions = Vec::new();
     for worker in workers {
         let Some((meta, record)) = current_session(&worker)? else {
             continue;
         };
+        let window_live = liveness(meta, &worker.id);
         sessions.push(SessionUsage {
             route: meta.route.clone(),
             skill: meta.skill.clone(),
@@ -107,13 +140,14 @@ pub(crate) fn collect_snapshots(
             agent: meta.agent.clone(),
             state: record.state.displayed(),
             usage: record.usage,
-            window_gone: window_state(meta).is_gone(),
+            window_live,
+            target_unavailable: window_live.is_none(),
             created_at: meta.created_at,
             id: worker.id,
         });
     }
     if let Some(meta) = lead {
-        let record = lead_session(&meta, Utc::now())?;
+        let record = lead_session(lead_server, &meta, Utc::now())?;
         sessions.push(SessionUsage {
             route: meta.route,
             id: meta.id,
@@ -122,7 +156,8 @@ pub(crate) fn collect_snapshots(
             agent: meta.agent,
             state: record.state.displayed(),
             usage: record.usage,
-            window_gone: false,
+            window_live: lead_server.map(|_| true),
+            target_unavailable: meta.lead_pane.is_some() && lead_server.is_none(),
             created_at: meta.created_at,
         });
     }
@@ -130,6 +165,7 @@ pub(crate) fn collect_snapshots(
 }
 
 pub(crate) fn lead_session(
+    server: Option<&dyn mux::Backend>,
     meta: &session::SessionMeta,
     now: DateTime<Utc>,
 ) -> Result<telemetry::ResolvedSession> {
@@ -141,9 +177,11 @@ pub(crate) fn lead_session(
         meta.created_at,
         telemetry::initial_deadline(meta.created_at, None)?,
         now,
-        |since| match &meta.lead_pane {
-            Some(pane) => telemetry::process_activity(&Target::pane(pane)?, since, None),
-            None => Ok(Some(false)),
+        |since| match (server, &meta.lead_pane) {
+            (Some(server), Some(pane)) => pane_activity(meta.id.as_str(), || {
+                telemetry::process_activity(server, &Target::pane_on(server, pane)?, since, None)
+            }),
+            _ => Ok(None),
         },
     )
 }
@@ -255,17 +293,35 @@ pub(crate) fn meta_session(
         starting_until,
         now,
         |since| {
-            let state = window_state(meta);
-            let target = match &state {
-                TargetState::Live => WindowTarget::parse(&meta.window)?,
-                TargetState::OrphanRecovered { actual } => actual.clone(),
-                TargetState::LaunchPending { .. }
-                | TargetState::PaneExited
-                | TargetState::WindowDead
-                | TargetState::OrphanGone
-                | TargetState::Unknown { .. } => return Ok(state.liveness()),
-            };
-            telemetry::process_activity(&Target::window(&target), since, Some(&meta.launch))
+            pane_activity(meta.id.as_str(), || {
+                let (server, recorded) = owned_window(meta)?;
+                let state = server.target_state(&recorded, &meta.project, &meta.id)?;
+                let target = match &state {
+                    TargetState::Live => recorded,
+                    TargetState::OrphanRecovered { actual } => actual.clone(),
+                    TargetState::LaunchPending { .. }
+                    | TargetState::PaneExited
+                    | TargetState::WindowDead
+                    | TargetState::OrphanGone
+                    | TargetState::Unknown { .. } => return Ok(state.liveness()),
+                };
+                telemetry::process_activity(
+                    server,
+                    &Target::window(&target),
+                    since,
+                    Some(&meta.launch),
+                )
+            })
         },
     )
+}
+
+fn pane_activity(id: &str, probe: impl FnOnce() -> Result<Option<bool>>) -> Result<Option<bool>> {
+    match probe() {
+        Ok(activity) => Ok(activity),
+        Err(error) => {
+            eprintln!("session {id} activity unavailable: {error:#}");
+            Ok(None)
+        }
+    }
 }

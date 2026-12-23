@@ -39,8 +39,10 @@ class RemoteSetupTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.home = Path(directory.name)
+        self.home = Path(directory.name).resolve()
         self.state = self.home / "private"
+        self.shell = self.state / "bin/niles"
+        self.legacy_tool = self.home / "prepare-config-tool"
         self.config = self.home / ".niles/config.yaml"
         self.service_dir = self.home / "Library/LaunchAgents"
         self.secret = self.home / "secret"
@@ -65,6 +67,7 @@ class RemoteSetupTest(unittest.TestCase):
         self.serve_status = {"Web": {"relay.example.test:443": {"Handlers": {
             "/": {"Proxy": "http://127.0.0.1:8080"}, "/unrelated": {"Path": "/unrelated"}}}}}
         self.patches = [
+            patch.dict(os.environ, PATH=f"{self.shell.parent}{os.pathsep}{os.defpath}"),
             patch.object(services.sys, "platform", "darwin"),
             patch.object(services.subprocess, "run", side_effect=self.command),
             patch.object(setup_common, "request", side_effect=self.http),
@@ -129,6 +132,12 @@ class RemoteSetupTest(unittest.TestCase):
             version = Path(args[0]).read_text()
             return subprocess.CompletedProcess(args, 0, f"niles {version} (hash, built now, features: remote)\n".encode())
         if args[1:3] == ["remote", "prepare-config"]:
+            binary = Path(args[0])
+            selected = self.data["version"]
+            if selected == "1.16.0":
+                self.assertEqual(binary, self.legacy_tool)
+            else:
+                self.assertEqual(binary.read_text(), selected)
             before = Path(args[args.index("--config") + 1])
             data = json.loads(before.read_bytes()) if before.exists() else {}
             overlay = json.loads(kwargs["input"])
@@ -201,7 +210,7 @@ class RemoteSetupTest(unittest.TestCase):
     def apply(self, *, enroll=False):
         plan = self.plan()
         with self.deploy.lock():
-            self.deploy.apply(plan, "fixture-niles", enroll=enroll)
+            self.deploy.apply(plan, self.legacy_tool if plan.version == "1.16.0" else None, enroll=enroll)
 
     def legacy(self):
         self.data["backend"]["legacy"] = True
@@ -232,6 +241,13 @@ class RemoteSetupTest(unittest.TestCase):
     def test_fresh_rolls_back_bad_route_and_healthy_rerun_creates_no_snapshot(self):
         grant = self.data["backend"]["grants"][0]
         del grant["project"]
+        shadow = self.home / "other-bin"
+        shadow.mkdir()
+        other = shadow / "niles"
+        other.touch(mode=0o700)
+        with patch.dict(os.environ, PATH=f"{shadow}{os.pathsep}{os.environ['PATH']}"):
+            with self.assertRaisesRegex(SetupError, "first on the shell PATH"):
+                self.apply()
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
             remote_setup.preview(self.plan(), self.home, self.state)
         self.assertIn("Proposed read grant '123' on all registered projects", stdout.getvalue())
@@ -244,10 +260,12 @@ class RemoteSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(SetupError, "previous deployment was restored"):
             self.apply()
         self.assertFalse(self.config.exists())
+        self.assertFalse(self.shell.is_symlink())
         self.assertFalse(self.running)
         self.bad_route = None
         self.apply()
         self.assertEqual(len(self.running), 2)
+        self.assertEqual(Path(shutil.which("niles")).resolve(), self.running["dev.niles.remote"])
         manifest = json.loads(self.http(self.data["origin"] + "/hosts.json")[2])
         self.assertEqual(manifest["issuer"], self.data["issuer"])
         self.assertNotIn("issuer", manifest["hosts"][0])
@@ -261,16 +279,28 @@ class RemoteSetupTest(unittest.TestCase):
         self.apply()
         backup = self.state / "backups" / self.deploy.last.read_text()
         self.assertEqual((backup / "remote-binary").read_text(), "1.16.0")
-        self.assertEqual(self.running["dev.niles.remote"].read_text(), "1.17.0")
-        config = self.state / "Caddyfile"
-        installed = config.read_bytes()
-        config.write_bytes(installed + b"# operator edit\n")
+        service = services.Service("remote", self.data["backend"], self.home, self.state)
+        service.stop()
+        service.start()
+        self.assertEqual(self.shell.resolve(), self.running["dev.niles.remote"])
+        self.assertEqual(self.shell.read_text(), "1.17.0")
+        self.assertEqual(other.read_bytes(), b"")
+        self.start_failure = SetupError("fixture failed upgrade after switching the shared link")
+        self.data["version"] = "1.18.1"
+        with self.assertRaisesRegex(SetupError, "previous deployment was restored"):
+            self.apply()
+        self.assertEqual(self.shell.resolve(), self.running["dev.niles.remote"])
+        self.assertEqual(self.shell.read_text(), "1.17.0")
         with self.deploy.lock():
-            with self.assertRaisesRegex(SetupError, "changed after activation"):
-                self.deploy.rollback(backup)
-            config.write_bytes(installed)
+            for path in (self.shell, self.state / "Caddyfile"):
+                original = path.rename(path.with_suffix(".original"))
+                path.symlink_to(other)
+                with self.assertRaisesRegex(SetupError, "changed after activation"):
+                    self.deploy.rollback(backup)
+                original.replace(path)
             self.deploy.rollback(backup)
-        self.assertEqual(self.running["dev.niles.remote"].read_text(), "1.16.0")
+        self.assertEqual(self.shell.resolve(), self.running["dev.niles.remote"])
+        self.assertEqual(self.shell.read_text(), "1.16.0")
 
     def test_failed_start_and_interruption_restore_legacy_before_retrying(self):
         self.legacy()
@@ -306,9 +336,16 @@ class RemoteSetupTest(unittest.TestCase):
         self.assertTrue(backups and all(path.read_text() == "previous shell" for path in backups))
         self.assertEqual(self.serve_status["Web"]["relay.example.test:443"]["Handlers"]["/unrelated"],
                          {"Path": "/unrelated"})
-        plist = plistlib.loads((self.service_dir / "dev.niles.remote.plist").read_bytes())
+        definition = self.service_dir / "dev.niles.remote.plist"
+        plist = plistlib.loads(definition.read_bytes())
         self.assertEqual(plist["EnvironmentVariables"]["KEEP"], "existing")
         self.assertNotIn("private-client-secret", (self.state / "Caddyfile").read_text())
+        previous = self.data["backend"]["previous_binary"]
+        plist["ProgramArguments"][0] = previous
+        definition.write_bytes(plistlib.dumps(plist))
+        self.running["dev.niles.remote"] = Path(previous)
+        self.apply()
+        self.assertEqual(self.shell.resolve(), self.running["dev.niles.remote"])
 
     def test_enrollment_waits_for_new_backend_and_keeps_original_route(self):
         self.apply()
@@ -331,8 +368,8 @@ class RemoteSetupTest(unittest.TestCase):
                                 "secret_file": str(secret), "secret_env": "NILES_PWA_CLIENT_SECRET"}
         second_home = self.home / "desktop"
         second = deployment.Deployment(second_home / "private", second_home)
-        with second.lock():
-            second.apply(self.plan(), "fixture-niles")
+        with patch.dict(os.environ, PATH=f"{second.state / 'bin'}{os.pathsep}{os.environ['PATH']}"), second.lock():
+            second.apply(self.plan(), self.legacy_tool)
         self.assertEqual(json.loads((second_home / ".niles/config.yaml").read_bytes())["remote"]["web"]["resource"],
                          "https://relay.example.test/h/desktop/api")
         self.data = relay_plan

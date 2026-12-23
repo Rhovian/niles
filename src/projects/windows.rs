@@ -1,5 +1,5 @@
-use super::status::Segment;
-use crate::mux::{self, PaneLaunch, SessionName};
+use super::{registry::Entry, rows::State, snapshot::LiveProject, status::Segment};
+use crate::mux::{self, Backend, PaneLaunch, SessionName};
 use crate::skills::SkillName;
 use crate::telemetry::{SessionState, Usage};
 use crate::{session, theme, worker};
@@ -11,22 +11,27 @@ use chrono::{DateTime, Utc};
 pub(super) const LEAD_WINDOW: &str = "niles";
 
 pub(super) fn current_lead(
+    server: &dyn Backend,
     session: &SessionName,
     project: &Utf8Path,
 ) -> Result<Option<session::SessionMeta>> {
-    live_lead(session, session::latest_lead(project)?)
-}
-
-pub(super) fn live_lead(
-    session: &SessionName,
-    meta: Option<session::SessionMeta>,
-) -> Result<Option<session::SessionMeta>> {
-    let Some(meta) = meta else { return Ok(None) };
+    let Some(meta) = session::latest_lead(project)? else {
+        return Ok(None);
+    };
     let Some(pane) = meta.lead_pane.as_deref() else {
         return Ok(None);
     };
+    if meta.workspace != project
+        || meta
+            .mux_socket
+            .as_deref()
+            .is_some_and(|id| server.recorded_socket_id() != Some(id))
+        || mux::Target::pane_on(server, pane).is_err()
+    {
+        return Ok(None);
+    }
     let target = mux::WindowTarget::new(session.clone(), LEAD_WINDOW)?;
-    let matches = match mux::backend().live_pane(&target, pane)? {
+    let matches = match server.live_pane(&target, pane)? {
         Some(PaneLaunch::Stable) => true,
         Some(PaneLaunch::Marked(id)) => meta.lead_launch.as_deref() == Some(id.as_str()),
         Some(PaneLaunch::Legacy { session_created }) => {
@@ -68,45 +73,42 @@ pub(super) struct SessionAgents {
 }
 
 pub(super) fn session_agents(
-    session: &SessionName,
-    project: Option<&Utf8Path>,
+    entry: &Entry,
+    live: LiveProject,
     now: DateTime<Utc>,
-) -> Result<Option<SessionAgents>> {
-    let Some(windows) = mux::backend().windows(session)? else {
-        return Ok(None);
+) -> Result<(State, SessionAgents)> {
+    let workers = worker::status_workers(&entry.path)?;
+    let state = live.state(
+        workers
+            .iter()
+            .any(|worker| worker.state == SessionState::Working),
+    );
+    let recorded =
+        |name: &str| format!("{}{}:{name}", live.server.namespace(), entry.name.as_str());
+    let matches = |worker: &worker::StatusWorker, window: &str| {
+        worker.window == recorded(window)
+            && worker
+                .recorded_socket
+                .as_deref()
+                .is_none_or(|id| live.server.recorded_socket_id() == Some(id))
     };
-    let (lead, workers) = match project {
-        Some(path) => (current_lead(session, path)?, worker::status_workers(path)?),
-        None => (None, Vec::new()),
-    };
-    let recorded = |name: &str| mux::recorded(session, name);
+    let windows = live.windows;
     let lost = workers
         .iter()
-        .filter(|worker| {
-            !windows
-                .iter()
-                .any(|window| worker.window == recorded(&window.name))
-        })
+        .filter(|worker| !windows.iter().any(|window| matches(worker, &window.name)))
         .map(|worker| (worker.id.clone(), worker.skill.clone()))
         .collect();
     let windows = windows
         .into_iter()
         .map(|window| {
-            let (kind, state, tokens, age) = if project.is_some() && window.name == LEAD_WINDOW {
-                let record = lead
-                    .as_ref()
-                    .map(|meta| worker::lead_session(meta, now))
-                    .transpose()?;
-                let state = record
-                    .as_ref()
-                    .map_or(SessionState::Unknown, |record| record.state);
-                let usage = record.and_then(|record| record.usage);
-                let (state, tokens) = usage_fields(state, usage.as_ref())?;
-                let runtime = lead.as_ref().map(|lead| age(now, lead.created_at));
+            let (kind, state, tokens, age) = if window.name == LEAD_WINDOW {
+                let activity = live.activity.as_ref();
+                let lead_state = activity.map_or(SessionState::Starting, |record| record.state);
+                let usage = activity.and_then(|record| record.usage.as_ref());
+                let (state, tokens) = usage_fields(lead_state, usage)?;
+                let runtime = live.lead.as_ref().map(|lead| age(now, lead.created_at));
                 (WindowKind::Lead, state, tokens, runtime)
-            } else if let Some(worker) = workers
-                .iter()
-                .find(|worker| worker.window == recorded(&window.name))
+            } else if let Some(worker) = workers.iter().find(|worker| matches(worker, &window.name))
             {
                 let (state, tokens) = usage_fields(worker.state, worker.usage.as_ref())?;
                 (
@@ -118,7 +120,7 @@ pub(super) fn session_agents(
             } else {
                 (WindowKind::Plain, None, None, None)
             };
-            let label = window_label(&window.name, project.is_some(), kind.worker_id());
+            let label = window_label(&window.name, true, kind.worker_id());
             Ok(AgentWindow {
                 name: window.name,
                 kind,
@@ -131,7 +133,7 @@ pub(super) fn session_agents(
             })
         })
         .collect::<Result<_>>()?;
-    Ok(Some(SessionAgents { windows, lost }))
+    Ok((state, SessionAgents { windows, lost }))
 }
 
 pub(super) fn labels(

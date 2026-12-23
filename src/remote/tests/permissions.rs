@@ -49,7 +49,7 @@ async fn worker_messages_reserve_only_existing_workers_before_lookup() {
     drop(busy);
     chat::with_worker_input("project", "session", |chat| {
         let text = message::Message::from_text(":approve 100 yes".into())?;
-        message::deliver(chat.unwrap(), text, None, |pane, _| {
+        message::deliver(chat.unwrap(), text, None, |_, pane, _| {
             assert!(pane.to_string().contains("renamed"));
             assert!(Scope::Worker(&project, "session").reserve().is_err());
             Ok(())

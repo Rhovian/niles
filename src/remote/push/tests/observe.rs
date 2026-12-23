@@ -42,7 +42,7 @@ fn waiting_and_operator_transitions_do_not_replay_history_or_retain_exited_sessi
     let send = |text: &str, subscription: &Subscription, success: bool| {
         let record = only_mut(&mut fixture.records.lock().unwrap()).clone();
         let mut chat = Chat::lead(&record).unwrap();
-        chat.target = Some(Target::pane("%1").unwrap());
+        chat.target = Some((crate::mux::backend(), Target::pane("%1").unwrap()));
         let message = serde_json::from_value(
             serde_json::json!({"text": text, "sender_device": DeviceId::from_endpoint(&subscription.0.endpoint)}),
         )
@@ -51,7 +51,7 @@ fn waiting_and_operator_transitions_do_not_replay_history_or_retain_exited_sessi
             principal: principal("alice"),
             observer: observer.clone(),
         };
-        message::deliver(chat, message, Some(sender), |_, text| {
+        message::deliver(chat, message, Some(sender), |_, _, text| {
             let mut tracker = observer
                 .0
                 .try_lock()

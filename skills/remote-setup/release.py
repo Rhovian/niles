@@ -23,6 +23,10 @@ def stage_release(state, plan):
             print(f"Staged Niles {plan.version} with remote support")
     if plan.backend is not None:
         binary_version(binary, plan.version)
+        # `niles update` uses this marker to keep the staged Cargo root pinned.
+        marker = binary.parent.parent / ".niles-remote-setup"
+        if not marker.exists():
+            marker.touch()
     if plan.relay is not None and not web.exists():
         with tempfile.TemporaryDirectory(dir=release) as work:
             archive = Path(work) / "niles-web.tar.gz"

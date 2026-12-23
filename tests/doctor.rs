@@ -91,6 +91,7 @@ printf 'service = {\n\tprogram = %s\n\tpid = %s\n}\n' "$SERVICE_PROGRAM" "$pid"
     let doctor = |pid: &str, program: &str| {
         let output = env
             .niles(&env.root, &["doctor"])
+            .env("PATH", format!("{}:/usr/bin:/bin", env.bin.display()))
             .env("SERVICE_PID", pid)
             .env("SERVICE_PROGRAM", program)
             .output()
@@ -123,18 +124,59 @@ printf 'service = {\n\tprogram = %s\n\tpid = %s\n}\n' "$SERVICE_PROGRAM" "$pid"
     } else {
         "disabled"
     };
-    for (pid, program, feature, state) in [
-        ("0", disabled, "disabled", "stopped"),
-        ("self", niles, built_feature, "running binary matches"),
-        ("self", disabled, "disabled", "running binary differs"),
+    let shell = env.bin.join("niles");
+    for (pid, program, feature, state, shell_target, shell_state) in [
+        ("0", disabled, "disabled", "stopped", disabled, None),
+        (
+            "self",
+            niles,
+            built_feature,
+            "running binary matches",
+            disabled,
+            Some("differs"),
+        ),
+        (
+            "self",
+            disabled,
+            "disabled",
+            "running binary differs",
+            niles,
+            Some("matches"),
+        ),
         (
             "self",
             legacy.to_str().unwrap(),
             "unknown",
             "running binary differs",
+            niles,
+            Some("matches"),
         ),
     ] {
+        std::os::unix::fs::symlink(shell_target, &shell).unwrap();
         let stdout = doctor(pid, program);
+        fs::remove_file(&shell).unwrap();
+        assert!(
+            stdout.contains(&format!("remote shell program: {}\n", shell.display())),
+            "{stdout}"
+        );
+        let configured = if shell_target == program {
+            "matches"
+        } else {
+            "differs"
+        };
+        assert!(
+            stdout.contains(&format!(
+                "remote shell vs configured service: {configured}\n"
+            )),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("remote shell vs running service: ")),
+            shell_state,
+            "{stdout}"
+        );
         assert!(
             stdout.contains(&format!("remote service program: {program}\n")),
             "{stdout}"
