@@ -28,7 +28,7 @@ impl Herdr {
         Ok(())
     }
 
-    fn move_pane(&self, pane: &Managed, destination: Value, focus: bool) -> Result<Pane> {
+    fn move_pane(&self, pane: &Managed, destination: Value) -> Result<Pane> {
         #[derive(Deserialize)]
         struct Move {
             move_result: Outcome,
@@ -42,7 +42,7 @@ impl Herdr {
         let Move { move_result } = self.call(
             "pane.move",
             json!({
-                "pane_id":pane.pane.pane_id,"destination":destination,"focus":focus
+                "pane_id":pane.pane.pane_id,"destination":destination,"focus":false
             }),
         )?;
         ensure!(
@@ -65,13 +65,13 @@ impl Herdr {
             Some(id) => json!({"type":"new_tab","workspace_id":id,"label":label}),
             None => json!({"type":"new_workspace","label":"Niles agents","tab_label":label}),
         };
-        self.move_pane(pane, destination, false)
+        self.move_pane(pane, destination)
     }
 
-    fn beside(&self, pane: &Managed, tree: &Pane, focus: bool) -> Result<Pane> {
+    fn beside(&self, pane: &Managed, tree: &Pane) -> Result<Pane> {
         self.move_pane(pane, json!({
             "type":"tab","tab_id":tree.tab_id,"target_pane_id":tree.pane_id,"split":"right","ratio":0.25
-        }), focus)
+        }))
     }
 
     // Reattach may encounter the old one-workspace layout or a workspace with user panes.
@@ -90,9 +90,9 @@ impl Herdr {
         } else {
             if layout.contains_other_panes(&tree.pane.workspace_id) {
                 let moved =
-                    self.move_pane(tree, json!({"type":"new_workspace","label":"Niles"}), false)?;
+                    self.move_pane(tree, json!({"type":"new_workspace","label":"Niles"}))?;
                 if let Some(view) = displayed {
-                    self.beside(view, &moved, false)?;
+                    self.beside(view, &moved)?;
                 }
             }
             layout
@@ -110,8 +110,6 @@ impl Herdr {
         Ok(())
     }
 
-    // Park the old view before bringing the new PTY alongside the explorer.
-    // https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api/panes.rs
     pub(super) fn view(&self, explorer: &Target, target: &WindowTarget, focus: bool) -> Result<()> {
         let layout = self.layout()?;
         let explorer = layout.resolve(explorer)?;
@@ -135,10 +133,9 @@ impl Herdr {
         if let Some(current) = layout.beside(explorer) {
             self.park(current, workspace)?;
         }
-        self.beside(next, tree, focused)?;
-        if !focused {
-            tree.focus(self)?;
-        }
-        Ok(())
+        let next = self.beside(next, tree)?;
+        // Herdr 0.9.5 reapplies PTY geometry on pane.focus, while pane.move only updates layout.
+        // https://github.com/herdrdev/herdr/blob/v0.9.5/src/server/headless/client_views.rs#L287-L309
+        if focused { &next } else { tree }.focus(self)
     }
 }

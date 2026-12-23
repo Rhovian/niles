@@ -1,12 +1,17 @@
 """Real Herdr 0.9.5 layout check using TestEnv's private HOME and fake Claude CLI."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
+import termios
+import threading
 import time
 import tomllib
 
@@ -26,7 +31,7 @@ def executable(path, text):
     path.chmod(0o700)
 
 
-# Keep the real server and pane APIs. Bare niles's final attach has no test client.
+# Start the real client separately so Niles's bare attach returns to the fixture.
 executable(Path("bin/herdr"), f'#!/bin/sh\n[ "$#" = 0 ] && exit 0\nexec {shlex.quote(herdr)} "$@"\n')
 Path("bin/catalogue").mkdir()
 Path("bin/claude").rename("bin/catalogue/claude")
@@ -37,7 +42,20 @@ if [ -z "$NILES_AGENT_DIR" ]; then
     env | grep '^HERDR_.*_\(ID\|PATH\)=' > lead.env
 fi
 awk 'BEGIN { for (i = 1; i <= 100; i++) print "history row", i }'
-while IFS= read -r line; do printf 'received: %s\n' "$line"; done
+while IFS= read -r line; do
+    case "$line" in
+        emit\ *)
+            args=${line#emit }
+            marker=${args%% *}
+            stty size > "$marker.size"
+            awk -v marker="$marker" -v width="${args#* }" 'BEGIN {
+                printf "%s", marker
+                for (i = 2 * length(marker) + 5; i < width; i++) printf "x"
+                print marker "-tail"
+            }' ;;
+        *) printf 'received: %s\n' "$line" ;;
+    esac
+done
 ''')
 Path("activity-agent.py").write_text(r'''
 from datetime import datetime, timezone
@@ -110,6 +128,47 @@ def pid(pane):
     return api("pane.process_info", pane_id=pane["pane_id"])["process_info"]["shell_pid"]
 
 
+def attach_client():
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 170, 0, 0))
+
+    def claim_tty():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    try:
+        client = subprocess.Popen([herdr], env={**env, "HERDR_SOCKET_PATH": str(endpoint),
+                                               "HERDR_CONFIG_PATH": str(generated)},
+                                  stdin=slave, stdout=slave, stderr=slave,
+                                  pass_fds=(slave,), preexec_fn=claim_tty)
+    finally:
+        os.close(slave)
+
+    def drain():
+        with os.fdopen(master, "rb", buffering=0) as stream:
+            try:
+                while stream.read(65536):
+                    pass
+            except OSError:
+                if client.poll() is None:
+                    raise
+
+    threading.Thread(target=drain, daemon=True).start()
+    return client
+
+
+def output(label, marker, length, columns):
+    pane = panes()[label]
+    file = Path(marker + ".size")
+    tail = marker + "-tail"
+    line = marker.ljust(length - len(tail), "x") + tail
+    api("pane.send_text", pane_id=pane["pane_id"], text=f"emit {marker} {length}")
+    api("pane.send_keys", pane_id=pane["pane_id"], keys=["Enter"])
+    wait_for(lambda: file.exists() and file.stat().st_size)
+    assert file.read_text().split() == ["40", str(columns)], (marker, file.read_text())
+    return line
+
+
 def attach_view(label, key, *, one_tab=True):
     # The explorer handles the real input, including when it inherits the original pane ID.
     api("pane.send_keys", pane_id=panes()[explorer]["pane_id"], keys=[key])
@@ -123,6 +182,7 @@ def attach_view(label, key, *, one_tab=True):
 explorer, lead = "niles+home:explorer", "installed:niles"
 worker_a, worker_b, worker_c = ("installed:niles-" + name for name in "abc")
 settings.write_text("backend: herdr\n")
+client = None
 try:
     run(*setup)
     wait_for(lambda: Path("lead.env").is_file() and Path("lead.env").stat().st_size > 0)
@@ -181,7 +241,13 @@ try:
     wait_for(lambda: Path("background-command").exists())
     assert state() == "working", "a real background shell command must count as work"
     print("PASS idle worker with a persistent helper and live worker background command")
+    client = attach_client()
+    # The real client resizes all tabs when it attaches. Wait for the new geometry.
+    wait_for(lambda: panes()[worker_a]["scroll"]["viewport_rows"] == 40
+             and api("pane.layout", pane_id=panes()[explorer]["pane_id"])["layout"]["area"]["width"] == 170)
+    wide_lines = [output(worker_a, f"before{n}", n, 169) for n in (131, 168)]
     first = attach_view(worker_a, "'")
+    output(worker_a, "selected", 100, 126)
     run("send", "--checkin", "off", "a", "reply-after-move", **inherited)
     history = run("peek", "a", "--lines", "0", **inherited)
     assert "history row 1\n" in history
@@ -190,6 +256,13 @@ try:
     parked = panes()[worker_a]
     assert parked["pane_id"] != first["pane_id"]
     assert parked["terminal_id"] == first["terminal_id"] and pid(parked) == before[worker_a][1]
+    wide_lines.append(output(worker_a, "while-parked", 168, 169))
+    attach_view(worker_a, ";")
+    output(worker_a, "reselected", 100, 126)
+    history = run("peek", "a", "--lines", "0", **inherited)
+    assert all(line in history.replace("\n", "") for line in wide_lines), history
+    attach_view(worker_b, "'")
+    print("PASS 169-column parked PTY, 126-column split PTY and complete long lines after switching")
     run("close", "a", **inherited)
     assert worker_a not in panes() and panes()[worker_b]["focused"]
     run("close", "b", **inherited)
@@ -203,6 +276,9 @@ try:
     assert api("pane.get", pane_id=user["pane_id"])["pane"]["terminal_id"] == user["terminal_id"]
     print("PASS tab-bar opt-in restores the shared tab layout")
 finally:
+    if client:
+        client.terminate()
+        client.wait(timeout=5)
     if endpoint.exists():
         subprocess.run([herdr, "server", "stop"], check=True, capture_output=True,
                        env={**env, "HERDR_SOCKET_PATH": str(endpoint)}, timeout=10)
