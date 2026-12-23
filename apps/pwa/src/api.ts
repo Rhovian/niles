@@ -38,6 +38,8 @@ export const snapshotSchema = z.object({
 export type Message = { text: string };
 export type Connection = 'live' | 'reconnecting' | 'catching up' | 'disconnected';
 
+export const gatewayUnavailable = (status: number) => [502, 503, 504].includes(status);
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly detail?: string) { super(detail ?? `API request failed (${status})`); }
 }
@@ -87,11 +89,16 @@ export function connectionError(cause: unknown): string {
 export const leadBase = (id: string, prefix = '') => `${prefix}/api/sessions/${encodeURIComponent(id)}`;
 export const workerBase = (project: string, id: string, prefix = '') => `${prefix}/api/projects/${encodeURIComponent(project)}/workers/${encodeURIComponent(id)}`;
 
-async function request(method: 'PUT' | 'DELETE', url: string) {
-  const response = await apiFetch(url, { method });
-  if (response.status === 200 || response.status === 404) return;
+async function request(method: 'PUT' | 'DELETE', url: string, signal?: AbortSignal) {
+  const response = await apiFetch(url, { method, signal });
+  if (response.status === 200 || (method === 'DELETE' && response.status === 404)) return;
+  if (method === 'PUT') {
+    if (response.status === 401) throw new ApiError(401, 'Sign in to this host and try again.');
+    if (response.status === 403) throw new ApiError(403, 'You need an “operate” grant to start this project.');
+    if (response.status === 404) throw new ApiError(404, 'This project is no longer registered on this host.');
+  }
   throw new ApiError(response.status, response.status === 409 ? await response.text() : undefined);
 }
-export const startProject = (name: string, prefix = '') => request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`);
+export const startProject = (name: string, prefix = '', signal?: AbortSignal) => request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`, signal);
 export const stopProject = (name: string, prefix = '') => request('DELETE', `${prefix}/api/projects/${encodeURIComponent(name)}/session`);
 export const closeWorker = (project: string, id: string, prefix = '') => request('DELETE', workerBase(project, id, prefix));

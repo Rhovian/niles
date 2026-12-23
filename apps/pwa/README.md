@@ -105,9 +105,10 @@ the client percent-encodes session IDs in URL path segments.
   links use `project/worker-id` as the session ID.
   Lost workers have readable transcripts; sending returns 503. Unknown IDs return 404.
 - `PUT /api/projects/:project/session` starts the saved manifest's entry skill,
-  bypassing the skill picker. Already running returns 200. Start returns 409 with one
-  fixed plain-text body: `Project directory missing`, `No saved manifest; start once
-  at the desk`, or `Tmux session name held by a foreign session`.
+  bypassing the skill picker. Success returns 200.
+  Start returns 409 with a fixed plain-text reason:
+  `Project directory missing`, `No saved manifest; start once at the desk`,
+  or `Project session belongs to another directory`.
 - `DELETE /api/projects/:project/session` closes workers then stops the tagged project
   session; `DELETE /api/projects/:project/workers/:id` closes a live or lost worker.
   Both return 200 on success, 404 when already gone/unregistered. Stop/Close ask for
@@ -139,19 +140,21 @@ in offline caches. Notification clicks navigate the app, so finish any draft fir
 Dismiss any notifications left by the older, untagged app version once after upgrading.
 
 The hamburger menu lists all registered projects and workers grouped by skill,
-including lost workers. Selecting a project opens its live entry chat; the project
+including lost workers. **Open … lead chat** opens the entry chat and, with an
+operate grant, starts the saved default lead if the project is stopped. The project
 name is remembered in local storage across visits and entry restarts. Notification
 session links still open the corresponding project. With no selection, the main
 screen shows the Niles logo and invites opening projects on the sidebar. Worker
-rows open direct chat; Start launches the entry skill and Stop/Close end sessions/workers.
+rows open direct chat. Stop and Close end sessions and workers, respectively.
 The local mock refuses control and worker chat with 501.
 
-Chat panes share the top toolbar: hamburger, pane skill/name, recorded model label,
-connection status, and the Niles logo at the right. Older leads without recorded
-models use their agent family; legacy workers use their saved agent label. Model
-fields are additive optional API v1 metadata. The chat follows the latest content
-through viewport and content resizing; scrolling up pauses following until the
-operator scrolls back to the bottom. No extra scroll controls are shown.
+Chat panes share a toolbar with the menu button, pane skill/name, recorded
+model label, and Niles logo. Connection notices appear in the chat. Older leads
+use their agent family when the model is missing. Legacy workers use their
+saved agent label. Model fields are additive optional API v1 metadata. The
+chat follows the latest content through viewport and content resizing.
+Scrolling up pauses following until the operator scrolls back to the bottom.
+No extra scroll controls are shown.
 
 ## Host manifest
 
@@ -185,8 +188,8 @@ Each host refreshes independently every 15 seconds and on window focus, with an
 eight-second request timeout. Network failures, timeouts and relay 502/503/504
 responses show **Asleep**, clear that host's chat, and recover on a later refresh.
 The last telemetry snapshot stays available across launches for unreachable hosts.
-Each host entry supplies its `client_id`. With host token exchange enabled, the
-client IDs must be distinct.
+Each host entry supplies its `client_id` and can override the top-level `issuer`.
+With host token exchange enabled, client IDs must be distinct within each issuer.
 Notification registration verifies a shared VAPID key and registers one browser
 subscription through every host’s `/h/<id>/api/push/...` endpoints. No transcripts,
 host responses or outgoing messages are cached or queued.

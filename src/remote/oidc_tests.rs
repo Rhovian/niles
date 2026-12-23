@@ -155,6 +155,8 @@ case "$1" in
     echo "can't find session" >&2; exit 1
   fi ;;
   display) project=${4#=}; printf '%s/%s\n' "$NILES_MCP_TEST_FIXTURES" "${project%:}" ;;
+  list-panes) project=${4#=}; launch=$(cat "$NILES_MCP_TEST_FIXTURES/${project%:}/live") || exit 1
+    printf 'niles\t%%0\t0\t0\tenv NILES_LEAD_LAUNCH=%s niles start\n' "$launch" ;;
   list-windows) touch "$NILES_MCP_TEST_FIXTURES/looked-up"; case "$4$5" in
     *niles-worker-id*) printf 'project:renamed\t%s/project\tsession\t0\n' "$NILES_MCP_TEST_FIXTURES" ;;
     *pane_dead*) printf 'niles\t0\n' ;;
@@ -196,7 +198,7 @@ fn register_projects(root: &Utf8Path) {
     register(root, "stopped");
     for project in ["mcp-project", "another-project"] {
         let workspace = register(root, project);
-        atomic_write(workspace.join("live"), "").unwrap();
+        atomic_write(workspace.join("live"), "fixture").unwrap();
         let dir = session::sessions_dir(&workspace).unwrap().join("session");
         fs::create_dir_all(&dir).unwrap();
         let transcript = dir.join("transcript");
@@ -216,6 +218,7 @@ fn register_projects(root: &Utf8Path) {
         atomic_write(dir.join("session.json"), json!({
             "id": "session", "agent": "pi", "entry_skill": "lead",
             "created_at": chrono::Utc::now(), "workspace": workspace, "brief": dir.join("brief.md"),
+            "lead_pane": "%0", "lead_launch": "fixture",
             "session_link": {"family":"pi","session_dir":transcript},
         }).to_string()).unwrap();
     }
@@ -441,6 +444,7 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
     let text = snapshot.pointer("/turns/0/text").unwrap().as_str().unwrap();
     assert_eq!(text, format!("x{}", "é".repeat(12_287)));
 
+    atomic_write(root.join("mcp-project/live"), "replacement").unwrap();
     for (name, args, error) in [
         (
             "start_lead",
@@ -461,7 +465,7 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
         (
             "message_lead",
             json!({"project": "mcp-project", "text": "hello"}),
-            "Agent pane is unavailable",
+            "No running lead session",
         ),
     ] {
         assert_tool_error(call(&app, &job, name, args).await, error).await;

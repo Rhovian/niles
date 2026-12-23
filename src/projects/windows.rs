@@ -1,5 +1,5 @@
 use super::status::Segment;
-use crate::mux::{self, SessionName};
+use crate::mux::{self, PaneLaunch, SessionName};
 use crate::skills::SkillName;
 use crate::telemetry::{SessionState, Usage};
 use crate::{session, theme, worker};
@@ -9,6 +9,33 @@ use chrono::{DateTime, Utc};
 
 /// The lead's window in every project session.
 pub(super) const LEAD_WINDOW: &str = "niles";
+
+pub(super) fn current_lead(
+    session: &SessionName,
+    project: &Utf8Path,
+) -> Result<Option<session::SessionMeta>> {
+    live_lead(session, session::latest_lead(project)?)
+}
+
+pub(super) fn live_lead(
+    session: &SessionName,
+    meta: Option<session::SessionMeta>,
+) -> Result<Option<session::SessionMeta>> {
+    let Some(meta) = meta else { return Ok(None) };
+    let Some(pane) = meta.lead_pane.as_deref() else {
+        return Ok(None);
+    };
+    let target = mux::WindowTarget::new(session.clone(), LEAD_WINDOW)?;
+    let matches = match mux::backend().live_pane(&target, pane)? {
+        Some(PaneLaunch::Stable) => true,
+        Some(PaneLaunch::Marked(id)) => meta.lead_launch.as_deref() == Some(id.as_str()),
+        Some(PaneLaunch::Legacy { session_created }) => {
+            meta.lead_launch.is_none() && meta.created_at.timestamp() >= session_created
+        }
+        None => false,
+    };
+    Ok(matches.then_some(meta))
+}
 
 pub(super) enum WindowKind {
     Lead,
@@ -49,7 +76,7 @@ pub(super) fn session_agents(
         return Ok(None);
     };
     let (lead, workers) = match project {
-        Some(path) => (session::latest_lead(path)?, worker::status_workers(path)?),
+        Some(path) => (current_lead(session, path)?, worker::status_workers(path)?),
         None => (None, Vec::new()),
     };
     let recorded = |name: &str| mux::recorded(session, name);

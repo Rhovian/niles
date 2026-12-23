@@ -50,16 +50,18 @@ it('blocks chat on API version mismatch', async () => {
 });
 it('shows catching up until snapshot, reconnects, and fails closed on bad events', async () => {
   renderChat();
-  expect(screen.getByRole('status').textContent).toBe('catching up');
+  expect(screen.getByRole('status').textContent).toBe('Catching up…');
   Stream.latest.emit('snapshot', emptySnapshot);
-  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('live'));
+  await waitFor(() => expect(screen.queryByText(/catching up/i)).toBeNull());
   Stream.latest.onerror?.();
   await screen.findByText(/Reconnect Tailscale/);
-  Stream.latest.onopen?.();
-  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('catching up'));
+  await act(async () => { Stream.latest.onopen?.(); });
+  expect(screen.getByText(/Reconnect Tailscale/)).toBeDefined();
+  Stream.latest.emit('snapshot', emptySnapshot);
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(screen.queryByRole('status')).toBeNull();
   Stream.latest.emit('snapshot', { turns: 'invalid' });
   await screen.findByText(/Invalid event/);
-  expect(screen.getByRole('status').textContent).toBe('disconnected');
   expect(screen.queryByText(/Reconnect Tailscale/)).toBeNull();
   expect(Stream.latest.close).toHaveBeenCalled();
 });
@@ -102,7 +104,6 @@ it('surfaces a terminal stream failure and allows explicit reconnection', async 
   Stream.latest.readyState = Stream.CLOSED;
   Stream.latest.onerror?.();
   await screen.findByText(/Session stream closed/);
-  expect(screen.getByRole('status').textContent).toBe('disconnected');
   expect(screen.queryByText(/Reconnect Tailscale/)).toBeNull();
   const previous = Stream.latest;
   fireEvent.click(screen.getByText('Reconnect'));
@@ -131,7 +132,7 @@ it.each([403, 'network'])('rejects premature submission and clears send failure 
   fireEvent.submit(container.querySelector('form')!);
   expect(fetch).not.toHaveBeenCalled();
   Stream.latest.emit('snapshot', emptySnapshot);
-  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('live'));
+  await waitFor(() => expect(screen.queryByText(/catching up/i)).toBeNull());
   fireEvent.submit(container.querySelector('form')!);
   await screen.findByText(/Draft restored/);
   expect((screen.getByLabelText('Message agent') as HTMLTextAreaElement).value).toBe('hello');
@@ -194,7 +195,7 @@ it('keeps lead dots through agent prose until the server reports waiting again',
   expect(screen.getByText('codex')).toBeDefined();
   await waitFor(() => expect(Stream.latest).not.toBe(previous));
   Stream.latest.emit('snapshot', { turns: [{ id: 'user', role: 'user', text: 'hello' }], truncated: false });
-  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('live'));
+  await waitFor(() => expect(screen.queryByText(/catching up/i)).toBeNull());
   expect(screen.queryByRole('status', { name: 'Waiting for reply' })).toBeNull();
   vi.mocked(Element.prototype.scrollIntoView).mockClear();
   Stream.latest.emit('status', { ...session, waiting: false });

@@ -57,6 +57,14 @@ async fn worker_messages_reserve_only_existing_workers_before_lookup() {
     })
     .unwrap();
     assert!(lookup.exists());
+
+    write_worker_meta(&project, "lost", "project:gone", chrono::Utc::now(), None);
+    assert_eq!(send("lost").await, StatusCode::SERVICE_UNAVAILABLE);
+    let args = json!({"project":"project", "worker_id":"lost", "text":"hello"});
+    let reply = body(call(&app, bearer, "message_worker", args).await).await;
+    assert_eq!(json_field(&reply, "/result/isError"), &json!(true));
+    let message = json_field(&reply, "/result/content/0/text");
+    assert_eq!(message, "Agent pane is unavailable");
 }
 
 #[tokio::test]

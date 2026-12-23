@@ -29,6 +29,7 @@ list-windows) case "$*" in
     else printf 'niles\t0\nw\t0\n'; fi ;;
   *) printf '0\tniles\n1\tw\n' ;;
   esac ;;
+list-panes) cat "$TMUX_LOG.panes" ;;
 new-session) touch "$TMUX_LOG.running"; if [ -f "$TMUX_LOG.race" ]; then echo duplicate >&2; exit 1; fi ;;
 kill-session) rm "$TMUX_LOG.running"; if [ -f "$TMUX_LOG.stop-race" ]; then echo vanished >&2; exit 1; fi ;;
 esac
@@ -158,8 +159,49 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
     assert!(!env.tmux_log().contains("kill-session"));
     fs::remove_file(marker(&env, "foreign")).unwrap();
     fs::remove_file(marker(&env, "running")).unwrap();
+    let session = state_dir(&env.root).join("sessions/test/session.json");
+    fs::create_dir_all(session.parent().unwrap()).unwrap();
+    atomic_write(&session, "{").unwrap();
     server.status("PUT", "/api/projects/api/session", "", 200);
+    assert!(
+        server
+            .status("GET", "/api/projects", "", 200)
+            .contains("session metadata is unreadable")
+    );
     let log = env.tmux_log();
+    let launch_id = log
+        .split_whitespace()
+        .find_map(|argument| argument.strip_prefix("NILES_LEAD_LAUNCH="))
+        .expect("the tmux lead launch must carry an identity");
+    let command =
+        format!("env -u NILES_SETUP NILES_BACKEND=tmux NILES_LEAD_LAUNCH={launch_id} niles start");
+    let since = 1767225599;
+    for (pane, dead, launch, command, created, expected) in [
+        ("%0", 0, None, command.as_str(), since, false),
+        ("%0", 0, Some("old"), command.as_str(), since, false),
+        ("%1", 0, Some(launch_id), command.as_str(), since, false),
+        ("%0", 1, Some(launch_id), command.as_str(), since, false),
+        ("%0", 0, Some(launch_id), command.as_str(), since, true),
+        ("%0", 0, None, "niles start", since, true),
+        ("%0", 0, None, "niles start", since + 2, false),
+    ] {
+        let meta = json!({"id":"test", "entry_skill":"lead", "agent":"claude", "workspace":env.root,
+            "brief":env.root.join("lead.md"), "created_at":"2026-01-01T00:00:00Z", "lead_pane":"%0", "lead_launch":launch});
+        atomic_write(&session, meta.to_string()).unwrap();
+        atomic_write(
+            marker(&env, "panes"),
+            format!("niles\t{pane}\t{dead}\t{created}\t{command}\n"),
+        )
+        .unwrap();
+        let response = server.status("GET", "/api/sessions", "", 200);
+        assert_eq!(
+            response.contains("api:test"),
+            expected,
+            "{pane} {dead} {command}: {response}"
+        );
+    }
+    atomic_write(marker(&env, "panes"), "malformed listing\n").unwrap();
+    server.status("GET", "/api/projects", "", 500);
     assert!(log.contains("start --keep-skills"), "{log}");
     assert!(log.contains("env -u NILES_SETUP"));
     assert!(!log.contains("--setup"));

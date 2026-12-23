@@ -1,7 +1,7 @@
 import { EventSource } from 'eventsource';
 import { apiFetch } from './auth';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { type Permission, permissionsSchema, type Connection, type Session, type Turn, RECENT_TURN_LIMIT, TAILNET_UNREACHABLE, connectionError, sendMessage, sessionSchema, snapshotSchema, turnSchema } from './api';
+import { ApiError, type Permission, permissionsSchema, type Connection, type Session, type Turn, RECENT_TURN_LIMIT, TAILNET_UNREACHABLE, connectionError, gatewayUnavailable, sendMessage, sessionSchema, snapshotSchema, turnSchema } from './api';
 import { createPortal } from 'preact/compat';
 import { Markdown } from './Markdown';
 import { PermissionPrompt } from './PermissionPrompt';
@@ -47,7 +47,13 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
   }, []);
   useEffect(() => {
     setConnection('catching up'); setStreamError('');
-    const stream = new EventSource(new URL(`${base}/events`, location.origin), { fetch: apiFetch });
+    const stream = new EventSource(new URL(`${base}/events`, location.origin), { fetch: async (url, options) => {
+      const response = await apiFetch(url, options);
+      // EventSource retries rejected fetches but permanently closes on a non-200 response.
+      // https://github.com/EventSource/eventsource/blob/v4.1.0/src/EventSource.ts
+      if (gatewayUnavailable(response.status)) throw new ApiError(response.status);
+      return response;
+    } });
     const receive = (name: string, accept: (data: unknown) => void) => {
       stream.addEventListener(name, event => {
         try { accept(JSON.parse((event as MessageEvent<string>).data)); }
@@ -58,7 +64,6 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       });
     };
     // A snapshot, rather than open, proves catch-up completed.
-    stream.onopen = () => setConnection('catching up');
     stream.onerror = () => {
       if (stream.readyState === EventSource.CLOSED) {
         setConnection('disconnected');
@@ -127,10 +132,10 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
     }
   }
   const replying = !permissions.length && (working ?? waitingForReply) && connection === 'live';
-  const heading = <><h2 title={pane ?? title}>{pane ?? title}</h2><small title={subtitle}>{subtitle}</small>
-    <span class={`pill ${connection === 'live' ? 'live' : ''}`} role="status">{connection}</span></>;
+  const heading = <><h2 title={pane ?? title}>{pane ?? title}</h2><small title={subtitle}>{subtitle}</small></>;
   return <section class="chat" aria-label={`Chat with ${title}`}>
     {headerTarget ? createPortal(heading, headerTarget) : <header>{heading}</header>}
+    {connection === 'catching up' && <p class="banner" role="status">Catching up…</p>}
     {connection === 'reconnecting' && <p class="banner" role="alert">{TAILNET_UNREACHABLE}</p>}
     {streamError && <p class="banner" role="alert">{streamError} <button onClick={() => setAttempt(old => old + 1)}>Reconnect</button></p>}
     {sendError && <p class="banner" role="alert">{sendError}</p>}

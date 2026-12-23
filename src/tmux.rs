@@ -8,7 +8,7 @@ mod panels;
 mod session;
 mod target;
 use crate::mux::{
-    Backend, CursorPosition, Highlight, LeadStart, SessionName, Target, TargetState,
+    Backend, CursorPosition, Highlight, LeadStart, PaneLaunch, SessionName, Target, TargetState,
     UnconfirmedLaunch, Window, WindowTarget, WorkerStart, format_capture,
     send::{self, Pane},
 };
@@ -273,6 +273,10 @@ impl Backend for Tmux {
 
     fn lead_running(&self, session: &SessionName) -> Result<bool> {
         session::lead_running(session)
+    }
+
+    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
+        session::live_pane(target, id)
     }
 
     fn open_session(

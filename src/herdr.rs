@@ -1,8 +1,8 @@
 use crate::{
     agent_window,
     mux::{
-        self, Backend, CursorPosition, Highlight, LeadStart, SessionName, Target, TargetState,
-        Window, WindowTarget, WorkerStart, send,
+        self, Backend, CursorPosition, Highlight, LeadStart, PaneLaunch, SessionName, Target,
+        TargetState, Window, WindowTarget, WorkerStart, send,
     },
     store::{self, Scope},
     theme::Theme,
@@ -53,6 +53,21 @@ fn retire_launch(root: &Utf8Path) -> Result<()> {
 }
 
 impl Herdr {
+    fn live_window_pane(
+        &self,
+        target: &WindowTarget,
+        id: Option<&str>,
+    ) -> Result<Option<PaneLaunch>> {
+        if let Some(m) = self.layout()?.find(target)
+            && id.is_none_or(|id| {
+                id.strip_prefix(&self.namespace) == Some(m.pane.terminal_id.as_str())
+            })
+        {
+            return Ok((!m.pane.process(self)?.exited()).then_some(PaneLaunch::Stable));
+        }
+        Ok(None)
+    }
+
     fn terminal<'a>(&'a self, layout: &'a Layout, target: &Target) -> Result<Terminal<'a>> {
         Ok(Terminal {
             server: self,
@@ -121,10 +136,11 @@ impl Backend for Herdr {
 
     fn lead_running(&self, session: &SessionName) -> Result<bool> {
         let target = WindowTarget::new(session.clone(), "niles")?;
-        match self.layout()?.find(&target) {
-            Some(m) => Ok(!m.pane.process(self)?.exited()),
-            None => Ok(false),
-        }
+        Ok(self.live_window_pane(&target, None)?.is_some())
+    }
+
+    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
+        self.live_window_pane(target, Some(id))
     }
 
     fn open_session(

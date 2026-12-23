@@ -1,19 +1,27 @@
 import { z } from 'zod';
 import { oauthSettings } from './auth';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { API_VERSION, ApiError, connectionError, projects, sessions, type Project, type Session, type Incompatible } from './api';
+import { API_VERSION, ApiError, connectionError, gatewayUnavailable, projects, sessions, type Project, type Session, type Incompatible } from './api';
 
 // Zod owns JSON validation; the refinement enforces our manifest's unique routing IDs.
 // https://github.com/colinhacks/zod/tree/v4.6.7/packages/zod/src/v4
-export const hostsSchema = oauthSettings.omit({ client_id: true }).extend({
-  hosts: z.array(z.object({
+export const hostsSchema = oauthSettings.omit({ client_id: true }).partial({ issuer: true }).extend({
+  hosts: z.array(oauthSettings.omit({ host_token_exchange: true }).partial({ issuer: true }).extend({
     id: z.string().regex(/^(?:[A-Za-z0-9][A-Za-z0-9_-]*)?$/), name: z.string().trim().min(1),
-    client_id: oauthSettings.shape.client_id,
   })).min(1).refine(hosts => new Set(hosts.map(host => host.id)).size === hosts.length, 'Duplicate host ID'),
 }).refine(({ hosts }) => hosts.length === 1 || hosts.every(host => host.id),
   'An empty host ID requires one host')
-  .refine(({ hosts, host_token_exchange }) => !host_token_exchange || new Set(hosts.map(host => host.client_id)).size === hosts.length,
-    'Configure a distinct client ID per confidential host');
+  .refine(({ hosts, issuer, host_token_exchange }) => !host_token_exchange ||
+    new Set(hosts.map(host => JSON.stringify([host.issuer ?? issuer, host.client_id]))).size === hosts.length,
+    'Configure a distinct client ID per confidential host within an issuer')
+  .transform(({ hosts, issuer, host_token_exchange }, ctx) => ({ hosts: hosts.map(host => {
+    const selected = host.issuer ?? issuer;
+    if (!selected) {
+      ctx.addIssue({ code: 'custom', message: `Missing issuer for ${host.name}` });
+      return z.NEVER;
+    }
+    return { ...host, issuer: selected, host_token_exchange };
+  }) }));
 type Manifest = z.infer<typeof hostsSchema>;
 type ConfiguredHost = Manifest['hosts'][number];
 export type Host = Pick<ConfiguredHost, 'id' | 'name'>;
@@ -28,7 +36,7 @@ export type HostState = ConfiguredHost & Availability;
 export function hostFailure(cause: unknown): { state: 'asleep' | 'unreachable' } | { state: 'error'; error: string } {
   if (cause instanceof TypeError) return { state: 'unreachable' };
   return cause instanceof DOMException && cause.name === 'TimeoutError'
-    || cause instanceof ApiError && [502, 503, 504].includes(cause.status)
+    || cause instanceof ApiError && gatewayUnavailable(cause.status)
     ? { state: 'asleep' } : { state: 'error', error: connectionError(cause) };
 }
 
@@ -39,9 +47,9 @@ export async function configuredHosts(signal: AbortSignal): Promise<Manifest> {
 }
 export function useHosts() {
   const [hosts, setHosts] = useState<HostState[]>([]);
-  const [manifest, setManifest] = useState<Manifest>();
   const [error, setError] = useState('');
-  const refresh = useRef<() => void>(() => {});
+  const refreshHosts = useRef<(hostId?: string) => void>(() => {});
+  const refresh = useCallback((hostId?: string) => refreshHosts.current(hostId), []);
   const revisions = useRef(new Map<string, number>());
   const onStatus = useCallback((hostId: string, status: Session) => {
     revisions.current.set(hostId, (revisions.current.get(hostId) ?? 0) + 1);
@@ -80,18 +88,18 @@ export function useHosts() {
         request.abort(); inFlight.delete(host.id);
       }
     };
-    void configuredHosts(controller.signal).then(manifest => {
+    void configuredHosts(controller.signal).then(({ hosts: configured }) => {
       if (controller.signal.aborted) return;
-      const configured = manifest.hosts;
-      setManifest(manifest);
       setHosts(configured.map(host => ({ ...host, state: 'loading' })));
-      refresh.current = () => { for (const host of configured) void load(host); };
-      refresh.current();
+      refreshHosts.current = hostId => {
+        for (const host of configured) if (hostId === undefined || host.id === hostId) void load(host);
+      };
+      refresh();
     }).catch(cause => { if (!controller.signal.aborted) setError(connectionError(cause)); });
-    const focus = () => refresh.current();
+    const focus = () => refresh();
     const timer = setInterval(focus, HOST_REFRESH_MS);
     window.addEventListener('focus', focus);
     return () => { controller.abort(); clearInterval(timer); window.removeEventListener('focus', focus); };
-  }, []);
-  return { hosts, manifest, error, refresh: () => refresh.current(), onStatus };
+  }, [refresh]);
+  return { hosts, error, refresh, onStatus };
 }

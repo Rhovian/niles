@@ -4,8 +4,9 @@ use super::{
 };
 use crate::{
     agent_window::shell_quote,
+    mux::{LEAD_LAUNCH_ENV, PaneLaunch, WindowTarget},
     theme::{StyleKey, StyleRender, Theme},
-    util::executable,
+    util::{executable, timestamp_id},
 };
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
@@ -40,6 +41,40 @@ pub(crate) fn project_session(session: &SessionName) -> Result<Option<String>> {
 
 pub(crate) fn lead_running(session: &SessionName) -> Result<bool> {
     Ok(super::window_presence_in(session, "niles")? == WindowPresence::Live)
+}
+
+pub(super) fn live_pane(target: &WindowTarget, pane: &str) -> Result<Option<PaneLaunch>> {
+    // tmux 3.8a respawn-window preserves the first pane's ID. The launch command changes with the process.
+    // https://github.com/tmux/tmux/blob/3.8a/spawn.c
+    let format =
+        "#{window_name}\t#{pane_id}\t#{pane_dead}\t#{session_created}\t#{pane_start_command}";
+    let session = TmuxTarget::session(target.session());
+    let Some(output) = session_output(&["list-panes", "-s", "-t", session.as_str(), "-F", format])?
+    else {
+        return Ok(None);
+    };
+    let marker = format!("{LEAD_LAUNCH_ENV}=");
+    for line in String::from_utf8(output.stdout)?.lines() {
+        let [window, id, dead, created, command] = line.splitn(5, '\t').collect::<Vec<_>>()[..]
+        else {
+            bail!("invalid tmux pane listing");
+        };
+        if window == target.window() && id == pane && dead == "0" {
+            let launch = command.strip_prefix("env ").and_then(|args| {
+                args.split_ascii_whitespace()
+                    .find_map(|arg| arg.strip_prefix(&marker))
+            });
+            return Ok(Some(match launch {
+                Some(id) => PaneLaunch::Marked(id.to_owned()),
+                None => PaneLaunch::Legacy {
+                    session_created: created
+                        .parse()
+                        .context("invalid tmux session creation time")?,
+                },
+            }));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn windows(session: &SessionName) -> Result<Option<Vec<Window>>> {
@@ -113,10 +148,12 @@ pub(super) fn set_options(session: &SessionName, options: &[(&str, &str)]) -> Re
 
 pub(crate) fn open_session(session: &SessionName, path: &Utf8Path, start: LeadStart) -> Result<()> {
     let executable = executable()?;
+    let launch_id = format!("{LEAD_LAUNCH_ENV}={}", timestamp_id(&chrono::Utc::now()));
     let mut command = vec![
         "env",
         "-u",
         "NILES_SETUP",
+        &launch_id,
         BACKEND_ENV,
         executable.as_str(),
         "start",

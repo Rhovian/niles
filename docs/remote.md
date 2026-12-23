@@ -13,6 +13,9 @@ stage and apply a release, migrate legacy authentication, enroll a host, or reco
 a previous deployment. The guide ships with the imported `remote-setup` skill, so
 operators can use it from the skill cache.
 
+Use the [two-machine failover guide](../skills/remote-setup/failover.md) to install once at
+a shared Tailscale Service URL and reach either host with its own issuer.
+
 Use the same multiplexer backend in the host service and your local Niles sessions. Put the
 persistent choice in the service account's user config, or set `NILES_BACKEND` in the service
 environment. For an external Herdr server, set `HERDR_SOCKET_PATH` there as well.
@@ -75,9 +78,11 @@ text is returned. Run matching web/backend releases on every host.
   notification opens the chat. The title may omit important details, so check at the desk
   if the action is unclear. Native menus and ACP forms still need the terminal.
 - Tap a worker to read its transcript and message it directly. The entry agent isn't told.
-- Start runs a stopped project with its saved manifest, skipping the skill picker; start it once
-  at the desk first to save one. Stop and Close ask for confirmation. Stopping a project with many
-  workers can take tens of seconds.
+- In the Projects menu, expand a project and choose **Open … lead chat**.
+  An `operate` grant lets you start a stopped project’s saved default lead
+  and open its chat when ready. Start it once at the desk to save the manifest.
+  A read grant can open an existing lead chat. Stop and Close ask for
+  confirmation. Stopping a project with many workers can take tens of seconds.
 - Agents started from the phone get the service's environment, so credentials set only in your
   shell profile may be missing. A start that fails shows the project as not running.
 
@@ -87,7 +92,8 @@ text is returned. Run matching web/backend releases on every host.
 - For HTTP 403, check the issuer, subject and project access in the host’s grants.
 - 404 at `/h/<id>/api/sessions`, or HTML instead of JSON: check the manifest ID and Caddy
   `handle_path /h/<id>/*` route. Strip only `/h/<id>`, retaining `/api/...`.
-- 502: `niles remote` isn't running, or the proxy port doesn't match `--port`.
+- A 502 for one host usually means its backend is asleep, stopped or unreachable. Run
+  `diagnose` on the serving relay to check the local deployment and the peer route.
 - No sessions: only registered, running projects appear.
 - Message 503: the session has no recorded agent pane. Push 503: run `niles remote init`, then
   restart.

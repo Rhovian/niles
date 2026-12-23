@@ -43,14 +43,17 @@ it('binds PKCE and state to the selected host for both exchange methods', async 
   vi.stubGlobal('ArrayBuffer', (await webcrypto.subtle.digest('SHA-256', new Uint8Array())).constructor);
   stubLocks();
   const { issuer } = signInSettings;
+  const laptopIssuer = 'https://laptop-login.example.test';
   let auth: URL;
+  let onlineIssuer: string;
   let resource: string;
   const exchange = vi.fn();
   vi.stubGlobal('fetch', async (input: URL | string, options?: RequestInit) => {
     const url = String(input);
-    if (url === `${issuer}/.well-known/openid-configuration`) return Response.json({
-      issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
-    });
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      if (url !== `${onlineIssuer}/.well-known/openid-configuration`) throw new TypeError('Peer issuer unavailable');
+      return Response.json({ issuer: onlineIssuer, authorization_endpoint: `${onlineIssuer}/authorize`, token_endpoint: `${onlineIssuer}/token` });
+    }
     exchange();
     expect(options?.method).toBe('POST');
     const viaHost = url === '/h/desk/api/auth/token';
@@ -60,16 +63,25 @@ it('binds PKCE and state to the selected host for both exchange methods', async 
     expect(createHash('sha256').update(code_verifier).digest('base64url')).toBe(auth.searchParams.get('code_challenge'));
     if (viaHost) expect(request).toEqual({});
     else {
-      expect(url).toBe(`${issuer}/token`);
+      expect(url).toBe(`${laptopIssuer}/token`);
       expect(request).toMatchObject({ resource, grant_type: 'authorization_code', client_id: 'phone' });
     }
     return Response.json({ token_type: 'Bearer', access_token: resource, refresh_token: 'refresh' });
   });
   for (const [id, client_id, host_token_exchange] of [['desk', 'desk-client', true], ['laptop', 'phone', false]] as const) {
     const prefix = `/h/${id}`;
-    const settings = { issuer, client_id, host_token_exchange };
+    const desk = { ...hosts[0], client_id };
+    const laptop = { ...hosts[1], client_id, issuer: laptopIssuer };
+    const manifest = host_token_exchange
+      ? { issuer, host_token_exchange, hosts: [desk, laptop] }
+      : { host_token_exchange, hosts: [{ ...desk, issuer }, laptop] };
+    const settings = hostsSchema.parse(manifest).hosts.find(host => host.id === id)!;
+    onlineIssuer = id === 'desk' ? issuer : laptopIssuer;
+    expect(settings).toMatchObject({ issuer: onlineIssuer });
     resource = hostResource(prefix);
     auth = await authorizationUrl(prefix, settings);
+    expect(auth.origin).toBe(id === 'desk' ? issuer : laptopIssuer);
+    expect(auth.searchParams.get('redirect_uri')).toBe(`${location.origin}/`);
     expect(auth.searchParams.get('resource')).toBe(resource);
     expect(auth.searchParams.get('client_id')).toBe(client_id);
     expect(auth.searchParams.get('code_challenge_method')).toBe('S256');
@@ -90,6 +102,7 @@ it('binds PKCE and state to the selected host for both exchange methods', async 
 it('refreshes persisted credentials once for concurrent startup requests and prompts sign-in after rejection', async () => {
   stubLocks();
   const base = '/h/desk/api';
+  server.failHost('laptop', new ApiError(502));
   const key = 'niles.oauth.token:http://localhost:3000/h/desk/api';
   localStorage.setItem(key, JSON.stringify({ accessToken: 'expired-token', refreshToken: 'first-refresh' }));
   sessionStorage.clear();
@@ -104,6 +117,9 @@ it('refreshes persisted credentials once for concurrent startup requests and pro
   render(<App />);
   await screen.findByText('Open projects on the sidebar.');
   await openLead('Desktop');
+  await screen.findByText(/Laptop: Asleep/);
+  server.responses.set(Stream.latest.url, new Response(null, { status: 502 }));
+  await expect(Stream.latest.options.fetch(new URL(Stream.latest.url, location.origin))).rejects.toThrow(/502/);
   server.responses.set(Stream.latest.url, options => {
     expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer new-token');
     return new Response('');
@@ -132,6 +148,10 @@ it('merges colliding projects, qualifies selection and routes chat, sends and st
   expect(first.url).toBe('/h/desk/api/sessions/same%2Fid/events');
   first.emit('snapshot', { turns: [{ id: 'same-turn', role: 'agent', text: 'Desktop transcript' }], truncated: false });
   await screen.findByText('Desktop transcript');
+  const toolbar = within(screen.getByRole('banner'));
+  expect(toolbar.getByRole('heading', { name: 'lead' })).toBeDefined();
+  expect(toolbar.queryByRole('status')).toBeNull();
+  expect(toolbar.getByText('codex')).toBeDefined();
   await openLead('Laptop');
   const second = Stream.opened.at(-1)!;
   expect(second.url).toBe('/h/laptop/api/sessions/same%2Fid/events');
@@ -164,6 +184,9 @@ it('routes worker chats and lifecycle actions without leaking qualified IDs to s
   await waitFor(() => expect(server.fetcher).toHaveBeenCalledWith('/h/laptop/api/projects/same%20project/workers/same%2Fworker', expect.objectContaining({ method: 'DELETE', cache: 'no-store' })));
   fireEvent.click(menu.getByRole('button', { name: 'Open same/worker chat' }));
   await waitFor(() => expect(Stream.opened.at(-1)?.url).toBe('/h/laptop/api/projects/same%20project/workers/same%2Fworker/events'));
+  await act(async () => Stream.latest.emit('snapshot', { turns: [], truncated: false }));
+  expect(within(screen.getByRole('banner')).getByRole('heading', { name: 'worker · same/worker' })).toBeDefined();
+  expect(screen.getAllByRole('banner')).toHaveLength(1);
 });
 it.each([new ApiError(502), new TypeError('Network down')])('isolates host failure %s and recovers on focus', async failure => {
   server.failHost('laptop', failure);
@@ -195,13 +218,20 @@ it.each([json({ api_version: 99 }), new TypeError('Network down')])('clears stal
   expect(screen.queryByLabelText('Message agent')).toBeNull();
   await waitFor(() => expect(stream.close).toHaveBeenCalled());
 });
-it('does not let a slow host block another host or overlap its refresh', async () => {
+it('opens another host while a slow host loads or waits for its lead', async () => {
   const { promise, resolve: finish } = deferred<Response>();
   server.responses.set('/h/laptop/api/sessions', promise);
+  server.responses.set('/h/laptop/api/projects', json({ api_version: 1, projects: [{ ...project, state: 'starting' }] }));
   render(<App />); await screen.findByText('Open projects on the sidebar.'); await openLead('Desktop');
   fireEvent(window, new Event('focus'));
   expect(server.fetcher.mock.calls.filter(([url]) => url === '/h/laptop/api/sessions')).toHaveLength(1);
-  await act(async () => { finish(json({ api_version: 1, sessions: [session] })); });
+  await act(async () => { finish(json({ api_version: 1, sessions: [] })); });
+  openMenu();
+  fireEvent.click(await hostMenu('Laptop').findByRole('button', { name: project.name, exact: true }));
+  fireEvent.click(hostMenu('Laptop').getByRole('button', { name: `Open ${project.name} lead chat` }));
+  await screen.findByText(`Opening ${project.name} lead chat…`);
+  await openLead('Desktop');
+  expect(Stream.latest.url).toBe('/h/desk/api/sessions/same%2Fid/events');
 });
 it.each([
   { hosts: [{ ...standaloneManifest.hosts[0], id: '../evil' }] },
@@ -212,6 +242,7 @@ it.each([
   { hosts },
   { hosts: hosts.map(host => ({ ...host, client_id: 'shared' })), host_token_exchange: true },
   { hosts: [{ ...standaloneManifest.hosts[0], client_id: ' ' }] },
+  { issuer: undefined },
   { issuer: 'http://login.example.test' },
 ])('rejects malformed manifests without making host requests (%j)', async fields => {
   const manifest = { ...standaloneManifest, ...fields };
@@ -226,7 +257,7 @@ it('requires a manifest even for a direct single host', async () => {
   expect((await screen.findByRole('alert')).textContent).toContain('Cannot load hosts.json (HTTP 404)');
   expect(server.fetcher).toHaveBeenCalledTimes(1);
   server.fetcher.mockResolvedValue(json(standaloneManifest));
-  expect(await configuredHosts(new AbortController().signal)).toEqual(standaloneManifest);
+  expect((await configuredHosts(new AbortController().signal)).hosts[0]).toMatchObject({ ...standaloneManifest.hosts[0], ...signInSettings });
   expect(qualified(hosts[0], 'a/b')).not.toBe(qualified(hosts[1], 'a/b'));
   for (const path of ['/h/desk/api/sessions', '/hosts.json']) expect(API_NAVIGATION_PATH.test(path)).toBe(true);
 });
