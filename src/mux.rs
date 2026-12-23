@@ -112,9 +112,12 @@ pub(crate) struct Window {
 pub(crate) const LEAD_LAUNCH_ENV: &str = "NILES_LEAD_LAUNCH";
 
 pub(crate) enum PaneLaunch {
+    /// This backend never reuses a pane ID for another launch.
     Stable,
     Marked(String),
-    Legacy { session_created: i64 },
+    Legacy {
+        session_created: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -148,7 +151,7 @@ pub(crate) trait Backend {
     fn current_session(&self) -> Result<SessionName>;
     fn project_session(&self, session: &SessionName) -> Result<Option<String>>;
     fn lead_running(&self, session: &SessionName) -> Result<bool>;
-    fn live_pane(&self, target: &WindowTarget, id: Option<&str>) -> Result<Option<PaneLaunch>>;
+    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>>;
     fn open_session(
         &self,
         session: &SessionName,

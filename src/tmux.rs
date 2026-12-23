@@ -275,7 +275,7 @@ impl Backend for Tmux {
         session::lead_running(session)
     }
 
-    fn live_pane(&self, target: &WindowTarget, id: Option<&str>) -> Result<Option<PaneLaunch>> {
+    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
         session::live_pane(target, id)
     }
 

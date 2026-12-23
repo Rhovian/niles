@@ -43,7 +43,7 @@ pub(crate) fn lead_running(session: &SessionName) -> Result<bool> {
     Ok(super::window_presence_in(session, "niles")? == WindowPresence::Live)
 }
 
-pub(super) fn live_pane(target: &WindowTarget, pane: Option<&str>) -> Result<Option<PaneLaunch>> {
+pub(super) fn live_pane(target: &WindowTarget, pane: &str) -> Result<Option<PaneLaunch>> {
     // tmux 3.8a respawn-window preserves the first pane's ID. The launch command changes with the process.
     // https://github.com/tmux/tmux/blob/3.8a/spawn.c
     let format =
@@ -59,7 +59,7 @@ pub(super) fn live_pane(target: &WindowTarget, pane: Option<&str>) -> Result<Opt
         else {
             bail!("invalid tmux pane listing");
         };
-        if window == target.window() && pane.is_none_or(|pane| id == pane) && dead == "0" {
+        if window == target.window() && id == pane && dead == "0" {
             let launch = command.strip_prefix("env ").and_then(|args| {
                 args.split_ascii_whitespace()
                     .find_map(|arg| arg.strip_prefix(&marker))

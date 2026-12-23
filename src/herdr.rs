@@ -53,6 +53,21 @@ fn retire_launch(root: &Utf8Path) -> Result<()> {
 }
 
 impl Herdr {
+    fn live_window_pane(
+        &self,
+        target: &WindowTarget,
+        id: Option<&str>,
+    ) -> Result<Option<PaneLaunch>> {
+        if let Some(m) = self.layout()?.find(target)
+            && id.is_none_or(|id| {
+                id.strip_prefix(&self.namespace) == Some(m.pane.terminal_id.as_str())
+            })
+        {
+            return Ok((!m.pane.process(self)?.exited()).then_some(PaneLaunch::Stable));
+        }
+        Ok(None)
+    }
+
     fn terminal<'a>(&'a self, layout: &'a Layout, target: &Target) -> Result<Terminal<'a>> {
         Ok(Terminal {
             server: self,
@@ -121,20 +136,11 @@ impl Backend for Herdr {
 
     fn lead_running(&self, session: &SessionName) -> Result<bool> {
         let target = WindowTarget::new(session.clone(), "niles")?;
-        Ok(self.live_pane(&target, None)?.is_some())
+        Ok(self.live_window_pane(&target, None)?.is_some())
     }
 
-    fn live_pane(&self, target: &WindowTarget, id: Option<&str>) -> Result<Option<PaneLaunch>> {
-        match self.layout()?.find(target) {
-            Some(m)
-                if id.is_none_or(|id| {
-                    id.strip_prefix(&self.namespace) == Some(m.pane.terminal_id.as_str())
-                }) =>
-            {
-                Ok((!m.pane.process(self)?.exited()).then_some(PaneLaunch::Stable))
-            }
-            _ => Ok(None),
-        }
+    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
+        self.live_window_pane(target, Some(id))
     }
 
     fn open_session(

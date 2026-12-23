@@ -26,7 +26,7 @@ pub(super) fn live_lead(
         return Ok(None);
     };
     let target = mux::WindowTarget::new(session.clone(), LEAD_WINDOW)?;
-    let matches = match mux::backend().live_pane(&target, Some(pane))? {
+    let matches = match mux::backend().live_pane(&target, pane)? {
         Some(PaneLaunch::Stable) => true,
         Some(PaneLaunch::Marked(id)) => meta.lead_launch.as_deref() == Some(id.as_str()),
         Some(PaneLaunch::Legacy { session_created }) => {
