@@ -1,6 +1,7 @@
 use std::{
     fs::File,
     io::{Error, Read, Write},
+    mem,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::process::CommandExt,
@@ -95,7 +96,7 @@ impl Pty {
 
     pub fn finish(mut self) -> (Output, String) {
         let output = self.child.take().unwrap().wait_with_output().unwrap();
-        (output, std::mem::take(&mut self.output))
+        (output, mem::take(&mut self.output))
     }
 }
 
