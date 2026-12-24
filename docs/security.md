@@ -480,3 +480,21 @@ without querying the catalogue.
 
 Catalogue failures are shown in their family or context section, preserving unrelated data.
 The catalogue command returns a failure status after printing the working families.
+
+### Conflicting project sessions
+
+A matching registration name and project tag establish a session's claim. When
+claims conflict, Niles prefers the saved lead only when its recorded socket and
+live terminal identity or launch marker identify one claimant. A legacy tmux pane
+number and session age alone cannot resolve the conflict because tmux can reuse a
+pane number during respawn.
+
+Candidate IDs bind the registration, backend, socket, and live lead instance.
+They are selectors with no authority of their own. Remote and MCP check the
+registered project's read or operate grant for each request before resolving a
+selector. The resolver rejects a selector that no longer matches and never
+redirects that action to a surviving claimant. The web and MCP interfaces use
+verified transcript metadata for chat. Selecting a terminal without a verified
+record does not expose terminal scrollback or enable message delivery. Project
+stop scopes worker closure to the selected connection and session. Deregistration
+requires resolving competing claims before it can remove shared history.

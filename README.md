@@ -172,7 +172,8 @@ Background warnings and recoveries go to `~/.niles/logs/diagnostics.jsonl`. Watc
 `tail -f ~/.niles/logs/diagnostics.jsonl`. Each entry includes a timestamp, level, component,
 operation and, where available, a project or session fingerprint. The current log and its previous
 generation, `diagnostics.jsonl.1`, each keep up to 256 KiB.
-Explorer diagnostics include a pane-scoped fingerprint so views report independently.
+Explorer diagnostics include a pane-scoped fingerprint so views with different selections can
+report independently.
 
 Set `NILES_LOG=warn` in the process environment to keep warnings and their recoveries,
 or `NILES_LOG=off` to disable file logging. The default, `info`, also includes advisories.

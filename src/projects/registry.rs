@@ -1,16 +1,16 @@
-use crate::mux::{self, Backend, SessionName, WindowTarget};
+use crate::mux::{self, Backend, SessionName, WindowTarget, same_server};
 #[cfg(test)]
 use crate::store::atomic_write;
 use crate::store::{Scope, paths};
 use crate::util::{self, read_dir_utf8_paths, utf8_path};
-use crate::{session, worker};
+use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::fs;
 use std::io::{self, Error};
 use std::os::unix::fs::symlink;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct ProjectName(String);
 
 impl ProjectName {
@@ -32,7 +32,7 @@ impl ProjectName {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Entry {
     pub name: ProjectName,
     pub path: Utf8PathBuf,
@@ -43,64 +43,29 @@ impl Entry {
         WindowTarget::new(self.name.session()?, window)
     }
 
-    pub(super) fn session_owner(&self) -> Result<Option<&'static dyn Backend>> {
-        let owner = self.scan_owners(|_| true)?;
-        if owner.is_none()
-            && let Ok(Some(meta)) = session::latest_lead(&self.path)
-            && let Some(Err(error)) = recorded_owner(Some(&meta))
-        {
-            return Err(error.context(mux::OwnershipError::Unavailable));
-        }
-        Ok(owner)
-    }
-
-    fn scan_owners(
-        &self,
-        relevant: impl Fn(&dyn Backend) -> bool,
-    ) -> Result<Option<&'static dyn Backend>> {
-        let session = self.name.session()?;
-        let mut owner = None;
-        let mut unavailable = None;
-        for server in mux::connections()? {
-            match server.project_session(&session) {
-                Ok(Some(path)) if path == self.path.as_str() => {
-                    if owner.replace(server).is_some() {
-                        return Err(mux::OwnershipError::Ambiguous)
-                            .with_context(|| format!("project {}", self.name.as_str()));
-                    }
-                }
-                Err(error) if relevant(server) => unavailable = Some(error),
-                Ok(_) | Err(_) => continue,
-            }
-        }
-        match unavailable {
-            Some(error) => Err(error.context(mux::OwnershipError::Unavailable)),
-            None => Ok(owner),
-        }
-    }
-
     pub(super) fn live_owner(&self) -> Result<Option<&'static dyn Backend>> {
-        let saved = session::latest_lead(&self.path)?;
-        let expected = recorded_owner(saved.as_ref());
-        let server = self.scan_owners(
-            |server| matches!(&expected, Some(Ok(expected)) if same_server(*expected, server)),
-        )?;
-        let Some(server) = server else {
-            if let Some(Err(error)) = expected {
-                return Err(error);
-            }
-            return Ok(None);
-        };
-        Ok(server
-            .lead_running(&self.name.session()?)?
-            .then_some(server))
+        Ok(self
+            .discover(None)?
+            .into_owner()?
+            .filter(|owner| owner.live.is_some())
+            .map(|owner| owner.server))
     }
 
-    pub(super) fn local_window(&self, window: &str) -> Result<WindowTarget> {
+    pub(super) fn local_target(
+        &self,
+        window: &str,
+        selection: Option<&str>,
+    ) -> Result<mux::Target> {
         let server = self
-            .session_owner()?
+            .resolve(selection)?
             .context("project session is unavailable")?;
-        self.window_on_local(server, window)
+        let target = self.window_on_local(server.server, window)?;
+        match server.live {
+            Some(live) if window == super::windows::LEAD_WINDOW => {
+                mux::Target::pane_on(server.server, &live.pane.id)
+            }
+            _ => Ok(mux::Target::window(&target)),
+        }
     }
 
     pub(super) fn window_on_local(
@@ -114,16 +79,6 @@ impl Entry {
         );
         self.window(window)
     }
-}
-
-fn recorded_owner(meta: Option<&session::SessionMeta>) -> Option<Result<&'static dyn Backend>> {
-    let meta = meta?;
-    let pane = meta.lead_pane.as_deref()?;
-    Some(mux::owner(pane, meta.mux_socket.as_deref()))
-}
-
-fn same_server(left: &dyn Backend, right: &dyn Backend) -> bool {
-    left.namespace() == right.namespace() && left.recorded_socket_id() == right.recorded_socket_id()
 }
 
 pub(super) fn directory() -> Result<Utf8PathBuf> {
@@ -154,14 +109,14 @@ pub(super) fn register(name: &ProjectName, path: &Utf8Path) -> io::Result<()> {
     symlink(path, dir.join(name.as_str()))
 }
 
-pub(super) fn find(name: &str) -> Result<Option<Entry>> {
+pub(crate) fn find(name: &str) -> Result<Option<Entry>> {
     Ok(entries()?
         .into_iter()
         .find(|entry| entry.name.as_str() == name))
 }
 
 /// Close the registered project's session and remove its orchestration data.
-pub(super) fn deregister(entry: &Entry) -> Result<()> {
+pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<()> {
     let link = directory()?.join(entry.name.as_str());
     if fs::read_link(&link)? != entry.path.as_std_path() {
         bail!("registration changed; select the project again");
@@ -179,8 +134,12 @@ pub(super) fn deregister(entry: &Entry) -> Result<()> {
     }
     let _session = Scope::ProjectSession(&entry.path).reserve()?;
     let _lock = Scope::Deregister(&entry.path).reserve()?;
-    if let Some(server) = entry.session_owner()? {
-        server.kill_session(&entry.name.session()?)?;
+    if let Some(owner) = entry.resolve(selection)? {
+        anyhow::ensure!(
+            !owner.contested,
+            "close the conflicting sessions before deregistering"
+        );
+        super::lifecycle::kill(entry, &owner)?;
     }
     worker::remove_project_worktrees(&entry.path)?;
     util::remove_dir_all_if_exists(&paths::project_dir(&entry.path)?)?;
@@ -250,7 +209,7 @@ mod tests {
         let created_at = "2026-01-01T00:00:00Z".parse().unwrap();
         write_worker_meta(&project, "w", "api:w", created_at, None);
         let link = directory().unwrap().join(entry.name.as_str());
-        deregister(&entry).unwrap();
+        deregister(&entry, None).unwrap();
         assert!(link.symlink_metadata().is_err());
         assert!(!state.exists());
         assert!(!tree.exists());
@@ -274,13 +233,13 @@ mod tests {
         let mut entry = Entry { name, path };
         entry.path.push("changed");
         assert!(
-            deregister(&entry)
+            deregister(&entry, None)
                 .unwrap_err()
                 .to_string()
                 .contains("registration changed")
         );
         entry.path.pop();
-        deregister(&entry).unwrap();
+        deregister(&entry, None).unwrap();
         assert!(find(entry.name.as_str()).unwrap().is_none());
         assert!(!trees.exists());
     }

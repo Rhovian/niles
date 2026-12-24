@@ -6,8 +6,8 @@ function StateIcon({ state = 'live', id }: { state?: keyof typeof stateGlyphs; i
   return <span id={id} class={`agent-state state-${state}`} role="img" aria-label={state} title={state}><span aria-hidden="true">{stateGlyphs[state]}</span><span class="sr-only">{state}</span></span>;
 }
 const liveStates = new Set<Project['state']>(['running', 'starting', 'waiting']);
-export function Navigation({ projects, selected, openProject, openWorker, refresh, opening, prefix = '' }: {
-  prefix?: string; projects: Project[]; selected?: string; openProject: (project: Project) => void; openWorker: (project: string, id: string) => void; refresh: () => void;
+export function Navigation({ projects, selected, selectedCandidate, openProject, openCandidate, openWorker, refresh, opening, prefix = '' }: {
+  prefix?: string; projects: Project[]; selected?: string; selectedCandidate?: { project: string; id: string }; openProject: (project: Project) => void; openCandidate: (project: Project, candidate: NonNullable<Project['session_candidates']>[number]) => void; openWorker: (project: Project, id: string, candidate?: string) => void; refresh: () => void;
   opening?: { project?: string; hasLead: (project: Project) => boolean };
 }) {
   const [expanded, setExpanded] = useState<string>();
@@ -22,7 +22,10 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
   }
   return <nav aria-label="Projects">
     {error && <p class="banner" role="alert">{error}</p>}
-    {projects.map(project => <section key={project.name}>
+    {projects.map(project => {
+    const candidate = selectedCandidate && selectedCandidate.project === project.name ? selectedCandidate.id : project.session_target;
+    const workerBlocked = Boolean(project.session_candidates?.length && !candidate);
+    return <section key={project.name}>
       <button aria-label={project.name}
         aria-describedby={liveStates.has(project.state) ? `live-${encodeURIComponent(JSON.stringify([prefix, project.name]))}` : undefined}
         class={`session ${selected === project.name ? 'selected' : ''}`}
@@ -34,9 +37,14 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
       {expanded === project.name && <div class="project-details" id={`project-${encodeURIComponent(JSON.stringify([prefix, project.name]))}`}>
         {project.session_error && <p role="alert">Lead: {project.session_error}</p>}
         {!liveStates.has(project.state) && <p class="badge">{project.target_unavailable ? 'unavailable' : project.state}</p>}
-        <button disabled={pending || Boolean(opening && !opening.hasLead(project))} onClick={() => openProject(project)}>Open {project.name} lead chat</button>
+        {project.session_candidates?.length ? project.session_candidates.map(candidate => <div key={candidate.id}>
+          <button onClick={() => openCandidate(project, candidate)}>Open {candidate.label}</button>
+          <button disabled={pending} onClick={() => {
+            if (window.confirm(`Stop ${project.name} on ${candidate.label}?`)) void act(() => stopProject(project.name, prefix, candidate.id));
+          }}>Stop {candidate.label}</button>
+        </div>) : <button disabled={pending || Boolean(opening && !opening.hasLead(project))} onClick={() => openProject(project)}>Open {project.name} lead chat</button>}
         {liveStates.has(project.state) && <button disabled={pending || opening?.project === project.name} onClick={() => {
-          if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project.name, prefix));
+          if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project.name, prefix, project.session_target));
         }}>Stop {project.name}</button>}
         {project.workers.map(worker => 'error' in worker && <p key={worker.id} role="alert">{worker.id}: {worker.error}</p>)}
         {[...new Set(project.workers.filter(isReadableWorker).map(worker => worker.skill))].sort().map(skill => {
@@ -54,9 +62,9 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
                   {!worker.lost && worker.state && <StateIcon id={`${panelId}-state`} state={worker.state} />}
                 </button>
                 {workerExpanded && <div class="worker-actions" id={panelId}>
-                  <button onClick={() => openWorker(project.name, worker.id)}>Open {worker.id} chat</button>
-                  <button disabled={pending} onClick={() => {
-                    if (window.confirm(`Close ${worker.id}?`)) void act(() => closeWorker(project.name, worker.id, prefix));
+                  <button disabled={workerBlocked} onClick={() => openWorker(project, worker.id, candidate)}>Open {worker.id} chat</button>
+                  <button disabled={pending || workerBlocked} onClick={() => {
+                    if (window.confirm(`Close ${worker.id}?`)) void act(() => closeWorker(project.name, worker.id, prefix, candidate));
                   }}>Close {worker.id}</button>
                 </div>}
               </li>;
@@ -64,6 +72,6 @@ export function Navigation({ projects, selected, openProject, openWorker, refres
           </details>;
         })}
       </div>}
-    </section>)}
+    </section>;})}
   </nav>;
 }

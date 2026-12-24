@@ -1,3 +1,4 @@
+use crate::agent_window::shell_quote;
 use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
@@ -9,7 +10,7 @@ mod panels;
 mod session;
 mod target;
 use crate::mux::{
-    Backend, CursorPosition, Highlight, LeadStart, PaneLaunch, SessionName, Target, TargetState,
+    Backend, CursorPosition, Highlight, LeadPane, LeadStart, SessionName, Target, TargetState,
     UnconfirmedLaunch, Window, WindowTarget, WorkerStart, format_capture,
     send::{self, Pane},
 };
@@ -161,8 +162,8 @@ impl Backend for Tmux {
         session::lead_running(self, session)
     }
 
-    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
-        session::live_pane(self, target, id)
+    fn lead_pane(&self, target: &WindowTarget) -> Result<Option<LeadPane>> {
+        session::lead_pane(self, target)
     }
 
     fn open_session(
@@ -188,8 +189,13 @@ impl Backend for Tmux {
         session::configure_status(self, session, theme)
     }
 
-    fn kill_session(&self, session: &SessionName) -> Result<()> {
-        session::kill_session(self, session)
+    fn kill_session(
+        &self,
+        session: &SessionName,
+        project: &Utf8Path,
+        lead: Option<&LeadPane>,
+    ) -> Result<()> {
+        session::kill_session(self, session, project, lead)
     }
     fn windows(&self, session: &SessionName) -> Result<Option<Vec<Window>>> {
         session::windows(self, session)
@@ -330,14 +336,34 @@ impl Backend for Tmux {
             home::install_home_bindings(self)?;
         }
         if let Some(target) = initial {
-            home::show_in_view(self, &TmuxTarget::pane(&home::explorer_pane())?, target)?;
+            home::show_in_view(
+                self,
+                &TmuxTarget::pane(&home::explorer_pane())?,
+                &TmuxTarget::window(target),
+            )?;
         }
         session::switch_or_attach(self, &TmuxTarget::session(&home))
     }
 
-    fn show_in_view(&self, explorer: &Target, target: &WindowTarget) -> Result<()> {
-        home::show_in_view(self, &TmuxTarget::resolve(explorer), target)
+    fn show_in_view(&self, explorer: &Target, target: &Target) -> Result<()> {
+        home::show_in_view(
+            self,
+            &TmuxTarget::resolve(explorer),
+            &TmuxTarget::resolve(target),
+        )
     }
+    fn focus_existing(&self, pane: &Target) -> Result<String> {
+        let target = TmuxTarget::resolve(pane);
+        self.run(&["select-pane", "-t", target.as_str()])?;
+        let socket = self.display(target.as_str(), "#{socket_path}")?;
+        let session = self.display(target.as_str(), "#{session_id}")?;
+        Ok(format!(
+            "attach with tmux -S {} attach -t {}",
+            shell_quote(socket.trim_end()),
+            shell_quote(session.trim_end())
+        ))
+    }
+
     fn close_view(&self, explorer: &Target) -> Result<()> {
         home::close_view(self, &TmuxTarget::resolve(explorer))
     }

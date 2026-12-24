@@ -280,10 +280,13 @@ async fn events(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Extension(grants): Extension<Arc<Grants>>,
+    selection: control::Selection,
 ) -> Result<Response, ApiError> {
     let access = grants.clone();
     stream(
-        chat::lead(state.source, id, move |name| access.allows(name, Read)),
+        chat::lead(state.source, id, selection.candidate, move |name| {
+            access.allows(name, Read)
+        }),
         grants,
     )
     .await
@@ -292,17 +295,19 @@ async fn events(
 async fn worker_events(
     Path((project, id)): Path<(String, String)>,
     Extension(grants): Extension<Arc<Grants>>,
+    selection: control::Selection,
 ) -> Result<Response, ApiError> {
     if !grants.allows(&project, Read) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    stream(chat::worker(project, id), grants).await
+    stream(chat::worker(project, id, selection.candidate), grants).await
 }
 
 async fn lead_message(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Extension(grants): Extension<Arc<Grants>>,
+    selection: control::Selection,
     message: Json<message::Message>,
 ) -> Result<StatusCode, ApiError> {
     let sender = state.push.map(|_| message::Sender {
@@ -310,7 +315,9 @@ async fn lead_message(
         observer: state.push_observer,
     });
     let access = grants.clone();
-    let lookup = chat::lead(state.source, id, move |name| access.allows(name, Read));
+    let lookup = chat::lead(state.source, id, selection.candidate, move |name| {
+        access.allows(name, Read)
+    });
     blocking(move || {
         let Some(chat) = lookup()? else {
             return Ok(StatusCode::NOT_FOUND);
@@ -327,13 +334,16 @@ async fn lead_message(
 async fn worker_message(
     Path((project, id)): Path<(String, String)>,
     Extension(grants): Extension<Arc<Grants>>,
+    selection: control::Selection,
     message: Json<message::Message>,
 ) -> Result<StatusCode, ApiError> {
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN);
     }
     blocking(move || {
-        chat::with_worker_input(&project, &id, |chat| message::send(chat, message, None))
+        chat::with_worker_input(&project, &id, selection.candidate.as_deref(), |chat| {
+            message::send(chat, message, None)
+        })
     })
     .await
     .map_err(Into::into)
@@ -342,10 +352,13 @@ async fn lead_permission(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Extension(grants): Extension<Arc<Grants>>,
+    selection: control::Selection,
     Json(decision): Json<Decision>,
 ) -> Result<StatusCode, ApiError> {
     message::decide(
-        chat::lead(state.source, id, move |name| grants.allows(name, Operate)),
+        chat::lead(state.source, id, selection.candidate, move |name| {
+            grants.allows(name, Operate)
+        }),
         decision,
     )
     .await
@@ -354,12 +367,13 @@ async fn lead_permission(
 async fn worker_permission(
     Path((project, id)): Path<(String, String)>,
     Extension(grants): Extension<Arc<Grants>>,
+    selection: control::Selection,
     Json(decision): Json<Decision>,
 ) -> Result<StatusCode, ApiError> {
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN);
     }
-    message::decide(chat::worker(project, id), decision).await
+    message::decide(chat::worker(project, id, selection.candidate), decision).await
 }
 
 async fn stream(lookup: chat::Lookup, grants: Arc<Grants>) -> Result<Response, ApiError> {

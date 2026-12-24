@@ -26,7 +26,12 @@ pub(in crate::projects::explorer) fn project(
         path: "/tmp".into(),
     };
     let row = Row { entry, state };
-    Project { row, agents }
+    Project {
+        row,
+        agents,
+        candidate: None,
+        candidates: Vec::new(),
+    }
 }
 
 fn window(name: &str, kind: WindowKind, label: &str) -> AgentWindow {

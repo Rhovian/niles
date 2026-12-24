@@ -96,11 +96,16 @@ it.each(['not running', 'starting'] as const)('opens an initially %s lead when i
   expect(screen.queryByText(/did not become available/)).toBeNull();
   expect(starts()).toHaveLength(state === 'not running' ? 1 : 0);
 });
-it('opens notification session links and remembers their project', async () => {
+it('opens a notification session and follows replacements for its remembered project', async () => {
   window.history.replaceState(null, '', '/#/sessions/demo%3Aone'); render(<App />);
   await screen.findByRole('region', { name: 'Chat with demo' });
   await waitFor(() => expect(localStorage.getItem('niles.activeProject')).toBe('demo'));
   expect(await screen.findByLabelText('Message agent')).toBeDefined();
+  const previous = Stream.latest;
+  leads = [{ ...leads[0], id: 'demo:replacement' }];
+  fireEvent(window, new Event('focus'));
+  await waitFor(() => expect(Stream.latest.url).toBe('/api/sessions/demo%3Areplacement/events'));
+  expect(previous.close).toHaveBeenCalled();
 });
 it('does not open a different remembered project for an expired notification', async () => {
   localStorage.setItem('niles.activeProject', 'demo');
@@ -190,15 +195,24 @@ it.each([
   expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(status !== 0);
 });
 
-it('describes live projects as they start, work, wait and stop', () => {
+it('describes live projects and offers explicit choices for conflicting targets', () => {
   const states = ['starting', 'running', 'waiting', 'not running', 'missing'] as const;
-  const props = { openProject: vi.fn(), openWorker: vi.fn(), refresh: vi.fn() };
+  const props = { openProject: vi.fn(), openCandidate: vi.fn(), openWorker: vi.fn(), refresh: vi.fn() };
   const { rerender } = render(<Navigation projects={[]} {...props} />);
   for (const [index, state] of states.entries()) {
     rerender(<Navigation projects={[{ name: 'sample', state, workers: [] }]} {...props} />);
     const button = screen.getByRole('button', { name: 'sample', expanded: false, description: index < 3 ? 'live' : '' });
     expect(button.querySelector('[role="img"]') !== null).toBe(index < 3);
   }
+  const herdr = { id: 'herdr-live', label: 'herdr desk' };
+  const project: Project = { name: 'sample', state: 'not running', workers: [],
+    session_candidates: [{ id: 'tmux-live', label: 'tmux desk' }, herdr] };
+  rerender(<Navigation projects={[project]} {...props} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sample', expanded: false }));
+  expect(screen.queryByRole('button', { name: 'Open sample lead chat' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Open herdr desk' }));
+  expect(props.openCandidate).toHaveBeenCalledWith(project, herdr);
+  expect(props.openProject).not.toHaveBeenCalled();
 });
 
 it('nests worker actions one at a time, labels skills and loss, and resets on project changes', async () => {

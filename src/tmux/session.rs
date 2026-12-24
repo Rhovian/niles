@@ -3,11 +3,11 @@ use super::{
 };
 use crate::{
     agent_window::shell_quote,
-    mux::{LEAD_LAUNCH_ENV, PaneLaunch, WindowTarget},
+    mux::{LEAD_LAUNCH_ENV, LeadPane, PaneLaunch, WindowTarget},
     theme::{StyleKey, StyleRender, Theme},
     util::{executable, timestamp_id},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8Path;
 use std::{env, os::unix::process::CommandExt};
 
@@ -17,8 +17,43 @@ pub(super) fn has_session(server: &Tmux, session: &SessionName) -> Result<bool> 
         .is_some())
 }
 
-pub(crate) fn kill_session(server: &Tmux, session: &SessionName) -> Result<()> {
-    server.run(&["kill-session", "-t", &target::exact(session.as_str())])
+pub(crate) fn kill_session(
+    server: &Tmux,
+    session: &SessionName,
+    project: &Utf8Path,
+    lead: Option<&LeadPane>,
+) -> Result<()> {
+    let target = TmuxTarget::session(session);
+    let identity = server.query(&[
+        "display",
+        "-p",
+        "-t",
+        target.as_str(),
+        "#{@niles-project}\t#{session_id}",
+    ])?;
+    let (tag, id) = identity
+        .trim_end()
+        .split_once('\t')
+        .context("missing tmux session identity")?;
+    ensure!(
+        tag == project.as_str()
+            && id
+                .strip_prefix('$')
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())),
+        crate::mux::OwnershipError::Unavailable
+    );
+    let window = WindowTarget::new(session.clone(), "niles")?;
+    ensure!(
+        lead_pane(server, &window)?.as_ref() == lead,
+        crate::mux::OwnershipError::Unavailable
+    );
+    // A tmux session ID stays bound to that session after a rename and is never reused by the server.
+    if let Err(error) = server.run(&["kill-session", "-t", id]) {
+        if server.session_output(&["has-session", "-t", id])?.is_some() {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn project_session(server: &Tmux, session: &SessionName) -> Result<Option<String>> {
@@ -44,15 +79,10 @@ pub(crate) fn lead_running(server: &Tmux, session: &SessionName) -> Result<bool>
     Ok(server.window_presence_in(session, "niles")? == WindowPresence::Live)
 }
 
-pub(super) fn live_pane(
-    server: &Tmux,
-    target: &WindowTarget,
-    pane: &str,
-) -> Result<Option<PaneLaunch>> {
+pub(super) fn lead_pane(server: &Tmux, target: &WindowTarget) -> Result<Option<LeadPane>> {
     // tmux 3.8a respawn-window preserves the first pane's ID. The launch command changes with the process.
     // https://github.com/tmux/tmux/blob/3.8a/spawn.c
-    let format =
-        "#{window_name}\t#{pane_id}\t#{pane_dead}\t#{session_created}\t#{pane_start_command}";
+    let format = "#{window_name}\t#{pane_id}\t#{pane_dead}\t#{session_created}\t#{pid}\t#{pane_pid}\t#{window_id}\t#{pane_start_command}";
     let session = TmuxTarget::session(target.session());
     let Some(output) =
         server.session_output(&["list-panes", "-s", "-t", session.as_str(), "-F", format])?
@@ -61,26 +91,50 @@ pub(super) fn live_pane(
     };
     let marker = format!("{LEAD_LAUNCH_ENV}=");
     for line in String::from_utf8(output.stdout)?.lines() {
-        let [window, id, dead, created, command] = line.splitn(5, '\t').collect::<Vec<_>>()[..]
+        let [
+            window,
+            id,
+            dead,
+            created,
+            server_pid,
+            pid,
+            window_id,
+            command,
+        ] = line.splitn(8, '\t').collect::<Vec<_>>()[..]
         else {
             bail!("invalid tmux pane listing");
         };
-        if window == target.window() && id == pane && dead == "0" {
+        if window == target.window() && dead == "0" {
             let launch = command.strip_prefix("env ").and_then(|args| {
                 args.split_ascii_whitespace()
                     .find_map(|arg| arg.strip_prefix(&marker))
             });
-            return Ok(Some(match launch {
+            let launch = match launch {
                 Some(id) => PaneLaunch::Marked(id.to_owned()),
                 None => PaneLaunch::Legacy {
                     session_created: created
                         .parse()
                         .context("invalid tmux session creation time")?,
                 },
+            };
+            return Ok(Some(LeadPane {
+                id: id.to_owned(),
+                instance: format!(
+                    "{server_pid}:{created}:{window_id}:{pid}:{id}:{}",
+                    launch_id(&launch)
+                ),
+                launch,
             }));
         }
     }
     Ok(None)
+}
+
+fn launch_id(launch: &PaneLaunch) -> &str {
+    match launch {
+        PaneLaunch::Marked(id) => id,
+        PaneLaunch::Legacy { .. } | PaneLaunch::Stable => "",
+    }
 }
 
 pub(crate) fn windows(server: &Tmux, session: &SessionName) -> Result<Option<Vec<Window>>> {

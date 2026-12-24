@@ -14,13 +14,32 @@ pub(super) fn window_state(meta: &WorkerMeta) -> TargetState {
         })
 }
 
+pub(super) fn in_session(
+    (owner, session): (&dyn mux::Backend, &mux::SessionName),
+    server: &dyn mux::Backend,
+    state: &TargetState,
+    target: &WindowTarget,
+) -> bool {
+    mux::same_server(owner, server)
+        && target.session() == session
+        && !matches!(state, TargetState::OrphanRecovered { actual } if actual.session() != session)
+}
+
 #[cfg(feature = "remote")]
-pub(crate) fn project_window_state(meta: &WorkerMeta, project: &Utf8Path, id: &str) -> TargetState {
-    action_window(meta, project, id)
-        .map(|(_, state, _)| state)
-        .unwrap_or_else(|err| TargetState::Unknown {
-            error: format!("{err:#}"),
-        })
+pub(crate) fn project_window_state(
+    meta: &WorkerMeta,
+    project: &Utf8Path,
+    id: &str,
+    scope: Option<(&dyn mux::Backend, &mux::SessionName)>,
+) -> Option<TargetState> {
+    match action_window(meta, project, id) {
+        Ok((server, state, target)) => scope
+            .is_none_or(|scope| in_session(scope, server, &state, &target))
+            .then_some(state),
+        Err(error) => Some(TargetState::Unknown {
+            error: format!("{error:#}"),
+        }),
+    }
 }
 
 pub(super) fn owned_window(meta: &WorkerMeta) -> Result<(&'static dyn mux::Backend, WindowTarget)> {
@@ -37,7 +56,7 @@ pub(super) fn action_window(
         meta.project == workspace && meta.id == id,
         "worker metadata ownership mismatch"
     );
-    if meta.mux_socket.is_none() && !meta.window.starts_with("herdr://") {
+    if !mux::has_recorded_connection(&meta.window, meta.mux_socket.as_deref()) {
         let mut servers = mux::tmux_connections()?;
         let first = servers.next().context("no tmux connection configured")?;
         let target = WindowTarget::parse_on(first, &meta.window)?;

@@ -81,6 +81,10 @@ text is returned. Run matching web/backend releases on every host.
   and open its chat when ready. Start it once at the desk to save the manifest.
   A read grant can open an existing lead chat. Stop and Close ask for
   confirmation. Stopping a project with many workers can take tens of seconds.
+- When Niles cannot distinguish two live claims, expand the project and choose a
+  candidate by backend and terminal label. The selection applies to that chat
+  or action. Refresh and choose again if the selected terminal changed. A terminal
+  without a verified saved record needs the desktop for conversation access.
 - Agents started from the phone get the service's environment, so credentials set only in your
   shell profile may be missing. A start that fails shows the project as not running.
 
@@ -146,3 +150,14 @@ host uses the same key, creates or reuses one browser subscription, and register
 each `/h/<id>/api/push/subscribe`. All hosts must be awake during registration. A failed
 registration names the host; retry after fixing it. Enable notifications again after migrating from relay identity or adding a host. Notifications display the originating host
 and open its session even when other hosts use the same session ID.
+
+### Session candidate requests
+
+`GET /api/projects` includes a `session_target` for a resolved live lead or
+`session_candidates` when multiple claims cannot be resolved. Each candidate has
+an opaque `id` and a display `label`. The Remote API accepts `?candidate=<id>` on
+project stop and worker routes. For lead chat, use
+`<project>:target:<id>` as the URL-encoded session ID. The corresponding MCP
+tools accept an optional `candidate` argument from `list_projects`. These
+selectors expire when the terminal identity changes and retain all project grant
+requirements.

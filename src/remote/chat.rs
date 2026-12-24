@@ -3,9 +3,13 @@ use crate::harness::acp::Headless;
 use crate::mux::{Backend, Target};
 use crate::store::Scope;
 use crate::telemetry::SessionLink;
-use crate::{projects::status, telemetry::transcript::TranscriptSource, worker};
+use crate::{
+    projects::{registry, status},
+    telemetry::transcript::TranscriptSource,
+    worker,
+};
 use anyhow::{Context, Result};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -42,15 +46,40 @@ pub(super) struct Chat {
     pub transcript: TranscriptSource,
     pub target: Option<(&'static dyn Backend, Target)>,
     pub status: Option<Session>,
+    pub read_only: bool,
 }
 pub(super) type Lookup = Arc<dyn Fn() -> Result<Option<Chat>> + Send + Sync>;
 
 pub(super) fn lead(
     source: Collection<status::ForegroundSession>,
     id: String,
+    selection: Option<String>,
     allows: impl Fn(&str) -> bool + Send + Sync + 'static,
 ) -> Lookup {
     Arc::new(move || {
+        if let Some((project, candidate)) = id.split_once(":target:") {
+            if !allows(project) {
+                return Ok(None);
+            }
+            anyhow::ensure!(
+                selection.as_deref().is_none_or(|query| query == candidate),
+                crate::mux::OwnershipError::Unavailable
+            );
+            return Ok(project_lead(project, Some(candidate))?.map(|mut chat| {
+                if let Some(status) = &mut chat.status {
+                    status.id.clone_from(&id);
+                }
+                chat
+            }));
+        }
+        if let Some(candidate) = selection.as_deref() {
+            let Some((project, _)) = id.split_once(':').filter(|(project, _)| allows(project))
+            else {
+                return Ok(None);
+            };
+            return Ok(project_lead(project, Some(candidate))?
+                .filter(|chat| chat.status.as_ref().is_some_and(|status| status.id == id)));
+        }
         source(&allows)?
             .iter()
             .find(|record| session_id(record) == id)
@@ -58,52 +87,101 @@ pub(super) fn lead(
             .transpose()
     })
 }
-pub(super) fn worker(project: String, id: String) -> Lookup {
-    Arc::new(move || find_worker(&project, &id))
-}
-
-fn worker_paths(project: &str, id: &str) -> Result<Option<(Utf8PathBuf, Utf8PathBuf)>> {
-    let Some(workspace) = status::project(project)? else {
+pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Option<Chat>> {
+    let Some(entry) = registry::find(project)? else {
         return Ok(None);
     };
-    Ok(worker::location(&workspace, id)?.map(|dir| (workspace, dir)))
-}
-
-pub(super) fn find_worker(project: &str, id: &str) -> Result<Option<Chat>> {
-    let Some((workspace, dir)) = worker_paths(project, id)? else {
+    let Some(owner) = entry.resolve(selection)? else {
         return Ok(None);
     };
-    worker_at(&workspace, &dir, project, id)
+    if let Some(meta) = owner.lead? {
+        let activity = worker::lead_session(Some(owner.server), &meta, chrono::Utc::now())?;
+        let session = entry.name.session()?;
+        let worker_count = worker::status_workers(&entry.path)?
+            .into_iter()
+            .filter(|worker| worker.window_in(owner.server, &session).is_some())
+            .count();
+        return Chat::lead(&status::ForegroundSession {
+            project: project.into(),
+            server: owner.server,
+            meta,
+            waiting: activity.state.displayed() == crate::telemetry::SessionState::Waiting,
+            worker_count,
+        })
+        .map(Some);
+    }
+    Ok(selection.map(|selection| Chat {
+        destination: Destination {
+            project: project.into(),
+            id: format!("{project}:target:{selection}"),
+        },
+        transcript: TranscriptSource {
+            link: None,
+            needle: entry.path.clone(),
+            workspace: entry.path,
+            created_at: chrono::DateTime::UNIX_EPOCH,
+        },
+        target: None,
+        status: None,
+        read_only: true,
+    }))
 }
 
-// A replacement worker can reuse the window name with a different input
-// protocol. Exclude close and spawn from metadata lookup through submission.
+pub(super) fn worker(project: String, id: String, selection: Option<String>) -> Lookup {
+    Arc::new(move || find_worker(&project, &id, selection.as_deref()))
+}
+
+pub(super) fn find_worker(
+    project: &str,
+    id: &str,
+    selection: Option<&str>,
+) -> Result<Option<Chat>> {
+    resolve_worker(project, id, selection, false, Ok)
+}
+
+// A replacement worker can reuse the window name with a different input protocol.
 pub(super) fn with_worker_input<T>(
     project: &str,
     id: &str,
+    selection: Option<&str>,
     send: impl FnOnce(Option<Chat>) -> Result<T>,
 ) -> Result<T> {
-    let Some((workspace, dir)) = worker_paths(project, id)? else {
-        return send(None);
-    };
-    let _lock = Scope::Worker(&workspace, id).reserve()?;
-    send(worker_at(&workspace, &dir, project, id)?)
+    resolve_worker(project, id, selection, true, send)
 }
 
-fn worker_at(
-    workspace: &Utf8Path,
-    dir: &Utf8Path,
+fn resolve_worker<T>(
     project: &str,
     id: &str,
-) -> Result<Option<Chat>> {
-    Ok(worker::chat_target(dir, workspace, id)?.map(|target| Chat {
-        destination: Destination::worker(project, id),
-        transcript: target.transcript,
-        target: target
-            .window
-            .map(|(server, window)| (server, Target::window(&window))),
-        status: None,
-    }))
+    selection: Option<&str>,
+    input: bool,
+    operation: impl FnOnce(Option<Chat>) -> Result<T>,
+) -> Result<T> {
+    let Some(entry) = registry::find(project)? else {
+        return operation(None);
+    };
+    let Some(dir) = worker::location(&entry.path, id)? else {
+        return operation(None);
+    };
+    let _project_lock = input
+        .then(|| Scope::ProjectSession(&entry.path).reserve())
+        .transpose()?;
+    let _worker_lock = input
+        .then(|| Scope::Worker(&entry.path, id).reserve())
+        .transpose()?;
+    let owner = entry.resolve(selection)?;
+    let session = entry.name.session()?;
+    let scope = owner.as_ref().map(|owner| (owner.server, &session));
+    operation(
+        worker::chat_target(&dir, &entry.path, id, scope)?.map(|target| Chat {
+            destination: Destination::worker(project, id),
+            transcript: target.transcript,
+            target: target
+                .window
+                .map(|(server, window)| (server, Target::window(&window))),
+            status: None,
+            read_only: false,
+        }),
+    )
 }
 impl Chat {
     pub(super) fn acp_dir(&self) -> Option<&Utf8Path> {
@@ -149,6 +227,7 @@ impl Chat {
                 })
                 .transpose()?,
             status: Some(session),
+            read_only: false,
         })
     }
 }

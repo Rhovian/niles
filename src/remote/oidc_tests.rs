@@ -156,7 +156,7 @@ case "$1" in
   fi ;;
   display) project=${4#=}; printf '%s/%s\n' "$NILES_MCP_TEST_FIXTURES" "${project%:}" ;;
   list-panes) project=${4#=}; launch=$(cat "$NILES_MCP_TEST_FIXTURES/${project%:}/live") || exit 1
-    printf 'niles\t%%0\t0\t0\tenv NILES_LEAD_LAUNCH=%s niles start\n' "$launch" ;;
+    printf 'niles\t%%0\t0\t0\t1\t2\t@0\tenv NILES_LEAD_LAUNCH=%s niles start\n' "$launch" ;;
   list-windows) touch "$NILES_MCP_TEST_FIXTURES/looked-up"; case "$4$5" in
     *niles-worker-id*) printf 'project:renamed\t%s/project\tsession\t0\n' "$NILES_MCP_TEST_FIXTURES" ;;
     *pane_dead*) printf 'niles\t0\n' ;;
@@ -410,6 +410,7 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
         Some(&json!("No saved manifest; start once at the desk"))
     );
 
+    let mut candidate = Value::Null;
     for (name, collection, id_field, expected) in [
         (
             "list_projects",
@@ -429,11 +430,15 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
         let data = body(result).await;
         let items = data.pointer(collection).unwrap().as_array().unwrap();
         assert_eq!(items.len(), 1, "{name}: {data}");
-        assert_eq!(items.first().unwrap().get(id_field), Some(&json!(expected)));
+        let item = items.first().unwrap();
+        assert_eq!(item.get(id_field), Some(&json!(expected)));
+        if name == "list_projects" {
+            candidate = item["session_target"].clone();
+        }
     }
 
-    let result = call(&app, &job, "read_lead_events", project.clone()).await;
-    assert_eq!(result.status(), StatusCode::OK);
+    let scoped = json!({"project": "mcp-project", "candidate": candidate.as_str().unwrap()});
+    let result = call(&app, &job, "read_lead_events", scoped.clone()).await;
     let data = body(result).await;
     assert_eq!(
         data.pointer("/result/structuredContent/status/id"),
@@ -446,6 +451,11 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
 
     atomic_write(root.join("mcp-project/live"), "replacement").unwrap();
     for (name, args, error) in [
+        (
+            "read_lead_events",
+            scoped,
+            "Session ownership is unavailable",
+        ),
         (
             "start_lead",
             json!({"project": "unregistered"}),

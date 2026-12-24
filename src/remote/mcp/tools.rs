@@ -2,7 +2,7 @@ use crate::config::user::Access::{self, Operate, Read};
 use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use crate::projects::lifecycle::{self, Closed, Start, Stop};
 use crate::projects::{navigation, status};
-use crate::remote::chat::{Chat, find_worker, with_worker_input};
+use crate::remote::chat::{Chat, find_worker, project_lead, with_worker_input};
 use crate::remote::message::Delivery;
 use crate::remote::oidc::Grants;
 use crate::remote::{Session, blocking, feed, message};
@@ -27,9 +27,18 @@ pub(in crate::remote) struct LeadTools {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct StartProject {
+    /// Registered project name.
+    project: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Project {
     /// Registered project name.
     project: String,
+    /// Session candidate ID from list_projects, scoped to this request.
+    candidate: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -37,6 +46,8 @@ struct Project {
 struct Worker {
     /// Registered project name.
     project: String,
+    /// Session candidate ID from list_projects, scoped to this request.
+    candidate: Option<String>,
     /// Worker ID from list_projects.
     worker_id: String,
 }
@@ -46,6 +57,8 @@ struct Worker {
 struct LeadMessage {
     /// Registered project name.
     project: String,
+    /// Session candidate ID from list_projects, scoped to this request.
+    candidate: Option<String>,
     /// Text to send to the lead.
     text: String,
 }
@@ -55,6 +68,8 @@ struct LeadMessage {
 struct WorkerMessage {
     /// Registered project name.
     project: String,
+    /// Session candidate ID from list_projects, scoped to this request.
+    candidate: Option<String>,
     /// Worker ID from list_projects.
     worker_id: String,
     /// Text to send to the worker.
@@ -107,7 +122,7 @@ impl LeadTools {
     async fn start_lead(
         &self,
         context: Context,
-        Parameters(input): Parameters<Project>,
+        Parameters(input): Parameters<StartProject>,
     ) -> ToolResult {
         for_project(&context, input.project, Operate, |project| {
             Ok(match lifecycle::start(project)? {
@@ -129,7 +144,7 @@ impl LeadTools {
             &context,
             input.project,
             Operate,
-            |project| match lifecycle::stop(project)? {
+            move |project| match lifecycle::stop(project, input.candidate.as_deref())? {
                 Stop::Stopped => Ok(success(json!({"status": "stopped"}))),
                 Stop::NotRunning => missing(project, "No running lead session"),
             },
@@ -146,8 +161,8 @@ impl LeadTools {
         context: Context,
         Parameters(input): Parameters<Project>,
     ) -> ToolResult {
-        for_project(&context, input.project, Read, |project| {
-            with_lead_chat(project, snapshot)
+        for_project(&context, input.project, Read, move |project| {
+            with_lead_chat(project, input.candidate.as_deref(), snapshot)
         })
         .await
     }
@@ -164,7 +179,7 @@ impl LeadTools {
         for_project(&context, input.project, Read, move |project| {
             with_chat(
                 project,
-                find_worker(project, &input.worker_id)?,
+                find_worker(project, &input.worker_id, input.candidate.as_deref())?,
                 "Unknown worker",
                 snapshot,
             )
@@ -183,7 +198,9 @@ impl LeadTools {
                 return missing(project, "No running lead session");
             };
             let _session = Scope::ProjectSession(&workspace).reserve()?;
-            with_lead_chat(project, |chat| send(chat, input.text))
+            with_lead_chat(project, input.candidate.as_deref(), |chat| {
+                send(chat, input.text)
+            })
         })
         .await
     }
@@ -195,11 +212,16 @@ impl LeadTools {
         Parameters(input): Parameters<WorkerMessage>,
     ) -> ToolResult {
         for_project(&context, input.project, Operate, move |project| {
-            with_worker_input(project, &input.worker_id, |chat| {
-                with_chat(project, chat, "Unknown worker", |chat| {
-                    send(chat, input.text)
-                })
-            })
+            with_worker_input(
+                project,
+                &input.worker_id,
+                input.candidate.as_deref(),
+                |chat| {
+                    with_chat(project, chat, "Unknown worker", |chat| {
+                        send(chat, input.text)
+                    })
+                },
+            )
         })
         .await
     }
@@ -214,7 +236,11 @@ impl LeadTools {
             &context,
             input.project,
             Operate,
-            move |project| match lifecycle::close_worker(project, &input.worker_id)? {
+            move |project| match lifecycle::close_worker(
+                project,
+                &input.worker_id,
+                input.candidate.as_deref(),
+            )? {
                 Closed::Closed => Ok(success(json!({"status": "closed"}))),
                 Closed::NotFound => missing(project, "Unknown worker"),
             },
@@ -258,13 +284,15 @@ async fn for_project(
 
 fn with_lead_chat(
     project: &str,
+    selection: Option<&str>,
     operation: impl FnOnce(Chat) -> Result<CallToolResult>,
 ) -> Result<CallToolResult> {
-    let chat = navigation::sessions_for(|name| name == project)?
-        .first()
-        .map(Chat::lead)
-        .transpose()?;
-    with_chat(project, chat, "No running lead session", operation)
+    with_chat(
+        project,
+        project_lead(project, selection)?,
+        "No running lead session",
+        operation,
+    )
 }
 
 fn with_chat(

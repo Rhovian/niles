@@ -11,6 +11,8 @@ use std::{
 
 struct FixturePane {
     name: String,
+    session: String,
+    window: String,
     project: PathBuf,
     terminal: String,
 }
@@ -57,8 +59,7 @@ impl HerdrFixture {
                             .split_once("\"#;")
                             .unwrap()
                             .0;
-                        let tag =
-                            json!({"session":pane.name, "window":"niles", "project":pane.project});
+                        let tag = json!({"session":pane.session, "window":pane.window, "project":pane.project});
                         json!({"layout":{"root":{"type":"pane","pane_id":pane.name,
                             "command":["sh","-c",run,"niles-start",tag.to_string(),"-","niles","start"]}}})
                     }
@@ -96,6 +97,15 @@ impl HerdrFixture {
     }
 
     pub fn add_lead(&self, name: &str, project: &Path) {
+        self.add_pane(name, name, "niles", project);
+    }
+
+    pub fn add_worker(&self, session: &str, id: &str, project: &Path) {
+        let name = format!("niles-{id}");
+        self.add_pane(&name, session, &name, project);
+    }
+
+    fn add_pane(&self, name: &str, session: &str, window: &str, project: &Path) {
         let mut panes = self.panes.lock().unwrap();
         let terminal = if panes.is_empty() {
             "same-terminal"
@@ -104,6 +114,8 @@ impl HerdrFixture {
         };
         panes.push(FixturePane {
             name: name.to_owned(),
+            session: session.to_owned(),
+            window: window.to_owned(),
             project: project.to_owned(),
             terminal: terminal.to_owned(),
         });

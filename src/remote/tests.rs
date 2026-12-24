@@ -473,6 +473,7 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
             },
             target: None,
             status: None,
+            read_only: false,
         }))
     });
     let source = || lookup().unwrap().unwrap().transcript;

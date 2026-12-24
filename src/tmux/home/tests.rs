@@ -1,6 +1,6 @@
-use std::process::Command;
-
 use super::*;
+use crate::mux::WindowTarget;
+use std::process::Command;
 
 #[test]
 fn prefixes_follow_the_view_and_global_configuration() {
@@ -64,7 +64,7 @@ fn prefixes_follow_the_view_and_global_configuration() {
     let project = WindowTarget::new(SessionName::new("project").unwrap(), "niles").unwrap();
     // This calls the real split/tag/select path; removing its refresh leaves prefixes enabled.
     configure_view_prefix(&Tmux::AMBIENT, &home).unwrap();
-    show_in_view(&Tmux::AMBIENT, &explorer, &project).unwrap();
+    show_in_view(&Tmux::AMBIENT, &explorer, &TmuxTarget::window(&project)).unwrap();
     assert_eq!(prefixes().trim(), "None None");
     // Installing from another window must still cover the explorer/view window.
     Tmux::AMBIENT

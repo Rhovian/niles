@@ -1,8 +1,8 @@
 use crate::{
     agent_window,
     mux::{
-        self, Backend, CursorPosition, Highlight, LeadStart, PaneLaunch, SessionName, Target,
-        TargetState, Window, WindowTarget, WorkerStart, send,
+        self, Backend, CursorPosition, Highlight, LeadPane, LeadStart, PaneLaunch, SessionName,
+        Target, TargetState, Window, WindowTarget, WorkerStart, send,
     },
     store::{self, Scope},
     theme::Theme,
@@ -53,21 +53,6 @@ fn retire_launch(root: &Utf8Path) -> Result<()> {
 }
 
 impl Herdr {
-    fn live_window_pane(
-        &self,
-        target: &WindowTarget,
-        id: Option<&str>,
-    ) -> Result<Option<PaneLaunch>> {
-        if let Some(m) = self.layout()?.find(target)
-            && id.is_none_or(|id| {
-                id.strip_prefix(&self.namespace) == Some(m.pane.terminal_id.as_str())
-            })
-        {
-            return Ok((!m.pane.process(self)?.exited()).then_some(PaneLaunch::Stable));
-        }
-        Ok(None)
-    }
-
     fn terminal<'a>(&'a self, layout: &'a Layout, target: &Target) -> Result<Terminal<'a>> {
         Ok(Terminal {
             server: self,
@@ -140,11 +125,19 @@ impl Backend for Herdr {
 
     fn lead_running(&self, session: &SessionName) -> Result<bool> {
         let target = WindowTarget::new(session.clone(), "niles")?;
-        Ok(self.live_window_pane(&target, None)?.is_some())
+        Ok(self.lead_pane(&target)?.is_some())
     }
 
-    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>> {
-        self.live_window_pane(target, Some(id))
+    fn lead_pane(&self, target: &WindowTarget) -> Result<Option<LeadPane>> {
+        let layout = self.layout()?;
+        let Some(m) = layout.find(target) else {
+            return Ok(None);
+        };
+        Ok((!m.pane.process(self)?.exited()).then(|| LeadPane {
+            id: format!("{}{}", self.namespace, m.pane.terminal_id),
+            launch: PaneLaunch::Stable,
+            instance: m.pane.terminal_id.clone(),
+        }))
     }
 
     fn open_session(
@@ -176,8 +169,30 @@ impl Backend for Herdr {
         self.launch(&self.layout()?, &lead, path, path, &argv, None)
     }
 
-    fn kill_session(&self, session: &SessionName) -> Result<()> {
-        self.close_matching(|target| target.session() == session)
+    fn kill_session(
+        &self,
+        session: &SessionName,
+        project: &Utf8Path,
+        lead: Option<&LeadPane>,
+    ) -> Result<()> {
+        let target = WindowTarget::new(session.clone(), "niles")?;
+        self.close_matching(
+            |layout| {
+                let current = if let Some(m) = layout.find(&target) {
+                    (!m.pane.process(self)?.exited())
+                        .then(|| format!("{}{}", self.namespace, m.pane.terminal_id))
+                } else {
+                    None
+                };
+                ensure!(
+                    layout.session(session).all(|m| m.project == project)
+                        && current.as_deref() == lead.map(|pane| pane.id.as_str()),
+                    mux::OwnershipError::Unavailable
+                );
+                Ok(())
+            },
+            |target| target.session() == session,
+        )
     }
 
     fn windows(&self, session: &SessionName) -> Result<Option<Vec<Window>>> {
@@ -263,13 +278,13 @@ impl Backend for Herdr {
         fs::File::create_new(ticket.join("confirmed"))
             .with_context(|| mux::UnconfirmedLaunch(target.clone()))?;
         if let Some((tree, focus)) = restore {
-            self.view(&tree, target, focus)?;
+            self.view(&tree, &Target::window(target), focus)?;
         }
         Ok(())
     }
 
     fn close_worker_window(&self, target: &WindowTarget) -> Result<Option<String>> {
-        self.close_matching(|window| window == target)?;
+        self.close_matching(|_| Ok(()), |window| window == target)?;
         Ok(None)
     }
 
@@ -391,7 +406,7 @@ impl Backend for Herdr {
         drop(lock);
         let target = Target::Window(tree);
         if let Some(first) = initial {
-            self.show_in_view(&target, first)?;
+            self.show_in_view(&target, &Target::window(first))?;
         } else {
             if running.is_none_or(|m| layout.beside(m).is_none()) {
                 self.close_view(&target)?;
@@ -404,15 +419,21 @@ impl Backend for Herdr {
         Err(self.command().exec()).context("attaching Herdr")
     }
 
-    fn show_in_view(&self, explorer: &Target, target: &WindowTarget) -> Result<()> {
+    fn show_in_view(&self, explorer: &Target, target: &Target) -> Result<()> {
         let _lock = Scope::Pane(&self.namespace).reserve()?;
         self.view(explorer, target, true)
+    }
+
+    fn focus_existing(&self, pane: &Target) -> Result<String> {
+        let layout = self.layout()?;
+        layout.resolve(pane)?.pane.focus(self)?;
+        Ok(format!("selected in Herdr on {}", self.socket))
     }
 
     fn close_view(&self, explorer: &Target) -> Result<()> {
         let help = self.open_panel("help", &[])?;
         let _lock = Scope::Pane(&self.namespace).reserve()?;
-        self.view(explorer, &help, false)
+        self.view(explorer, &Target::Window(help), false)
     }
 
     fn focus_explorer(&self) -> Result<()> {

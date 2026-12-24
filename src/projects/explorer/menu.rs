@@ -1,10 +1,10 @@
 use super::tree::{Item, Member};
 use super::{
-    Closing, Explorer, LEAD_WINDOW, Mode, State, StyleKey, Theme, mux, registry, shown,
-    start_project,
+    Closing, Explorer, LEAD_WINDOW, Mode, State, StyleKey, Target, Theme, lifecycle, mux, registry,
+    shown, start_project,
 };
-use crate::worker;
-use camino::Utf8PathBuf;
+use crate::projects::ownership::Candidate;
+use anyhow::Context;
 use ratatui::Frame;
 use ratatui::layout::Constraint::{Fill, Length};
 use ratatui::layout::{Direction, Layout, Position, Rect};
@@ -15,25 +15,32 @@ const DEREGISTER: &str = "deregister";
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Action {
-    View(registry::Entry, String),
+    View(registry::Entry, String, Option<String>),
+    Select(registry::Entry, Candidate),
     Open(registry::Entry),
     Close(Closing),
-    CloseWorker(String, Utf8PathBuf),
-    Deregister(registry::Entry),
+    CloseWorker(String, registry::Entry, Option<String>),
+    Deregister(registry::Entry, Option<String>),
 }
 
 impl Action {
     fn options(item: Item<'_>) -> Option<Vec<Self>> {
         let project = item.project()?;
         let entry = &project.row.entry;
-        let view = |window: &str| Self::View(entry.clone(), window.to_owned());
-        let deregister = || Self::Deregister(entry.clone());
+        let selection = || {
+            project
+                .candidate
+                .as_ref()
+                .map(|candidate| candidate.id.clone())
+        };
+        let view = |window: &str| Self::View(entry.clone(), window.to_owned(), selection());
+        let deregister = || Self::Deregister(entry.clone(), selection());
         if let Item::Member(_, _, member) = item {
             let (id, window) = match member {
                 Member::Lost(id) => (id, None),
                 Member::Window(window) => (window.kind.worker_id()?, Some(window.name.as_str())),
             };
-            let close = Self::CloseWorker(id.to_owned(), entry.path.clone());
+            let close = Self::CloseWorker(id.to_owned(), entry.clone(), selection());
             return Some(window.into_iter().map(view).chain([close]).collect());
         }
         if !matches!(item, Item::Project(_)) {
@@ -41,7 +48,13 @@ impl Action {
         }
         Some(match project.row.state {
             State::Missing => vec![deregister()],
-            State::Unavailable(_) => return None,
+            State::Unavailable(_) if project.candidates.is_empty() => return None,
+            State::Unavailable(_) => project
+                .candidates
+                .iter()
+                .cloned()
+                .map(|candidate| Self::Select(entry.clone(), candidate))
+                .collect(),
             State::NotRunning => vec![Self::Open(entry.clone()), deregister()],
             State::Running | State::Starting | State::Waiting(_) => {
                 let close = Self::Close(Closing::project(project)?);
@@ -50,12 +63,13 @@ impl Action {
         })
     }
 
-    pub(super) fn label(&self) -> &'static str {
+    pub(super) fn label(&self) -> &str {
         match self {
             Self::View(..) => "view",
+            Self::Select(_, candidate) => &candidate.label,
             Self::Open(_) => "open",
             Self::Close(_) | Self::CloseWorker(..) => "close",
-            Self::Deregister(_) => DEREGISTER,
+            Self::Deregister(..) => DEREGISTER,
         }
     }
 }
@@ -101,14 +115,26 @@ impl Menu {
 
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "the row is bounded by list height and menu labels and action counts are small"
+        reason = "the row and width are bounded by the viewport; menu height is clipped to it"
     )]
     pub(super) fn draw(&mut self, frame: &mut Frame, list: Rect, row: usize, theme: &Theme) {
         let row = row.min(usize::from(list.height)) as u16;
         let x = self.origin.map_or(list.right(), |at| at.x);
         let y = self.origin.map_or(list.y.saturating_add(row), |at| at.y);
-        let width = DEREGISTER.len().saturating_add(2) as u16;
-        let popup = Rect::new(x, y, width, self.actions.len() as u16);
+        let width = self
+            .actions
+            .iter()
+            .map(|action| action.label().chars().count())
+            .max()
+            .unwrap_or_default()
+            .saturating_add(2)
+            .min(usize::from(list.width)) as u16;
+        let popup = Rect::new(
+            x,
+            y,
+            width,
+            self.actions.len().min(usize::from(list.height)) as u16,
+        );
         // In a one-row list, place the menu beside the opening cell to keep the footer visible.
         let (axis, offset) = if list.height == 1 {
             (Direction::Horizontal, x.saturating_sub(list.x))
@@ -159,6 +185,32 @@ impl Explorer {
         false
     }
 
+    fn select_candidate(
+        &self,
+        entry: &registry::Entry,
+        candidate: &Candidate,
+    ) -> anyhow::Result<Option<String>> {
+        let _session = crate::store::Scope::ProjectSession(&entry.path).reserve()?;
+        let owner = entry
+            .resolve(Some(&candidate.id))?
+            .context(mux::OwnershipError::Unavailable)?;
+        let live = owner.live.context(mux::OwnershipError::Unavailable)?;
+        let target = Target::pane_on(owner.server, &live.pane.id)?;
+        let note = if mux::same_server(owner.server, mux::backend()) {
+            owner.server.show_in_view(&self.pane, &target)?;
+            None
+        } else {
+            Some(owner.server.focus_existing(&target)?)
+        };
+        drop(
+            self.choice
+                .lock()
+                .map_err(|_| anyhow::anyhow!("explorer selection lock poisoned"))?
+                .insert(entry.clone(), candidate.id.clone()),
+        );
+        Ok(note)
+    }
+
     fn perform_menu_action(&mut self, action: &Action) {
         let view = |target| {
             mux::backend()
@@ -171,12 +223,21 @@ impl Explorer {
                 self.mode = Mode::Close(closing.clone());
                 return;
             }
-            Action::CloseWorker(id, path) => worker::close_owned_worker(path, id),
-            Action::View(entry, window) => entry.local_window(window).and_then(view),
-            Action::Open(entry) => start_project(entry, &self.theme).and_then(view),
-            Action::Deregister(entry) => registry::deregister(entry)
-                .and_then(|()| mux::backend().close_view(&self.pane))
-                .map(|()| Some(format!("deregistered {}", entry.name.as_str()))),
+            Action::CloseWorker(id, entry, selection) => {
+                lifecycle::close_entry_worker(entry, id, selection.as_deref())
+            }
+            Action::View(entry, window, selection) => entry
+                .local_target(window, selection.as_deref())
+                .and_then(view),
+            Action::Select(entry, candidate) => self.select_candidate(entry, candidate),
+            Action::Open(entry) => start_project(entry, &self.theme)
+                .map(Target::Window)
+                .and_then(view),
+            Action::Deregister(entry, selection) => {
+                registry::deregister(entry, selection.as_deref())
+                    .and_then(|()| mux::backend().close_view(&self.pane))
+                    .map(|()| Some(format!("deregistered {}", entry.name.as_str())))
+            }
         };
         self.footer = shown(outcome);
         if !matches!(action, Action::View(..)) {
@@ -187,7 +248,7 @@ impl Explorer {
 
 #[cfg(test)]
 impl Menu {
-    pub(super) fn labels(&self) -> impl Iterator<Item = &'static str> + '_ {
+    pub(super) fn labels(&self) -> impl Iterator<Item = &str> + '_ {
         self.actions.iter().map(Action::label)
     }
 }

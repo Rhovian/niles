@@ -13,7 +13,7 @@ mod foreground;
 pub(crate) mod log;
 mod startup;
 
-pub(crate) use brief::{SessionMeta, latest_lead, live_lead, read_session_meta};
+pub(crate) use brief::{SessionMeta, latest_lead, lead_matching, live_lead, read_session_meta};
 
 /// Turns the current project's lead pane into the manager agent.
 ///

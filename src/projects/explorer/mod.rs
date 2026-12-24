@@ -1,6 +1,7 @@
 use self::collection::collector;
 use self::menu::{Menu, MenuInput};
 use self::tree::{Item, Member, Project, Tree};
+use super::lifecycle;
 use super::panels::{self, Panel};
 use super::register;
 use super::registry::{self, ProjectName};
@@ -11,7 +12,6 @@ use crate::mux::{self, Target, WindowTarget};
 use crate::store::Scope;
 use crate::theme::{StyleKey, Theme};
 use crate::util::current_dir_utf8;
-use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use chrono::Utc;
@@ -24,7 +24,7 @@ use ratatui::{DefaultTerminal, Frame};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, mpsc::TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, io};
 
@@ -68,6 +68,7 @@ pub fn run() -> Result<()> {
         mode: Mode::Browse,
         footer: None,
         refresh_failed: false,
+        choice: Arc::default(),
         installed: modified(&binary)?,
         binary,
     };
@@ -106,6 +107,7 @@ struct Closing {
     name: ProjectName,
     path: Utf8PathBuf,
     workers: Vec<String>,
+    selection: Option<String>,
     next_worker: usize,
 }
 
@@ -123,6 +125,10 @@ impl Closing {
             name: project.row.entry.name.clone(),
             path: project.row.entry.path.clone(),
             workers,
+            selection: project
+                .candidate
+                .as_ref()
+                .map(|candidate| candidate.id.clone()),
             next_worker: 0,
         })
     }
@@ -140,6 +146,7 @@ struct Explorer {
     /// The outcome of the last action; the key help shows while there is none.
     footer: Option<String>,
     refresh_failed: bool,
+    choice: collection::Choice,
     binary: PathBuf,
     /// When `binary` was written; a later write is an upgrade this process doesn't run yet.
     installed: SystemTime,
@@ -148,7 +155,7 @@ struct Explorer {
 impl Explorer {
     /// Returns once the binary on disk has been replaced and no prompt is open.
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        let collections = collector();
+        let collections = collector(Arc::clone(&self.choice));
         loop {
             terminal.draw(|frame| self.draw(frame))?;
             if !self.advance_close() && event::poll(tree::SPINNER_FRAME)? {
@@ -175,7 +182,7 @@ impl Explorer {
         if code == KeyCode::Enter && self.pick_menu(MenuInput::Enter) {
             return;
         }
-        let view = |target| mux::backend().show_in_view(&self.pane, &target);
+        let view = |target| mux::backend().show_in_view(&self.pane, &Target::Window(target));
         match (&mut self.mode, code) {
             (Mode::Browse, KeyCode::Up) => self.tree.up(),
             (Mode::Browse, KeyCode::Down) => self.tree.down(),
@@ -232,16 +239,14 @@ impl Explorer {
         let Mode::Close(closing) = &mut self.mode else {
             return false;
         };
+        let entry = registry::Entry {
+            name: closing.name.clone(),
+            path: closing.path.clone(),
+        };
+        let selection = closing.selection.as_deref();
         let outcome = match closing.workers.get(closing.next_worker) {
-            Some(id) => worker::close_owned_worker(&closing.path, id).map(|_| None),
-            None => finish_project_close(
-                &registry::Entry {
-                    name: closing.name.clone(),
-                    path: closing.path.clone(),
-                },
-                &self.pane,
-            )
-            .map(Some),
+            Some(id) => lifecycle::close_entry_worker(&entry, id, selection).map(|_| None),
+            None => finish_project_close(&entry, &self.pane, selection).map(Some),
         };
         if matches!(outcome, Ok(None)) {
             closing.next_worker = closing.next_worker.saturating_add(1);
@@ -264,22 +269,34 @@ impl Explorer {
         };
         let target = match item {
             Item::Header | Item::Folder(..) | Item::ProjectScopes => return Ok(None),
-            Item::Panel(heading) => panels::open(heading.panel())?,
-            Item::Scope(project) => panels::open(Panel::Config {
+            Item::Panel(heading) => Target::Window(panels::open(heading.panel())?),
+            Item::Scope(project) => Target::Window(panels::open(Panel::Config {
                 project: project.map(|project| project.row.entry.name.clone()),
-            })?,
-            Item::Range(range) => panels::open(Panel::Telemetry { range })?,
+            })?),
+            Item::Range(range) => Target::Window(panels::open(Panel::Telemetry { range })?),
             Item::Project(project) => match project.row.state {
                 State::Missing => return Ok(Some("project directory missing".to_owned())),
                 State::Unavailable(cause) => return Ok(Some(cause.status_label().to_owned())),
-                State::NotRunning => start_project(&project.row.entry, &self.theme)?,
+                State::NotRunning => {
+                    Target::Window(start_project(&project.row.entry, &self.theme)?)
+                }
                 State::Running | State::Starting | State::Waiting(_) => {
-                    project.row.entry.local_window(LEAD_WINDOW)?
+                    project.row.entry.local_target(
+                        LEAD_WINDOW,
+                        project
+                            .candidate
+                            .as_ref()
+                            .map(|candidate| candidate.id.as_str()),
+                    )?
                 }
             },
-            Item::Member(project, _, Member::Window(window)) => {
-                project.row.entry.local_window(&window.name)?
-            }
+            Item::Member(project, _, Member::Window(window)) => project.row.entry.local_target(
+                &window.name,
+                project
+                    .candidate
+                    .as_ref()
+                    .map(|candidate| candidate.id.as_str()),
+            )?,
             Item::Member(_, _, Member::Lost(id)) => return Ok(Some(format!("{id}: window lost"))),
         };
         mux::backend()
@@ -355,12 +372,18 @@ fn shown(outcome: Result<Option<String>>) -> Option<String> {
     }
 }
 
-fn finish_project_close(entry: &registry::Entry, explorer: &Target) -> Result<String> {
+fn finish_project_close(
+    entry: &registry::Entry,
+    explorer: &Target,
+    selection: Option<&str>,
+) -> Result<String> {
     let _session = Scope::ProjectSession(&entry.path).reserve()?;
-    // Before the session goes, so its client never moves to another session.
-    mux::backend().close_view(explorer)?;
-    if let Some(server) = entry.session_owner()? {
-        server.kill_session(&entry.name.session()?)?;
+    if let Some(owner) = entry.resolve(selection)? {
+        // Before the session goes, so its client never moves to another session.
+        if mux::same_server(owner.server, mux::backend()) {
+            mux::backend().close_view(explorer)?;
+        }
+        lifecycle::kill(entry, &owner)?;
     }
     Ok(format!("closed {}", entry.name.as_str()))
 }

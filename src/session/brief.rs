@@ -146,14 +146,27 @@ pub(crate) fn live_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
 }
 
 pub(crate) fn latest_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
+    lead_matching(workspace, None, |_| true)
+}
+
+pub(crate) fn lead_matching(
+    workspace: &Utf8Path,
+    before: Option<&str>,
+    matches: impl Fn(&SessionMeta) -> bool,
+) -> Result<Option<SessionMeta>> {
     for dir in read_dir_utf8_paths(&sessions_dir(workspace)?)?
         .into_iter()
         .rev()
+        .filter(|dir| {
+            dir.is_dir()
+                && before.is_none_or(|before| dir.file_name().is_some_and(|id| id < before))
+        })
     {
-        if dir.is_dir()
-            && let Some(meta) = read_session_meta(&dir)?
-        {
-            return Ok(Some(meta));
+        match read_session_meta(&dir) {
+            Ok(Some(meta)) if matches(&meta) => return Ok(Some(meta)),
+            Err(error) if before.is_none() => return Err(error),
+            // An unreadable historical record cannot establish the live pane's identity.
+            Ok(_) | Err(_) => {}
         }
     }
     Ok(None)

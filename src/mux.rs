@@ -135,6 +135,7 @@ pub(crate) struct Window {
 
 pub(crate) const LEAD_LAUNCH_ENV: &str = "NILES_LEAD_LAUNCH";
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PaneLaunch {
     /// This backend never reuses a pane ID for another launch.
     Stable,
@@ -142,6 +143,27 @@ pub(crate) enum PaneLaunch {
     Legacy {
         session_created: i64,
     },
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct LeadPane {
+    pub id: String,
+    pub launch: PaneLaunch,
+    pub instance: String,
+}
+
+pub(crate) fn has_recorded_connection(target: &str, socket: Option<&str>) -> bool {
+    socket.is_some() || target.starts_with("herdr://")
+}
+
+pub(crate) fn socket_matches(server: &dyn Backend, socket: Option<&str>) -> bool {
+    socket.is_none_or(|id| server.recorded_socket_id() == Some(id))
+}
+
+pub(crate) fn same_server(left: &dyn Backend, right: &dyn Backend) -> bool {
+    left.binary() == right.binary()
+        && left.namespace() == right.namespace()
+        && left.recorded_socket_id() == right.recorded_socket_id()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -181,7 +203,7 @@ pub(crate) trait Backend: Sync {
     fn current_session(&self) -> Result<SessionName>;
     fn project_session(&self, session: &SessionName) -> Result<Option<String>>;
     fn lead_running(&self, session: &SessionName) -> Result<bool>;
-    fn live_pane(&self, target: &WindowTarget, id: &str) -> Result<Option<PaneLaunch>>;
+    fn lead_pane(&self, target: &WindowTarget) -> Result<Option<LeadPane>>;
     fn open_session(
         &self,
         session: &SessionName,
@@ -189,7 +211,12 @@ pub(crate) trait Backend: Sync {
         start: LeadStart,
         theme: &Theme,
     ) -> Result<()>;
-    fn kill_session(&self, session: &SessionName) -> Result<()>;
+    fn kill_session(
+        &self,
+        session: &SessionName,
+        project: &Utf8Path,
+        lead: Option<&LeadPane>,
+    ) -> Result<()>;
     fn windows(&self, session: &SessionName) -> Result<Option<Vec<Window>>>;
     fn can_relaunch(&self, state: &TargetState) -> bool {
         matches!(state, TargetState::PaneExited)
@@ -234,7 +261,8 @@ pub(crate) trait Backend: Sync {
         refresh: Duration,
         bindings: bool,
     ) -> Result<()>;
-    fn show_in_view(&self, explorer: &Target, target: &WindowTarget) -> Result<()>;
+    fn show_in_view(&self, explorer: &Target, target: &Target) -> Result<()>;
+    fn focus_existing(&self, pane: &Target) -> Result<String>;
     fn close_view(&self, explorer: &Target) -> Result<()>;
     fn focus_explorer(&self) -> Result<()>;
     fn open_panel(&self, name: &str, flags: &[&str]) -> Result<WindowTarget>;

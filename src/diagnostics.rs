@@ -42,10 +42,6 @@ pub(crate) enum Operation {
     #[cfg(feature = "remote")]
     WorkerChatTarget,
     #[cfg(feature = "remote")]
-    RemoteStart,
-    #[cfg(feature = "remote")]
-    RemoteStop,
-    #[cfg(feature = "remote")]
     RemoteRequest,
     #[cfg(feature = "remote")]
     RemoteStream,
@@ -77,8 +73,6 @@ impl Operation {
             | Self::RemoteWorker
             | Self::RemoteTelemetry
             | Self::WorkerChatTarget
-            | Self::RemoteStart
-            | Self::RemoteStop
             | Self::RemoteRequest
             | Self::RemoteStream
             | Self::McpTool

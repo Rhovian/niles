@@ -1,7 +1,7 @@
 import { EventSource } from 'eventsource';
 import { apiFetch } from './auth';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ApiError, type Permission, permissionsSchema, type Connection, type Session, type Turn, RECENT_TURN_LIMIT, TAILNET_UNREACHABLE, connectionError, gatewayUnavailable, sendMessage, sessionSchema, snapshotSchema, turnSchema } from './api';
+import { ApiError, type Permission, permissionsSchema, type Connection, type Session, type Turn, RECENT_TURN_LIMIT, TAILNET_UNREACHABLE, connectionError, gatewayUnavailable, scoped, sendMessage, sessionSchema, snapshotSchema, turnSchema } from './api';
 import { createPortal } from 'preact/compat';
 import { Markdown } from './Markdown';
 import { PermissionPrompt } from './PermissionPrompt';
@@ -23,7 +23,7 @@ function mergeTurns(current: ChatTurn[], incoming: Turn[]): ChatTurn[] {
     return index < 0 ? [...turns, received] : turns.map((item, i) => i === index ? received : item);
   }, current);
 }
-export function Chat({ base, id, title, subtitle, pane, headerTarget, working, onStatus }: { base: string; id: string; title: string; subtitle: string; pane?: string; headerTarget?: HTMLElement | null; working?: boolean; onStatus?: (session: Session) => void }) {
+export function Chat({ base, candidate, id, title, subtitle, pane, headerTarget, working, onStatus }: { base: string; candidate?: string; id: string; title: string; subtitle: string; pane?: string; headerTarget?: HTMLElement | null; working?: boolean; onStatus?: (session: Session) => void }) {
   const [history, setHistory] = useState<{ turns: ChatTurn[]; truncated: boolean }>({ turns: [], truncated: false });
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [historyNoticeDismissed, setHistoryNoticeDismissed] = useState(false);
@@ -47,7 +47,7 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
   }, []);
   useEffect(() => {
     setConnection('catching up'); setStreamError('');
-    const stream = new EventSource(new URL(`${base}/events`, location.origin), { fetch: async (url, options) => {
+    const stream = new EventSource(new URL(scoped(`${base}/events`, candidate), location.origin), { fetch: async (url, options) => {
       const response = await apiFetch(url, options);
       // EventSource retries rejected fetches but permanently closes on a non-200 response.
       // https://github.com/EventSource/eventsource/blob/v4.1.0/src/EventSource.ts
@@ -94,7 +94,7 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       onStatus?.(status);
     });
     return () => stream.close();
-  }, [base, id, onStatus, attempt]);
+  }, [base, candidate, id, onStatus, attempt]);
   useEffect(() => {
     if (!history.truncated) return;
     const timer = setTimeout(() => setHistoryNoticeDismissed(true), HISTORY_NOTICE_MS);
@@ -120,7 +120,7 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
     setDraft(''); setSendError(''); setWaitingForReply(true);
     setHistory(old => ({ ...old, turns: [...old.turns, message] }));
     try {
-      await sendMessage(base, { text: message.text });
+      await sendMessage(base, { text: message.text }, candidate);
       setHistory(old => ({ ...old, turns: old.turns.map(turn => turn.local?.id === localId ? { ...turn, local: { id: localId, sent: true } } : turn) }));
       setSendError('');
     } catch (cause) {
@@ -155,7 +155,7 @@ export function Chat({ base, id, title, subtitle, pane, headerTarget, working, o
       </div>}
     </div></div>
     {permissions.length > 0 && <div class="permissions" aria-live="polite">
-      {permissions.map(request => <PermissionPrompt key={request.instance} request={request} base={base} live={connection === 'live'} />)}
+      {permissions.map(request => <PermissionPrompt key={request.instance} request={request} base={base} candidate={candidate} live={connection === 'live'} />)}
     </div>}
     <form onSubmit={submit}>
       <label for="message">{readOnly ? 'Read-only chat. You need an “operate” grant to send messages.' : 'Message agent'}</label>
