@@ -1,6 +1,6 @@
 [package]
 name = "niles"
-version = "1.18.1"
+version = "1.19.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Coordinate coding agents from different model families in Herdr or tmux."
