@@ -1,4 +1,7 @@
-use super::status::ForegroundSession;
+use super::{
+    ownership::{Candidate, Resolution},
+    status::ForegroundSession,
+};
 use super::{registry, rows, snapshot::LiveProject, windows::LEAD_WINDOW};
 use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::mux::TargetState;
@@ -21,6 +24,10 @@ pub(crate) struct Project {
     session_error: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_unavailable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_target: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    session_candidates: Vec<Candidate>,
 }
 
 #[derive(Serialize)]
@@ -94,9 +101,15 @@ fn records(
         .filter(|entry| allows(entry.name.as_str()))
     {
         let now = chrono::Utc::now();
+        let mut session_candidates = Vec::new();
         let (live, cause) = if entry.path.is_dir() {
-            match LiveProject::observe(&entry, now) {
-                Ok(live) => (live, None),
+            match LiveProject::observe(&entry, now, None) {
+                Ok(Resolution::Owned(live)) => (Some(live), None),
+                Ok(Resolution::Absent) => (None, None),
+                Ok(Resolution::Ambiguous(conflict)) => {
+                    session_candidates = conflict;
+                    (None, Some(Cause::AmbiguousOwnership))
+                }
                 Err(error) => (None, Some(Cause::from_error(&error))),
             }
         } else {
@@ -109,6 +122,8 @@ fn records(
         );
         let session_error =
             cause.map(|_| "session metadata is unreadable or ownership is unavailable");
+        let session = entry.name.session()?;
+        let scope = live.as_ref().map(|live| (live.server, &session));
         let mut workers = Vec::new();
         let mut working = false;
         let snapshots = worker::snapshot::metadata_snapshot(&entry.path)?;
@@ -123,7 +138,10 @@ fn records(
                     continue;
                 }
             };
-            let state = worker::project_window_state(&meta, &entry.path, &snapshot.id);
+            let Some(state) = worker::project_window_state(&meta, &entry.path, &snapshot.id, scope)
+            else {
+                continue;
+            };
             if matches!(state, TargetState::Unknown { .. }) {
                 workers.push(Worker::Unreadable {
                     id: snapshot.id,
@@ -204,6 +222,7 @@ fn records(
             .iter()
             .filter(|worker| matches!(worker, Worker::Readable { lost: false, .. }))
             .count();
+        let session_target = live.as_ref().map(|live| live.candidate.id.clone());
         let foreground = live.and_then(|live| {
             live.lead.map(|meta| ForegroundSession {
                 project: entry.name.as_str().to_owned(),
@@ -220,6 +239,8 @@ fn records(
             workers,
             lead_state,
             session_error,
+            session_target,
+            session_candidates,
         };
         records.push((project, foreground));
     }
@@ -269,6 +290,8 @@ mod tests {
                 lead_state: None,
                 session_error: None,
                 target_unavailable: None,
+                session_target: None,
+                session_candidates: Vec::new(),
             };
             assert_eq!(
                 serde_json::to_value(project).unwrap(),

@@ -192,9 +192,9 @@ fn print_group_close_success(outcome: &WorkerCloseOutcome, output: &mut Output<'
 }
 
 #[derive(Clone, Copy)]
-enum Lookup {
+enum Lookup<'a> {
     Local,
-    Owned,
+    Owned(Option<(&'static dyn mux::Backend, &'a mux::SessionName)>),
 }
 
 fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
@@ -202,11 +202,15 @@ fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
         .with_context(|| no_live_worker_message(id))
 }
 
-pub(crate) fn close_owned_worker(project: &Utf8Path, id: &str) -> Result<Option<String>> {
+pub(crate) fn close_owned_worker(
+    project: &Utf8Path,
+    id: &str,
+    scope: Option<(&'static dyn mux::Backend, &mux::SessionName)>,
+) -> Result<Option<String>> {
     if validate_id(id).is_err() {
         return Ok(None);
     }
-    let Some(outcome) = close_at(project, id, Lookup::Owned)? else {
+    let Some(outcome) = close_at(project, id, Lookup::Owned(scope))? else {
         return Ok(None);
     };
     let mut bytes = Vec::new();
@@ -225,7 +229,11 @@ pub(crate) fn close_owned_worker(project: &Utf8Path, id: &str) -> Result<Option<
     ))
 }
 
-fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<WorkerCloseOutcome>> {
+fn close_at(
+    project: &Utf8Path,
+    id: &str,
+    lookup: Lookup<'_>,
+) -> Result<Option<WorkerCloseOutcome>> {
     validate_id(id)?;
     let _project_lock = Scope::Project(project).reserve()?;
     let _worker_lock = Scope::Worker(project, id).reserve()?;
@@ -236,9 +244,14 @@ fn close_at(project: &Utf8Path, id: &str, lookup: Lookup) -> Result<Option<Worke
         return Ok(None);
     };
     let target = match lookup {
-        Lookup::Owned => {
+        Lookup::Owned(scope) => {
             let (server, state, target) =
                 action_window(&meta, project, id).context(mux::OwnershipError::Unavailable)?;
+            if let Some(scope) = scope
+                && !super::resolve::in_session(scope, server, &state, &target)
+            {
+                return Ok(None);
+            }
             if let TargetState::Unknown { error } = &state {
                 return Err(anyhow::anyhow!("worker {id}: {error}")
                     .context(mux::OwnershipError::Unavailable));
@@ -295,7 +308,7 @@ fn close_window(
     resolved: Result<(&dyn mux::Backend, TargetState, WindowTarget)>,
     meta: &WorkerMeta,
     worker_dir: &Utf8Path,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
 ) -> Result<(WindowCloseOutcome, Result<String>)> {
     let id = &meta.id;
     let status = wake::status_log_path(worker_dir);
@@ -317,7 +330,7 @@ fn close_window(
         let capture = server.capture_pane(&mux::Target::window(&target), FINAL_PANE_CAPTURE_LINES);
         let error = util::append_on_success(&status, &line, || {
             let error = server.close_worker_window(&target)?;
-            if let (Lookup::Owned, Some(error)) = (lookup, &error) {
+            if let (Lookup::Owned(_), Some(error)) = (lookup, &error) {
                 bail!("worker {id} window was not closed: {error}");
             }
             Ok(error)

@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { answerPermission, ApiError, connectionError, type Permission } from './api';
 
-export function PermissionPrompt({ request, base, live }: { request: Permission; base: string; live: boolean }) {
+export function PermissionPrompt({ request, base, candidate, live }: { request: Permission; base: string; candidate?: string; live: boolean }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   async function respond(option?: number) {
@@ -9,7 +9,7 @@ export function PermissionPrompt({ request, base, live }: { request: Permission;
     setSending(true);
     setError('');
     try {
-      await answerPermission(base, request, option === undefined ? 'Cancelled' : { Selected: option });
+      await answerPermission(base, request, option === undefined ? 'Cancelled' : { Selected: option }, candidate);
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
         setError('This request is no longer pending.');

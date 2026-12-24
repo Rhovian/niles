@@ -2,7 +2,7 @@ use super::{
     Herdr, Target, WindowTarget,
     config::HomeLayout,
     explorer,
-    layout::{Managed, Pane},
+    layout::{Layout, Managed, Pane},
 };
 use crate::{mux::Backend, store::Scope};
 use anyhow::{Result, ensure};
@@ -10,9 +10,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 impl Herdr {
-    pub(super) fn close_matching(&self, matches: impl Fn(&WindowTarget) -> bool) -> Result<()> {
+    pub(super) fn close_matching(
+        &self,
+        check: impl FnOnce(&Layout) -> Result<()>,
+        matches: impl Fn(&WindowTarget) -> bool,
+    ) -> Result<()> {
         let lock = Scope::Pane(&self.namespace).reserve()?;
         let layout = self.layout()?;
+        check(&layout)?;
         let tree = explorer()?;
         let restore_help = layout
             .find(&tree)
@@ -110,11 +115,11 @@ impl Herdr {
         Ok(())
     }
 
-    pub(super) fn view(&self, explorer: &Target, target: &WindowTarget, focus: bool) -> Result<()> {
+    pub(super) fn view(&self, explorer: &Target, target: &Target, focus: bool) -> Result<()> {
         let layout = self.layout()?;
         let explorer = layout.resolve(explorer)?;
         let tree = &explorer.pane;
-        let next = layout.window(target)?;
+        let next = layout.resolve(target)?;
         let focused = focus || !tree.focused;
         if next.pane.tab_id == tree.tab_id {
             return next.pane.focus(self);

@@ -61,6 +61,7 @@ impl Feed {
     // axum's event stream has no transcript retention or reconnect snapshot policy.
     // https://docs.rs/axum/0.8.9/axum/response/struct.Sse.html
     pub(super) fn open(chat: Chat) -> Result<(Self, Snapshot)> {
+        let read_only = chat.read_only;
         let mut feed = Self {
             chat,
             follower: Follower::default(),
@@ -71,7 +72,7 @@ impl Feed {
         let mut snapshot = Snapshot {
             turns: VecDeque::new(),
             truncated: false,
-            read_only: false,
+            read_only,
             permissions: Vec::new(),
         };
         for turn in feed.read()? {
@@ -85,7 +86,7 @@ impl Feed {
     }
 
     pub(super) fn web(chat: Chat, grants: &super::Grants) -> Result<(Self, Snapshot)> {
-        let operate = grants.allows(&chat.destination.project, super::Operate);
+        let operate = !chat.read_only && grants.allows(&chat.destination.project, super::Operate);
         let (mut feed, mut snapshot) = Self::open(chat)?;
         snapshot.read_only = !operate;
         if operate {

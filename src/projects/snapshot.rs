@@ -1,8 +1,10 @@
 use crate::diagnostics::Cause;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 
 use super::{
+    ownership::{Candidate, LiveLead, Owner, Resolution},
     registry::{self, Entry},
     rows::{self, Row, State},
     windows::{self, SessionAgents},
@@ -17,6 +19,8 @@ use crate::{
 pub(super) struct Project {
     pub row: Row,
     pub agents: Option<SessionAgents>,
+    pub candidate: Option<Candidate>,
+    pub candidates: Vec<Candidate>,
 }
 
 pub(super) struct LiveProject {
@@ -24,26 +28,38 @@ pub(super) struct LiveProject {
     pub windows: Vec<Window>,
     pub lead: Option<SessionMeta>,
     pub activity: Option<ResolvedSession>,
+    pub candidate: Candidate,
 }
 
 impl LiveProject {
-    pub(super) fn observe(entry: &Entry, now: DateTime<Utc>) -> Result<Option<Self>> {
-        let Some(server) = entry.live_owner()? else {
-            return Ok(None);
-        };
-        Self::on_server(entry, server, now)
+    pub(super) fn observe(
+        entry: &Entry,
+        now: DateTime<Utc>,
+        choice: Option<&str>,
+    ) -> Result<Resolution<Self>> {
+        match entry.discover(choice)? {
+            Resolution::Owned(Owner {
+                server,
+                lead,
+                live: Some(LiveLead { candidate, .. }),
+                ..
+            }) => Ok(Self::on_server(entry, server, lead?, candidate, now)?
+                .map_or(Resolution::Absent, Resolution::Owned)),
+            Resolution::Absent | Resolution::Owned(_) => Ok(Resolution::Absent),
+            Resolution::Ambiguous(choices) => Ok(Resolution::Ambiguous(choices)),
+        }
     }
 
     fn on_server(
         entry: &Entry,
         server: &'static dyn Backend,
+        lead: Option<SessionMeta>,
+        candidate: Candidate,
         now: DateTime<Utc>,
     ) -> Result<Option<Self>> {
-        let session = entry.name.session()?;
-        let Some(windows) = server.windows(&session)? else {
+        let Some(windows) = server.windows(&entry.name.session()?)? else {
             return Ok(None);
         };
-        let lead = windows::current_lead(server, &session, &entry.path)?;
         let activity = lead
             .as_ref()
             .map(|meta| worker::lead_session(Some(server), meta, now))
@@ -53,6 +69,7 @@ impl LiveProject {
             windows,
             lead,
             activity,
+            candidate,
         }))
     }
 
@@ -73,26 +90,38 @@ impl LiveProject {
     }
 }
 
-pub(super) fn collect() -> Result<Vec<Project>> {
+pub(super) fn collect(choices: &BTreeMap<Entry, String>) -> Result<Vec<Project>> {
     let now = Utc::now();
     let mut projects = registry::entries()?
         .into_iter()
         .map(|entry| {
+            let mut candidates = Vec::new();
+            let mut candidate = None;
             let (state, agents) = if !entry.path.is_dir() {
                 (State::Missing, None)
             } else {
-                match LiveProject::observe(&entry, now).and_then(|live| {
-                    live.map(|live| windows::session_agents(&entry, live, now))
-                        .transpose()
-                }) {
-                    Ok(Some((state, agents))) => (state, Some(agents)),
-                    Ok(None) => (State::NotRunning, None),
+                match LiveProject::observe(&entry, now, choices.get(&entry).map(String::as_str))
+                    .and_then(|observation| match observation {
+                        Resolution::Owned(live) => {
+                            candidate = Some(live.candidate.clone());
+                            windows::session_agents(&entry, live, now)
+                                .map(|(state, agents)| (state, Some(agents)))
+                        }
+                        Resolution::Absent => Ok((State::NotRunning, None)),
+                        Resolution::Ambiguous(conflict) => {
+                            candidates = conflict;
+                            Ok((State::Unavailable(Cause::AmbiguousOwnership), None))
+                        }
+                    }) {
+                    Ok(project) => project,
                     Err(error) => (State::Unavailable(Cause::from_error(&error)), None),
                 }
             };
             Project {
                 row: Row { entry, state },
                 agents,
+                candidate,
+                candidates,
             }
         })
         .collect::<Vec<_>>();
@@ -127,10 +156,18 @@ mod tests {
             name: ProjectName::parse("demo").unwrap(),
             path: project.to_path_buf(),
         };
-        let state = store::paths::project_dir(&entry.path).unwrap();
+        fixture.add_worker("demo", "linked", project.as_std_path());
+        let worker_dir = store::workers_dir(&entry.path).unwrap().join("linked");
+        fs::create_dir_all(&worker_dir).unwrap();
+        store::write_json(&worker_dir.join("meta.json"), &json!({
+            "id": "linked", "project": entry.path, "agent": "codex", "skill": "worker", "created_at": Utc::now(),
+            "window": format!("{}demo:niles-linked", server.namespace()),
+            "brief": worker_dir.join("brief.md"), "launch": worker_dir.join("launch.sh")
+        })).unwrap();
+        let project_state = store::paths::project_dir(&entry.path).unwrap();
         let now = Utc::now();
         let write = |id: &str, pane: &str, link: Option<Value>| {
-            let dir = state.join("sessions").join(id);
+            let dir = project_state.join("sessions").join(id);
             fs::create_dir_all(&dir).unwrap();
             store::write_json(
                 &dir.join("session.json"),
@@ -142,10 +179,29 @@ mod tests {
             )
             .unwrap();
         };
-        write("old", "%464", None);
-        let before = LiveProject::on_server(&entry, server, now)
+        let observe = || {
+            let session = entry.name.session().unwrap();
+            let lead = windows::current_lead(server, &session, &entry.path).unwrap();
+            let pane = server
+                .lead_pane(&entry.window(windows::LEAD_WINDOW).unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(pane.id, fixture.pane());
+            LiveProject::on_server(
+                &entry,
+                server,
+                lead,
+                Candidate {
+                    id: pane.id,
+                    label: String::new(),
+                },
+                now,
+            )
             .unwrap()
-            .unwrap();
+            .unwrap()
+        };
+        write("old", "%464", None);
+        let before = observe();
         assert!(
             before.lead.is_none(),
             "the new pane must not inherit the saved tmux lead"
@@ -156,15 +212,27 @@ mod tests {
 
         let link = test_support::telemetry::pi_link(&entry.path.join("transcript"));
         write("replacement", &fixture.pane(), Some(link));
-        let after = LiveProject::on_server(&entry, server, now)
-            .unwrap()
-            .unwrap();
+        let broken = project_state.join("sessions/superseded");
+        fs::create_dir_all(&broken).unwrap();
+        store::atomic_write(broken.join("session.json"), "{").unwrap();
+        write("unrelated", "%465", None);
+        let after = observe();
         assert_eq!(after.lead.as_ref().unwrap().id, "replacement");
         let (state, agents) = windows::session_agents(&entry, after, now).unwrap();
         assert!(matches!(state, State::Waiting(_)));
         let segment = &agents.windows.first().unwrap().segment;
         assert_eq!(segment.age.as_deref(), Some("0m"));
         assert_eq!(segment.tokens, Some(fixtures::pi().total_tokens().unwrap()));
+        assert_eq!(
+            agents
+                .windows
+                .iter()
+                .find_map(|window| window.kind.worker_id()),
+            Some("linked")
+        );
+        assert!(agents.lost.is_empty());
+        write("subsequent", &fixture.pane(), None);
+        assert_eq!(observe().lead.unwrap().id, "subsequent");
         assert!(fixture.closed().is_empty());
         test_support::remove_workspace(&entry.path).unwrap();
     }

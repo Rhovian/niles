@@ -4,9 +4,24 @@ use common::{
     TestEnv, assert_command_success, register_project, state_dir, stdout_of, write_worker,
 };
 use std::fs;
-use std::process::{self, Command};
+use std::process::Command;
 
 mod common;
+
+const STATUS_TMUX: &str = r#"#!/bin/sh
+[ "$1" != -u ] || shift
+printf '%s\n' "$*" >> "$TMUX_LOG"
+case "$1:$3" in
+  has-session:=absent) printf "can't find session\n" >&2; exit 1 ;;
+  display:*)
+    if [ "$4" = '=wrong:' ]; then printf '/wrong/project\n';
+    else printf '%s\n' "$PROJECT_PATH"; fi ;;
+  list-windows:*) printf '%s\n' "$TMUX_WINDOWS" ;;
+  list-panes:-t)
+    dead=0; [ "$4" != '=dead:' ] || dead=1
+    printf 'niles\t%%0\t%s\t1\t2\t3\t@0\t"sleep 300"\n' "$dead" ;;
+esac
+"#;
 
 #[test]
 fn window_labels_need_metadata_but_never_logs_or_telemetry() {
@@ -38,7 +53,7 @@ fn window_labels_need_metadata_but_never_logs_or_telemetry() {
 
 #[test]
 fn cached_bar_output_selects_at_tmux_expansion_time() {
-    let env = TestEnv::new("niles-bar-selection");
+    let env = TestEnv::with_tmux("niles-bar-selection", STATUS_TMUX);
     let output = env
         .niles(&env.root, &["status", "sessions", "api"])
         .env("TMUX_WINDOWS", "0\tfirst\n1\t#{pane_id},#[fg=red]")
@@ -51,20 +66,19 @@ fn cached_bar_output_selects_at_tmux_expansion_time() {
     }
     let projects = env
         .niles(&env.root, &["status", "projects"])
-        .env("TMUX_SESSION_EXISTS", "1")
-        .env("TMUX_PROJECT_TAG", &env.root)
-        .env("TMUX_WINDOWS", "niles\t0")
+        .env("PROJECT_PATH", &env.root)
         .output()
         .unwrap();
     assert_command_success("project format", &projects);
     let projects = stdout_of(&projects);
-    let socket = format!("niles-bar-{}", process::id());
+    let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = socket_dir.path().join("tmux");
     let tmux = |args: &[&str]| {
         let output = Command::new("tmux")
-            .arg("-L")
+            .arg("-S")
             .arg(&socket)
             .args(args)
-            .env("TMUX_TMPDIR", "/tmp")
+            .env("HOME", &env.home)
             .env_remove("TMUX")
             .output()
             .unwrap();
@@ -112,21 +126,7 @@ fn cached_bar_output_selects_at_tmux_expansion_time() {
 
 #[test]
 fn projects_use_name_order_and_only_live_matching_membership() {
-    let env = TestEnv::with_tmux(
-        "niles-project-bar",
-        r#"#!/bin/sh
-[ "$1" != -u ] || shift
-printf '%s\n' "$*" >> "$TMUX_LOG"
-case "$1:$3" in
-  has-session:=absent) printf "can't find session\n" >&2; exit 1 ;;
-  display:*)
-    if [ "$4" = '=wrong:' ]; then printf '/wrong/project\n';
-    else printf '%s\n' "$PROJECT_PATH"; fi ;;
-  list-windows:=dead) printf 'niles\t1\n' ;;
-  list-windows:*) printf 'niles\t0\n' ;;
-esac
-"#,
-    );
+    let env = TestEnv::with_tmux("niles-project-bar", STATUS_TMUX);
     for name in ["zeta", "wrong", "dead", "alpha", "absent"] {
         register_project(&env, name, &env.root);
     }

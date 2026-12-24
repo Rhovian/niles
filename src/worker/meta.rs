@@ -58,9 +58,7 @@ impl WorkerMeta {
 
     pub(super) fn check_local_socket(&self) -> Result<()> {
         ensure!(
-            self.mux_socket
-                .as_deref()
-                .is_none_or(|id| mux::backend().recorded_socket_id() == Some(id)),
+            mux::socket_matches(mux::backend(), self.mux_socket.as_deref()),
             "worker target belongs to another multiplexer socket"
         );
         Ok(())

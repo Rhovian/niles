@@ -1,9 +1,7 @@
 use super::registry;
 #[cfg(feature = "remote")]
-use crate::diagnostics::{self, Cause, Context, Operation};
-use crate::{mux, store::Scope, theme::Theme};
-#[cfg(feature = "remote")]
-use crate::{worker, workspace_manifest};
+use crate::workspace_manifest;
+use crate::{mux, store::Scope, theme::Theme, worker};
 use anyhow::Result;
 
 #[cfg(feature = "remote")]
@@ -30,13 +28,13 @@ pub(crate) fn start(name: &str) -> Result<Start> {
     if !entry.path.is_dir() {
         return Ok(Start::Conflict("Project directory missing"));
     }
+    let _lock = Scope::ProjectSession(&entry.path).reserve()?;
     if !workspace_manifest::unattended(&entry.path)? {
         return Ok(Start::Conflict("No saved manifest; start once at the desk"));
     }
-    let _lock = Scope::ProjectSession(&entry.path).reserve()?;
-    let server = match entry.session_owner() {
-        Ok(Some(server)) => server,
-        Ok(None) => {
+    let server = match entry.start_owner()? {
+        Some(server) => server,
+        None => {
             let server = mux::backend();
             if server
                 .project_session(&entry.name.session()?)?
@@ -47,14 +45,6 @@ pub(crate) fn start(name: &str) -> Result<Start> {
                 ));
             }
             server
-        }
-        Err(error) => {
-            diagnostics::warn(
-                Operation::RemoteStart,
-                Context::project(&entry.path),
-                Cause::from_error(&error),
-            );
-            return Ok(Start::Conflict("Project session ownership is unavailable"));
         }
     };
     start_on(server, &entry, mux::LeadStart::Unattended, &Theme::load()?)?;
@@ -67,7 +57,7 @@ pub(super) fn start_entry(
     theme: &Theme,
 ) -> Result<&'static dyn mux::Backend> {
     let _lock = Scope::ProjectSession(&entry.path).reserve()?;
-    let server = match entry.session_owner()? {
+    let server = match entry.start_owner()? {
         Some(server) => server,
         None => mux::backend(),
     };
@@ -91,41 +81,61 @@ fn start_on(
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn stop(name: &str) -> Result<Stop> {
+pub(crate) fn stop(name: &str, selection: Option<&str>) -> Result<Stop> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Stop::NotRunning);
     };
     let _lock = Scope::ProjectSession(&entry.path).reserve()?;
-    let session = entry.name.session()?;
-    let Some(server) = entry.session_owner()? else {
+    let Some(owner) = entry.resolve(selection)? else {
         return Ok(Stop::NotRunning);
     };
-    for worker in worker::live_worker_locations(&entry.path)? {
-        worker::close_owned_worker(&entry.path, &worker.id)?;
-    }
-    if server.project_session(&session)?.as_deref() != Some(entry.path.as_str()) {
-        return Ok(Stop::NotRunning);
-    }
-    if let Err(error) = server.kill_session(&session) {
-        // A concurrent stop is success only once our tagged session is gone.
-        if server.project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
-            return Err(error);
-        }
-        diagnostics::advisory(
-            Operation::RemoteStop,
-            Context::project(&entry.path),
-            Cause::from_error(&error),
+    let session = entry.name.session()?;
+    let selection = owner.live.as_ref().map(|live| live.candidate.id.as_str());
+    let revalidate = || -> Result<()> {
+        anyhow::ensure!(
+            entry
+                .resolve(selection)?
+                .is_some_and(|current| mux::same_server(current.server, owner.server)),
+            mux::OwnershipError::Unavailable
         );
+        Ok(())
+    };
+    for worker in worker::live_worker_locations(&entry.path)? {
+        revalidate()?;
+        worker::close_owned_worker(&entry.path, &worker.id, Some((owner.server, &session)))?;
     }
+    revalidate()?;
+    kill(&entry, &owner)?;
     Ok(Stop::Stopped)
 }
 
+pub(super) fn kill(entry: &registry::Entry, owner: &super::ownership::Owner) -> Result<()> {
+    let session = entry.name.session()?;
+    owner.server.kill_session(
+        &session,
+        &entry.path,
+        owner.live.as_ref().map(|live| &live.pane),
+    )
+}
+
+pub(super) fn close_entry_worker(
+    entry: &registry::Entry,
+    id: &str,
+    selection: Option<&str>,
+) -> Result<Option<String>> {
+    let _lock = Scope::ProjectSession(&entry.path).reserve()?;
+    let owner = entry.resolve(selection)?;
+    let session = entry.name.session()?;
+    let scope = owner.as_ref().map(|owner| (owner.server, &session));
+    worker::close_owned_worker(&entry.path, id, scope)
+}
+
 #[cfg(feature = "remote")]
-pub(crate) fn close_worker(name: &str, id: &str) -> Result<Closed> {
+pub(crate) fn close_worker(name: &str, id: &str, selection: Option<&str>) -> Result<Closed> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Closed::NotFound);
     };
-    Ok(match worker::close_owned_worker(&entry.path, id)? {
+    Ok(match close_entry_worker(&entry, id, selection)? {
         Some(_) => Closed::Closed,
         None => Closed::NotFound,
     })

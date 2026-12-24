@@ -1,4 +1,4 @@
-use super::{BACKEND_ENV, SessionName, Tmux, TmuxTarget, WindowTarget, open_panel, session};
+use super::{BACKEND_ENV, SessionName, Tmux, TmuxTarget, open_panel, session};
 use crate::agent_window::shell_quote;
 use crate::theme::{StyleKey, StyleRender, Theme};
 use crate::util;
@@ -106,7 +106,11 @@ pub(crate) fn open_home(server: &Tmux, cwd: &Utf8Path) -> Result<SessionName> {
         "failed",
     ])?;
     let explorer = server.display(target.as_str(), "#{pane_id}")?;
-    show_in_view(server, &target, &open_panel(server, "help", &[])?)?;
+    show_in_view(
+        server,
+        &target,
+        &TmuxTarget::window(&open_panel(server, "help", &[])?),
+    )?;
     server.run(&["select-pane", "-t", explorer.trim_end()])?;
     Ok(home)
 }
@@ -195,12 +199,12 @@ fn attaching_size(server: &Tmux) -> Result<[String; 2]> {
 pub(crate) fn show_in_view(
     server: &Tmux,
     explorer: &TmuxTarget,
-    window: &WindowTarget,
+    target: &TmuxTarget,
 ) -> Result<()> {
-    let window = window.target_arg();
+    let window = target.as_str();
     let view = match view_pane(server, explorer)? {
         Some(view) => {
-            server.run(&["switch-client", "-c", &view.tty, "-t", &window])?;
+            server.run(&["switch-client", "-c", &view.tty, "-t", window])?;
             view.id
         }
         None => {
@@ -208,7 +212,7 @@ pub(crate) fn show_in_view(
             let attach = format!(
                 "env -u TMUX tmux -S {} attach-session -t {}",
                 shell_quote(socket.trim_end()),
-                shell_quote(&window)
+                shell_quote(window)
             );
             let id = server.query(&[
                 "split-window",

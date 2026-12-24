@@ -25,6 +25,7 @@ printf '%s\n' "$*" >> "$TMUX_LOG"
 case "$1" in
 has-session) [ -f "$TMUX_LOG.running" ] || { echo "can't find session" >&2; exit 1; } ;;
 display) case "$5" in
+  *session_id*) printf '%s\t%s\n' "$TMUX_PROJECT_TAG" "${TMUX_TEST_SESSION_ID:-\$1}"; exit 0 ;;
   *niles-worker-id*) printf '%s\tlive\n' "$TMUX_PROJECT_TAG"; exit 0 ;;
 esac
 if [ -f "$TMUX_LOG.foreign" ]; then echo /foreign; else printf '%s\n' "$TMUX_PROJECT_TAG"; fi ;;
@@ -39,7 +40,11 @@ case "$*" in
     else printf 'niles\t0\nw\t0\n'; fi ;;
   *) printf '0\tniles\n1\tw\n' ;;
   esac ;;
-list-panes) cat "$TMUX_LOG.panes" ;;
+list-panes)
+  if [ -f "$TMUX_LOG.panes" ]; then cat "$TMUX_LOG.panes"
+  elif [ ! -f "$TMUX_LOG.lead-absent" ] && [ ! -f "$TMUX_LOG.lead-exited" ]; then
+    printf 'niles\t%%0\t0\t0\t1\t2\t@0\tniles start\n'
+  fi ;;
 new-session) touch "$TMUX_LOG.running"; if [ -f "$TMUX_LOG.race" ]; then echo duplicate >&2; exit 1; fi ;;
 kill-session) rm "$TMUX_LOG.running"; if [ -f "$TMUX_LOG.stop-race" ]; then echo vanished >&2; exit 1; fi ;;
 esac
@@ -209,7 +214,7 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
         atomic_write(&session, meta.to_string()).unwrap();
         atomic_write(
             marker(&env, "panes"),
-            format!("niles\t{pane}\t{dead}\t{created}\t{command}\n"),
+            format!("niles\t{pane}\t{dead}\t{created}\t1\t2\t@0\t{command}\n"),
         )
         .unwrap();
         let response = server.status("GET", "/api/sessions", "", 200);

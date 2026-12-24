@@ -148,7 +148,18 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     };
     let conflict = project(&env, &tmux, "conflict");
     project(&env, &tmux, "healthy");
-    let healthy_switch = "switch-client -c /dev/fixture -t =healthy:=niles";
+    let switches = |name| {
+        let pane = tmux.run(&[
+            "display",
+            "-p",
+            "-t",
+            &format!("={name}:=niles"),
+            "#{pane_id}",
+        ]);
+        format!("switch-client -c /dev/fixture -t {pane}")
+    };
+    let healthy_switch = switches("healthy");
+    let conflict_switch = switches("conflict");
     // Both backends have a live lead. There is no saved lead that could verify either one.
     atomic_write(
         env.home.join(".niles/config.yaml"),
@@ -157,6 +168,8 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     .unwrap();
     let herdr = herdr::HerdrFixture::new(herdr_socket.clone());
     herdr.add_lead("conflict", &conflict);
+    herdr.add_lead("healthy", &conflict);
+    herdr.add_worker("healthy", "mistagged", &env.root);
 
     let start = |pane| {
         let mut command = env.niles(&env.root, &["explorer"]);
@@ -199,10 +212,17 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
             .filter(|event| event.get("project") == Some(project_id))
             .collect::<Vec<_>>()
     };
-    explorer.send(b"]");
-    rendered(&mut explorer, |_| env.tmux_log().contains(healthy_switch));
+    let choose_tmux = |view: &mut Pty, target: &str| {
+        view.output.clear();
+        view.send(b"\x1b[B\r");
+        rendered(view, |text| {
+            text.contains("tmux ") && text.contains("herdr ")
+        });
+        view.send(b"\x1b[B\r");
+        rendered(view, |_| env.tmux_log().contains(target));
+    };
 
-    // Move the tmux duplicate off the registered name while preserving both leads.
+    // Resolve the ambiguity while the row is still unselected, then restore it for the menu.
     explorer.output.clear();
     tmux.run(&["rename-session", "-t", "conflict", "detached"]);
     let erased = " ".repeat(WARNING.len());
@@ -211,6 +231,40 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     });
     let recovery = conflict_events();
     assert_eq!(json_field(recovery.last().unwrap(), "/event"), "recovered");
+    tmux.run(&["rename-session", "-t", "detached", "conflict"]);
+    explorer.output.clear();
+    rendered(&mut explorer, |output| output.contains(WARNING));
+    choose_tmux(&mut explorer, &conflict_switch);
+    rendered(&mut explorer, |_| conflict_events().len() == 4);
+
+    let extra_path = project(&env, &tmux, "extra");
+    herdr.add_lead("extra", &extra_path);
+    let extra_switch = switches("extra");
+    explorer.output.clear();
+    rendered(&mut explorer, |text| {
+        text.contains("extra") && text.contains(WARNING)
+    });
+    choose_tmux(&mut explorer, &extra_switch);
+    explorer.send(b"]");
+    rendered(&mut explorer, |_| env.tmux_log().contains(&healthy_switch));
+    explorer.send(b"[[");
+    rendered(&mut explorer, |_| {
+        env.tmux_log().matches(&conflict_switch).count() == 2
+    });
+
+    // Withdrawing the selected claim restores normal actions for the surviving lead.
+    explorer.output.clear();
+    tmux.run(&["rename-session", "-t", "conflict", "detached"]);
+    let witness = "refresh-witness";
+    register_project(&env, witness, &env.root.join("missing"));
+    rendered(&mut explorer, |output| output.contains(witness));
+    explorer.output.clear();
+    explorer.send(b"\r");
+    rendered(&mut explorer, |output| output.contains("deregister"));
+    explorer.send(b"\x1b");
+    for name in ["extra", witness] {
+        fs::remove_file(env.home.join(".niles/projects").join(name)).unwrap();
+    }
     tmux.run(&["has-session", "-t", "=detached"]);
     assert!(herdr.closed().is_empty());
 
@@ -230,19 +284,26 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     });
     assert_eq!(
         conflict_events().len(),
-        3,
+        5,
         "healthy view cannot recover another view's failure"
     );
     drop(other);
     let registration = env.home.join(".niles/projects/conflict");
     fs::remove_file(&registration).unwrap();
-    rendered(&mut explorer, |_| conflict_events().len() == 4);
+    rendered(&mut explorer, |_| conflict_events().len() == 6);
     assert_eq!(
         conflict_events()
             .iter()
             .map(|row| json_field(row, "/event").as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["failed", "recovered", "failed", "recovered"]
+        [
+            "failed",
+            "recovered",
+            "failed",
+            "recovered",
+            "failed",
+            "recovered"
+        ]
     );
     let history = fs::read_to_string(&log).unwrap();
     assert!(
@@ -266,10 +327,10 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     rendered(&mut explorer, |output| {
         output.contains("status unavailable")
     });
-    let switches = env.tmux_log().matches(healthy_switch).count();
+    let switches = env.tmux_log().matches(&healthy_switch).count();
     explorer.send(b"]");
     rendered(&mut explorer, |_| {
-        env.tmux_log().matches(healthy_switch).count() > switches
+        env.tmux_log().matches(&healthy_switch).count() > switches
     });
     fs::remove_file(&broken).unwrap();
     explorer.output.clear();

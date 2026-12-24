@@ -1,8 +1,6 @@
 #[cfg(feature = "remote")]
 use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
-use crate::mux::TargetState;
-#[cfg(feature = "remote")]
-use crate::mux::{self, WindowTarget};
+use crate::mux::{self, TargetState, WindowTarget};
 use crate::skills::SkillName;
 use crate::store::{self, WorkerListEntry};
 #[cfg(feature = "remote")]
@@ -59,6 +57,21 @@ pub(crate) struct StatusWorker {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub usage: Option<Usage>,
     pub state: SessionState,
+}
+
+impl StatusWorker {
+    pub(crate) fn window_in(
+        &self,
+        server: &dyn mux::Backend,
+        session: &mux::SessionName,
+    ) -> Option<WindowTarget> {
+        let Ok(window) = WindowTarget::parse_on(server, &self.window) else {
+            return None;
+        };
+        (window.session() == session
+            && mux::socket_matches(server, self.recorded_socket.as_deref()))
+        .then_some(window)
+    }
 }
 
 pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<StatusWorker>> {
@@ -168,6 +181,7 @@ pub(crate) fn chat_target(
     dir: &camino::Utf8Path,
     workspace: &camino::Utf8Path,
     id: &str,
+    scope: Option<(&dyn mux::Backend, &mux::SessionName)>,
 ) -> anyhow::Result<Option<ChatTarget>> {
     let Some(meta) = meta::read_meta_if_exists(dir)? else {
         return Ok(None);
@@ -182,6 +196,15 @@ pub(crate) fn chat_target(
         DiagnosticContext::session(workspace, id),
         &resolved,
     );
+    if let Some(scope) = scope {
+        let (server, state, target) = resolved.as_ref().map_err(|error| {
+            anyhow::anyhow!("{error:#}").context(mux::OwnershipError::Unavailable)
+        })?;
+        anyhow::ensure!(
+            resolve::in_session(scope, *server, state, target),
+            mux::OwnershipError::Unavailable
+        );
+    }
     let window = match resolved {
         Ok((server, TargetState::Live, target)) => Some((server, target)),
         Ok((server, TargetState::OrphanRecovered { actual }, _)) => Some((server, actual)),

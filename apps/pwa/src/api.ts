@@ -12,6 +12,8 @@ export const sessionsSchema = z.object({ api_version: z.number().int(), sessions
 export const projectSchema = z.object({
   session_error: z.string().optional(),
   target_unavailable: z.boolean().optional(),
+  session_target: z.string().optional(),
+  session_candidates: z.array(z.object({ id: z.string(), label: z.string() })).optional(),
   name: z.string().min(1), lead_state: z.enum(['working', 'starting', 'waiting']).optional(), state: z.enum(['missing', 'not running', 'running', 'starting', 'waiting']),
   workers: z.array(z.union([z.object({ id: z.string().min(1), error: z.string() }), z.object({ model: z.string().optional(), id: z.string().min(1), skill: z.string().regex(/^[A-Za-z0-9_-]+$/), lost: z.boolean(), state: z.enum(['idle', 'working', 'starting']).optional() })])),
 });
@@ -61,15 +63,15 @@ export async function sessions(signal?: AbortSignal, prefix = '') {
   const result = await getJson(`${prefix}/api/sessions`, sessionsSchema, signal);
   return result.state === 'ready' ? result.data : { api_version: result.version, sessions: [] };
 }
-export async function sendMessage(base: string, message: Message) {
+export async function sendMessage(base: string, message: Message, candidate?: string) {
   const registration = base.includes('/api/sessions/') && 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
   const subscription = await registration?.pushManager.getSubscription();
   const fingerprint = subscription ? new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint))) : undefined;
   const sender_device = fingerprint ? btoa(String.fromCharCode(...fingerprint)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : undefined;
-  await post(`${base}/message`, { ...message, sender_device });
+  await post(scoped(`${base}/message`, candidate), { ...message, sender_device });
 }
-export function answerPermission(base: string, { instance }: Permission, answer: 'Cancelled' | { Selected: number }) {
-  return post(`${base}/permission`, { instance, answer });
+export function answerPermission(base: string, { instance }: Permission, answer: 'Cancelled' | { Selected: number }, candidate?: string) {
+  return post(scoped(`${base}/permission`, candidate), { instance, answer });
 }
 async function post(path: string, body: unknown) {
   const response = await apiFetch(path, {
@@ -87,6 +89,7 @@ export function connectionError(cause: unknown): string {
   return cause instanceof TypeError ? TAILNET_UNREACHABLE : `Invalid API response: ${String(cause)}`;
 }
 
+export const scoped = (url: string, candidate?: string) => candidate ? `${url}?candidate=${encodeURIComponent(candidate)}` : url;
 export const leadBase = (id: string, prefix = '') => `${prefix}/api/sessions/${encodeURIComponent(id)}`;
 export const workerBase = (project: string, id: string, prefix = '') => `${prefix}/api/projects/${encodeURIComponent(project)}/workers/${encodeURIComponent(id)}`;
 
@@ -101,5 +104,5 @@ async function request(method: 'PUT' | 'DELETE', url: string, signal?: AbortSign
   throw new ApiError(response.status, response.status === 409 ? await response.text() : undefined);
 }
 export const startProject = (name: string, prefix = '', signal?: AbortSignal) => request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`, signal);
-export const stopProject = (name: string, prefix = '') => request('DELETE', `${prefix}/api/projects/${encodeURIComponent(name)}/session`);
-export const closeWorker = (project: string, id: string, prefix = '') => request('DELETE', workerBase(project, id, prefix));
+export const stopProject = (name: string, prefix = '', candidate?: string) => request('DELETE', scoped(`${prefix}/api/projects/${encodeURIComponent(name)}/session`, candidate));
+export const closeWorker = (project: string, id: string, prefix = '', candidate?: string) => request('DELETE', scoped(workerBase(project, id, prefix), candidate));

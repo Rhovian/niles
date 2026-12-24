@@ -13,6 +13,7 @@ pub(super) fn explorer() -> Explorer {
         mode: Mode::Browse,
         footer: None,
         refresh_failed: false,
+        choice: Arc::default(),
         binary: "/tmp/niles".into(),
         installed: SystemTime::UNIX_EPOCH,
     }
