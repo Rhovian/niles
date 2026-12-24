@@ -31,7 +31,10 @@ fn collect_for(choices: &Choice) -> Result<Vec<Project>> {
         saved.get(entry) != Some(id)
             || projects.iter().any(|project| {
                 &project.row.entry == entry
-                    && (project.candidate.as_ref().is_some_and(|candidate| candidate.id == *id)
+                    && (project
+                        .candidate
+                        .as_ref()
+                        .is_some_and(|candidate| candidate.id == *id)
                         || matches!(&project.row.state, State::Unavailable(cause)
                             if *cause != crate::diagnostics::Cause::AmbiguousOwnership))
             })

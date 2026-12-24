@@ -79,7 +79,8 @@ impl Fixture {
         router(self.state.clone(), web_auth(WEB_RESOURCE))
     }
     async fn get(&self, path: &str) -> Response {
-        self.app().oneshot(request(path)).await.unwrap()
+        let req = json_request("GET", path, "alice", "");
+        self.app().oneshot(req).await.unwrap()
     }
 
     async fn events(&self, subject: &str, base: &str) -> BodyDataStream {
@@ -112,9 +113,6 @@ pub(super) fn message(text: &str) -> String {
         "{}\n",
         json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":text}]}})
     )
-}
-fn request(path: &str) -> HttpRequest<Body> {
-    json_request("GET", path, "alice", "")
 }
 pub(super) fn json_request(method: &str, path: &str, user: &str, body: &str) -> HttpRequest<Body> {
     HttpRequest::builder()
@@ -326,7 +324,7 @@ async fn sse_requires_unexpired_tokens_even_with_jwt_leeway_and_closes_at_expiry
 async fn sse_snapshots_are_bounded_ordered_and_repeat_on_reconnect_without_replay() {
     let fixture = Fixture::new(205);
     for last_id in [None, Some("obsolete-cursor")] {
-        let mut req = request("/api/sessions/project%3Asession/events");
+        let mut req = json_request("GET", "/api/sessions/project%3Asession/events", "alice", "");
         if let Some(id) = last_id {
             req.headers_mut()
                 .insert("last-event-id", id.parse().unwrap());
