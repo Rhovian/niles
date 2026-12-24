@@ -1,4 +1,5 @@
 use super::meta::read_meta_if_exists;
+use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::store::{self, Lock, Scope};
 use crate::util;
 use crate::workspace_manifest::WorktreeConfig;
@@ -216,16 +217,19 @@ fn trash_worktree(workspace: &Utf8Path, tree: &Utf8Path, trash: &Utf8Path) -> Re
             .with_context(|| format!("{error:#}; failed to restore {tree} from {retired}"))?;
         return Err(error);
     }
-    if let Err(error) = Command::new("rm")
+    let cleanup = Command::new("rm")
         .args(["-rf", "--", retired.as_str()])
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-    {
-        eprintln!("could not start trash deletion for {retired}: {error}");
-    }
+        .map_err(anyhow::Error::from);
+    diagnostics::observe_result(
+        Operation::WorktreeTrash,
+        DiagnosticContext::project(workspace),
+        &cleanup,
+    );
     Ok(())
 }
 

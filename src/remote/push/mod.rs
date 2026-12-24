@@ -2,6 +2,7 @@ use super::chat::{Chat, Destination};
 use super::feed::{Follower, mobile_text};
 use super::oidc::Principal;
 use super::{ApiError, AppState, Grants, POLL, Session, Source, Verifier, blocking};
+use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::harness::acp;
 use crate::projects::{navigation::PushSessions, status::ForegroundSession};
 use crate::telemetry::SessionLink;
@@ -15,7 +16,6 @@ use axum::{Extension, Json};
 use isahc::HttpClient;
 use isahc::config::{Configurable, RedirectPolicy};
 use std::collections::{HashMap, HashSet};
-use std::io::Error;
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -153,23 +153,6 @@ struct Tracker {
     // cannot tell us whether a previous poll already sent this permission.
     permissions: HashMap<String, HashSet<String>>,
 }
-// Error chains can include session IDs, transcript paths and malformed input values.
-// Only typed categories, numeric codes and parser positions are safe to log.
-fn observation_diagnostic(error: &anyhow::Error) -> String {
-    let reason = if let Some(json) = error.downcast_ref::<serde_json::Error>() {
-        format!(
-            "JSON {:?} at line {}, column {}",
-            json.classify(),
-            json.line(),
-            json.column()
-        )
-    } else if let Some(io) = error.downcast_ref::<Error>() {
-        format!("I/O {:?} (OS code {:?})", io.kind(), io.raw_os_error())
-    } else {
-        "invalid transcript or session metadata".to_owned()
-    };
-    format!("push observation stopped: {reason}")
-}
 impl Tracker {
     fn observe(&mut self, session: &Session, source: Result<TranscriptSource>) -> &mut Observed {
         let observed = self
@@ -181,7 +164,13 @@ impl Tracker {
                 pending: Vec::new(),
             });
         if let Ok(follower) = &mut observed.follower {
-            match source.and_then(|source| follower.read_new(&source)) {
+            let turns = source.and_then(|source| follower.read_new(&source));
+            diagnostics::observe_result(
+                Operation::PushTranscript,
+                Context::session_only(&session.id),
+                &turns,
+            );
+            match turns {
                 Ok(turns) => {
                     for text in turns
                         .into_iter()
@@ -202,7 +191,6 @@ impl Tracker {
                 }
                 Err(error) => {
                     // Invalid transcript state stops this session's observation, as SSE does.
-                    eprintln!("{}", observation_diagnostic(&error));
                     observed.follower = Err(error);
                     observed.pending.clear();
                 }
@@ -256,7 +244,13 @@ pub(super) fn poll(
     let mut current = HashMap::new();
     for (session, dir) in leads.chain(workers) {
         let seen = previous.entry(session.id.clone()).or_default();
-        match acp::permissions(dir) {
+        let requests = acp::permissions(dir);
+        diagnostics::observe_result(
+            Operation::PushPermissions,
+            Context::session_only(&session.id),
+            &requests,
+        );
+        match requests {
             Ok(requests) => {
                 let instances: HashSet<_> = requests.into_iter().map(|r| r.instance).collect();
                 for _ in instances.difference(seen) {
@@ -268,10 +262,9 @@ pub(super) fn poll(
                 }
                 current.insert(session.id, instances);
             }
-            Err(error) => {
+            Err(_) => {
                 // A runner can exit mid-reply. Preserve its receipts until
                 // the next successful observation without dropping other chats.
-                eprintln!("{}", observation_diagnostic(&error));
                 current.insert(session.id, mem::take(seen));
             }
         }
@@ -326,9 +319,8 @@ fn finish_delivery(
         Err(WebPushError::EndpointNotFound(_) | WebPushError::EndpointNotValid(_)) => {
             store.prune(subscription)
         }
-        Err(error) => {
-            let device = DeviceId::from_endpoint(&subscription.0.endpoint);
-            eprintln!("remote push delivery to device {device:?}: {error}");
+        Err(_) => {
+            diagnostics::warn(Operation::PushDelivery, Context::default(), Cause::Other);
             Ok(())
         }
     }

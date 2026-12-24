@@ -1,5 +1,6 @@
 use super::registry;
 use crate::agents;
+use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::session;
 #[cfg(test)]
 use crate::store::atomic_write;
@@ -65,7 +66,7 @@ fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>
         };
     let lead = session::latest_lead(&entry.path)?;
     let lead_server = if let Some(meta) = lead.as_ref().filter(|meta| meta.lead_pane.is_some()) {
-        match entry.live_owner().and_then(|owner| {
+        let owner = entry.live_owner().and_then(|owner| {
             owner
                 .map(|server| {
                     super::windows::current_lead(server, &entry.name.session()?, &entry.path)
@@ -73,16 +74,12 @@ fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>
                 })
                 .transpose()
                 .map(Option::flatten)
-        }) {
-            Ok(server) => server,
-            Err(error) => {
-                eprintln!(
-                    "{} telemetry target unavailable: {error:#}",
-                    entry.name.as_str()
-                );
-                None
-            }
-        }
+        });
+        diagnostics::observe_optional(
+            Operation::RemoteTelemetry,
+            DiagnosticContext::project(&entry.path),
+            owner,
+        )
     } else {
         None
     };

@@ -1,4 +1,6 @@
 use super::registry;
+#[cfg(feature = "remote")]
+use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::{mux, store::Scope, theme::Theme};
 #[cfg(feature = "remote")]
 use crate::{worker, workspace_manifest};
@@ -47,7 +49,11 @@ pub(crate) fn start(name: &str) -> Result<Start> {
             server
         }
         Err(error) => {
-            eprintln!("{} start unavailable: {error:#}", entry.name.as_str());
+            diagnostics::warn(
+                Operation::RemoteStart,
+                Context::project(&entry.path),
+                Cause::from_error(&error),
+            );
             return Ok(Start::Conflict("Project session ownership is unavailable"));
         }
     };
@@ -105,7 +111,11 @@ pub(crate) fn stop(name: &str) -> Result<Stop> {
         if server.project_session(&session)?.as_deref() == Some(entry.path.as_str()) {
             return Err(error);
         }
-        eprintln!("remote concurrent stop: {error:#}");
+        diagnostics::advisory(
+            Operation::RemoteStop,
+            Context::project(&entry.path),
+            Cause::from_error(&error),
+        );
     }
     Ok(Stop::Stopped)
 }

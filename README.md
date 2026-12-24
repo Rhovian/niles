@@ -166,6 +166,19 @@ To remove Niles, choose `close` from each running project’s menu in the home v
 managed Herdr server if running, uninstall the binary, and delete `~/.niles` and any `.niles/`
 in your repositories. See [state layout](docs/configuration.md#state-layout) for details.
 
+## Diagnostics
+
+Background warnings and recoveries go to `~/.niles/logs/diagnostics.jsonl`. Watch them with
+`tail -f ~/.niles/logs/diagnostics.jsonl`. Each entry includes a timestamp, level, component,
+operation and, where available, a project or session fingerprint. The current log and its previous
+generation, `diagnostics.jsonl.1`, each keep up to 256 KiB.
+Explorer diagnostics include a pane-scoped fingerprint so views report independently.
+
+Set `NILES_LOG=warn` in the process environment to keep warnings and their recoveries,
+or `NILES_LOG=off` to disable file logging. The default, `info`, also includes advisories.
+The explorer shows current collection problems next to the affected project and clears the
+warning when collection recovers.
+
 ## Configuration
 
 Each project's manifest lives at `~/.niles/state/<workspace key>/@state/manifest.yaml`

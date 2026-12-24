@@ -1,4 +1,5 @@
 use crate::config::user::Access::{self, Operate, Read};
+use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use crate::projects::lifecycle::{self, Closed, Start, Stop};
 use crate::projects::{navigation, status};
 use crate::remote::chat::{Chat, find_worker, with_worker_input};
@@ -318,6 +319,10 @@ fn failure(message: impl Into<String>) -> CallToolResult {
 }
 
 fn internal(error: anyhow::Error) -> ErrorData {
-    eprintln!("remote MCP tool: {error:#}");
+    diagnostics::warn(
+        Operation::McpTool,
+        DiagnosticContext::default(),
+        Cause::from_error(&error),
+    );
     ErrorData::internal_error("Niles operation failed", None)
 }

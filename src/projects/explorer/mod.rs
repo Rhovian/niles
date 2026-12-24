@@ -67,7 +67,7 @@ pub fn run() -> Result<()> {
         theme: Theme::load()?,
         mode: Mode::Browse,
         footer: None,
-        collection_error: None,
+        refresh_failed: false,
         installed: modified(&binary)?,
         binary,
     };
@@ -139,7 +139,7 @@ struct Explorer {
     mode: Mode,
     /// The outcome of the last action; the key help shows while there is none.
     footer: Option<String>,
-    collection_error: Option<String>,
+    refresh_failed: bool,
     binary: PathBuf,
     /// When `binary` was written; a later write is an upgrade this process doesn't run yet.
     installed: SystemTime,
@@ -271,7 +271,7 @@ impl Explorer {
             Item::Range(range) => panels::open(Panel::Telemetry { range })?,
             Item::Project(project) => match project.row.state {
                 State::Missing => return Ok(Some("project directory missing".to_owned())),
-                State::Unavailable => return Ok(Some("project session unavailable".to_owned())),
+                State::Unavailable(cause) => return Ok(Some(cause.status_label().to_owned())),
                 State::NotRunning => start_project(&project.row.entry, &self.theme)?,
                 State::Running | State::Starting | State::Waiting(_) => {
                     project.row.entry.local_window(LEAD_WINDOW)?
@@ -312,8 +312,8 @@ impl Explorer {
                 text
             }
         };
-        if let Some(error) = &self.collection_error {
-            text.lines.insert(0, Line::raw(error.as_str()));
+        if self.refresh_failed {
+            text.lines.insert(0, Line::raw(collection::REFRESH_FAILED));
         }
         let rule = Block::new()
             .borders(Borders::TOP)

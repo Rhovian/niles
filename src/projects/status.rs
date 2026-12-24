@@ -1,5 +1,6 @@
 use super::{registry, rows, windows};
 use crate::cli::StatusLine;
+use crate::diagnostics::{self, Context, Operation};
 use crate::mux::Highlight;
 #[cfg(feature = "remote")]
 use crate::session::SessionMeta;
@@ -52,13 +53,8 @@ fn local_sessions(entry: &registry::Entry) -> Result<Vec<SessionUsage>> {
             Ok(None)
         }
     });
-    let lead = match lead {
-        Ok(lead) => lead,
-        Err(error) => {
-            eprintln!("{} lead unavailable: {error:#}", entry.name.as_str());
-            None
-        }
-    };
+    let lead =
+        diagnostics::observe_optional(Operation::StatusLead, Context::project(&entry.path), lead);
     usage::collect_local(&entry.path, lead)
 }
 
@@ -121,7 +117,16 @@ pub(crate) fn project(name: &str) -> Result<Option<Utf8PathBuf>> {
 fn project_line(theme: &Theme) -> Result<String> {
     let mut labels = Vec::new();
     for entry in registry::entries()? {
-        if entry.path.is_dir() && entry.live_owner().is_ok_and(|owner| owner.is_some()) {
+        if !entry.path.is_dir() {
+            continue;
+        }
+        let owner = entry.live_owner();
+        diagnostics::observe_result(
+            Operation::StatusProjects,
+            Context::project(&entry.path),
+            &owner,
+        );
+        if owner.is_ok_and(|owner| owner.is_some()) {
             let name = entry.name.as_str();
             labels.push(mux::backend().status_field(
                 name,

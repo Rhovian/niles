@@ -152,6 +152,10 @@ pub(super) struct Tree {
 }
 
 impl Tree {
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
     pub fn replace(&mut self, projects: Vec<Project>) {
         let old = mem::replace(&mut self.projects, projects);
         let selected = self.items_of(&old).get(self.cursor).map(|item| item.key());

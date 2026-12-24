@@ -1,5 +1,6 @@
 use super::status::ForegroundSession;
 use super::{registry, rows, snapshot::LiveProject, windows::LEAD_WINDOW};
+use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::mux::TargetState;
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
@@ -93,20 +94,21 @@ fn records(
         .filter(|entry| allows(entry.name.as_str()))
     {
         let now = chrono::Utc::now();
-        let (live, session_error) = if entry.path.is_dir() {
+        let (live, cause) = if entry.path.is_dir() {
             match LiveProject::observe(&entry, now) {
                 Ok(live) => (live, None),
-                Err(error) => {
-                    eprintln!("{} session unavailable: {error:#}", entry.name.as_str());
-                    (
-                        None,
-                        Some("session metadata is unreadable or ownership is unavailable"),
-                    )
-                }
+                Err(error) => (None, Some(Cause::from_error(&error))),
             }
         } else {
             (None, None)
         };
+        diagnostics::observe(
+            Operation::RemoteProject,
+            Context::project(&entry.path),
+            cause,
+        );
+        let session_error =
+            cause.map(|_| "session metadata is unreadable or ownership is unavailable");
         let mut workers = Vec::new();
         let mut working = false;
         let snapshots = worker::snapshot::metadata_snapshot(&entry.path)?;
@@ -133,10 +135,15 @@ fn records(
             let activity = if lost {
                 None
             } else {
-                match worker::usage::meta_session(&meta, now) {
+                let activity = worker::usage::meta_session(&meta, now);
+                diagnostics::observe_result(
+                    Operation::RemoteWorker,
+                    Context::session(&entry.path, &snapshot.id),
+                    &activity,
+                );
+                match activity {
                     Ok(record) => Some(record.state),
-                    Err(error) => {
-                        eprintln!("{} worker {}: {error:#}", entry.name.as_str(), snapshot.id);
+                    Err(_) => {
                         workers.push(Worker::Unreadable {
                             id: snapshot.id,
                             error: "worker activity is unavailable",
@@ -173,11 +180,14 @@ fn records(
         let lead_activity = live
             .as_ref()
             .map_or(SessionState::Unknown, LiveProject::lead_state);
-        let state = match &live {
-            Some(live) => live.state(working),
-            None if session_error.is_some() => rows::State::Unavailable,
-            None if !entry.path.is_dir() => rows::State::Missing,
-            None => rows::State::NotRunning,
+        let state = if let Some(live) = &live {
+            live.state(working)
+        } else if let Some(cause) = cause {
+            rows::State::Unavailable(cause)
+        } else if !entry.path.is_dir() {
+            rows::State::Missing
+        } else {
+            rows::State::NotRunning
         };
         let lead_state = live
             .as_ref()
@@ -205,7 +215,7 @@ fn records(
         });
         let project = Project {
             name: entry.name.as_str().to_owned(),
-            target_unavailable: matches!(state, rows::State::Unavailable).then_some(true),
+            target_unavailable: matches!(state, rows::State::Unavailable(_)).then_some(true),
             state,
             workers,
             lead_state,
@@ -230,7 +240,7 @@ fn agent_state(state: SessionState) -> AgentState {
 fn serialize_state<S: Serializer>(state: &rows::State, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(match state {
         rows::State::Missing => "missing",
-        rows::State::NotRunning | rows::State::Unavailable => "not running",
+        rows::State::NotRunning | rows::State::Unavailable(_) => "not running",
         rows::State::Running => "running",
         rows::State::Starting => "starting",
         rows::State::Waiting(_) => "waiting",

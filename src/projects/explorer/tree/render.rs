@@ -91,7 +91,7 @@ impl Tree {
                     State::Running => (spinner(now, theme), theme.state(ThemeState::Running).1),
                     State::Waiting(_) => theme.state(ThemeState::Waiting),
                     State::Starting => theme.state(ThemeState::Starting),
-                    State::Missing | State::NotRunning | State::Unavailable => {
+                    State::Missing | State::NotRunning | State::Unavailable(_) => {
                         (" ", theme.style(StyleKey::Muted))
                     }
                 };
@@ -101,17 +101,16 @@ impl Tree {
                     Span::styled(glyph, style),
                     Span::raw(format!(" {name}")),
                 ]);
-                if matches!(project.row.state, State::Missing | State::Unavailable) {
+                if let Some(warning) = match project.row.state {
+                    State::Missing => Some("missing"),
+                    State::Unavailable(cause) => Some(cause.status_label()),
+                    State::NotRunning | State::Running | State::Starting | State::Waiting(_) => {
+                        None
+                    }
+                } {
                     line.spans.extend([
                         Span::raw("  "),
-                        Span::styled(
-                            if matches!(project.row.state, State::Missing) {
-                                "missing"
-                            } else {
-                                "unavailable"
-                            },
-                            theme.style(StyleKey::Lost),
-                        ),
+                        Span::styled(warning, theme.style(StyleKey::Lost)),
                     ]);
                 }
                 let runtime = project

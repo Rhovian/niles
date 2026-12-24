@@ -31,13 +31,10 @@ pub(crate) fn closed_buckets(
     }
     // Closing moves the ACP journal. The recorded live path can belong to a replacement.
     let usage = if matches!(link, SessionLink::Acp { .. }) {
-        match read_acp_usage(dir) {
-            Ok(usage) => usage,
-            Err(err) => {
-                eprintln!("{dir} ACP usage unavailable: {err:#}");
-                return Ok(Buckets::default()); // Allow a repaired journal to be read next time.
-            }
-        }
+        let Ok(usage) = read_acp_usage(dir, workspace) else {
+            return Ok(Buckets::default()); // Allow a repaired journal to be read next time.
+        };
+        usage
     } else {
         read_session(&link, workspace, needle, created_at)?.and_then(|record| record.usage)
     };

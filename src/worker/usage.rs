@@ -4,6 +4,7 @@ use super::meta::{WorkerMeta, meta_path, read_meta_if_exists, report_path};
 use super::resolve::{action_window, owned_window, window_state};
 use super::snapshot::{metadata_snapshot, worker_snapshot};
 use crate::agents::gateway;
+use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::mux::{self, Target, TargetState};
 use crate::skills::SkillName;
 use crate::telemetry::{self, Buckets, SessionState};
@@ -13,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use std::io::{self, Write};
 
 #[derive(Serialize)]
 pub(crate) struct SessionUsage {
@@ -56,15 +58,25 @@ pub fn usage() -> Result<()> {
         session::live_lead(&workspace)?,
         Some(mux::backend()),
     )?;
+    let mut cost_unknown = false;
     for session in &mut sessions {
         if let Some(usage) = &mut session.usage
             && let Some(route) = &session.route
         {
-            match gateway::estimate(&session.agent, route, usage) {
+            let estimate = gateway::estimate(&session.agent, route, usage);
+            diagnostics::observe_result(
+                Operation::WorkerCost,
+                DiagnosticContext::session(&workspace, &session.id),
+                &estimate,
+            );
+            match estimate {
                 Ok(cost) => usage.estimated_cost_usd = cost,
-                Err(error) => eprintln!("{} cost unknown: {error:#}", session.id),
+                Err(_) => cost_unknown = true,
             }
         }
+    }
+    if cost_unknown {
+        drop(writeln!(io::stderr(), "warning: cost unknown"));
     }
     print_json(&UsageOutput { sessions })
 }
@@ -178,7 +190,7 @@ pub(crate) fn lead_session(
         telemetry::initial_deadline(meta.created_at, None)?,
         now,
         |since| match (server, &meta.lead_pane) {
-            (Some(server), Some(pane)) => pane_activity(meta.id.as_str(), || {
+            (Some(server), Some(pane)) => pane_activity(&meta.workspace, &meta.id, || {
                 telemetry::process_activity(server, &Target::pane_on(server, pane)?, since, None)
             }),
             _ => Ok(None),
@@ -293,7 +305,7 @@ pub(crate) fn meta_session(
         starting_until,
         now,
         |since| {
-            pane_activity(meta.id.as_str(), || {
+            pane_activity(&meta.project, &meta.id, || {
                 let (server, recorded) = owned_window(meta)?;
                 let state = server.target_state(&recorded, &meta.project, &meta.id)?;
                 let target = match &state {
@@ -316,12 +328,14 @@ pub(crate) fn meta_session(
     )
 }
 
-fn pane_activity(id: &str, probe: impl FnOnce() -> Result<Option<bool>>) -> Result<Option<bool>> {
-    match probe() {
-        Ok(activity) => Ok(activity),
-        Err(error) => {
-            eprintln!("session {id} activity unavailable: {error:#}");
-            Ok(None)
-        }
-    }
+fn pane_activity(
+    workspace: &Utf8Path,
+    id: &str,
+    probe: impl FnOnce() -> Result<Option<bool>>,
+) -> Result<Option<bool>> {
+    Ok(diagnostics::observe_optional(
+        Operation::WorkerActivity,
+        DiagnosticContext::session(workspace, id),
+        probe(),
+    ))
 }
