@@ -6,6 +6,12 @@ use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::{io::ErrorKind, path::Path};
 
+fn project_row<'a>(rows: &'a [Value], name: &str) -> &'a Value {
+    rows.iter()
+        .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
+        .unwrap()
+}
+
 #[test]
 fn mixed_backend_discovery_and_actions_follow_the_recorded_socket() {
     let tmux = TMUX
@@ -149,10 +155,7 @@ fi"#,
         let project_rows = project_json.get("projects").unwrap().as_array().unwrap();
         let sessions = server.status("GET", "/api/sessions", "", 200);
         for project in ["api", "custom", "desk", "managed", "other", "stale"] {
-            let row = project_rows
-                .iter()
-                .find(|row| row.get("name").and_then(Value::as_str) == Some(project))
-                .unwrap();
+            let row = project_row(project_rows, project);
             assert_eq!(
                 row.get("target_unavailable").and_then(Value::as_bool),
                 (project == "stale").then_some(true),
@@ -178,22 +181,21 @@ fi"#,
         }
         if backend == "herdr" {
             // The recorded Herdr lead wins even though tmux claims the same registration.
-            let home = server.status("GET", "/api/sessions", "", 200);
-            assert!(home.contains(&format!("custom:{lead_id}")));
             assert!(desk.closed().is_empty());
-            let custom_row = project_rows
-                .iter()
-                .find(|row| row["name"] == "custom")
+            let custom_row = project_row(project_rows, "custom");
+            let ownership = custom_row
+                .get("session_target")
+                .and_then(Value::as_str)
                 .unwrap();
-            let ownership = custom_row["session_target"].as_str().unwrap();
             for worker in ["research", "review"] {
-                let link = custom_row["workers"]
-                    .as_array()
+                let link = custom_row
+                    .get("workers")
+                    .and_then(Value::as_array)
                     .unwrap()
                     .iter()
-                    .find(|link| link["id"] == worker)
+                    .find(|link| link.get("id").is_some_and(|id| id == worker))
                     .unwrap();
-                assert_eq!(link["lost"], false, "{link}");
+                assert_eq!(link.get("lost"), Some(&json!(false)), "{link}");
                 let mut events = server.socket(
                     "GET",
                     &format!("/api/projects/custom/workers/{worker}/events?candidate={ownership}"),
@@ -210,23 +212,28 @@ fi"#,
                 marker_pane.replace("tmux-lead", "replacement"),
             )
             .unwrap();
-            let response = server.status("GET", "/api/projects", "", 200);
-            let listing: Value =
-                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-            let row = listing["projects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["name"] == "api")
+            let api_project = || {
+                let response = server.status("GET", "/api/projects", "", 200);
+                let listing: Value =
+                    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let rows = listing.get("projects").and_then(Value::as_array).unwrap();
+                project_row(rows, "api").clone()
+            };
+            let row = api_project();
+            let choices = row
+                .get("session_candidates")
+                .and_then(Value::as_array)
                 .unwrap();
-            let choices = row["session_candidates"].as_array().unwrap();
             assert_eq!(choices.len(), 2, "{row}");
             let choice = |backend: &str| {
                 choices
                     .iter()
-                    .find(|candidate| candidate["label"].as_str().unwrap().starts_with(backend))
-                    .unwrap()["id"]
-                    .as_str()
+                    .find(|candidate| {
+                        let label = candidate.get("label").and_then(Value::as_str).unwrap();
+                        label.starts_with(backend)
+                    })
+                    .and_then(|candidate| candidate.get("id"))
+                    .and_then(Value::as_str)
                     .unwrap()
             };
             assert!(
@@ -286,15 +293,7 @@ fi"#,
             assert!(env.tmux_log().contains("kill-session -t $1"));
             assert_eq!(managed.closed(), ["managed"]);
             // The remaining claim becomes usable and a stale selection still cannot reach it.
-            let projects = server.status("GET", "/api/projects", "", 200);
-            let listing: Value =
-                serde_json::from_str(projects.split_once("\r\n\r\n").unwrap().1).unwrap();
-            let row = listing["projects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["name"] == "api")
-                .unwrap();
+            let row = api_project();
             assert!(row.get("session_candidates").is_none(), "{row}");
             server.status(
                 "DELETE",

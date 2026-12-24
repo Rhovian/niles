@@ -214,7 +214,7 @@ mod tests {
         write("replacement", &fixture.pane(), Some(link));
         let broken = project_state.join("sessions/superseded");
         fs::create_dir_all(&broken).unwrap();
-        fs::write(broken.join("session.json"), "{").unwrap();
+        store::atomic_write(broken.join("session.json"), "{").unwrap();
         write("unrelated", "%465", None);
         let after = observe();
         assert_eq!(after.lead.as_ref().unwrap().id, "replacement");

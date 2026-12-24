@@ -70,16 +70,17 @@ impl Entry {
         let session = self.name.session()?;
         let target = self.window(LEAD_WINDOW)?;
         let saved = session::latest_lead(&self.path);
-        let recorded = saved
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .and_then(|meta| {
-                Some(mux::owner(
-                    meta.lead_pane.as_deref()?,
-                    meta.mux_socket.as_deref(),
-                ))
-            });
+        // An unreadable record supplies no evidence for an owner. Keep the error in `saved`.
+        let saved_meta = match &saved {
+            Ok(meta) => meta.as_ref(),
+            Err(_) => None,
+        };
+        let recorded = saved_meta.and_then(|meta| {
+            Some(mux::owner(
+                meta.lead_pane.as_deref()?,
+                meta.mux_socket.as_deref(),
+            ))
+        });
         let discovery = matches!(request, Request::Discover(_));
         let mut owners = Vec::new();
         let mut unavailable = None;
@@ -135,7 +136,7 @@ impl Entry {
             None
         };
         let verified = || {
-            let meta = saved.as_ref().ok()?.as_ref()?;
+            let meta = saved_meta?;
             if unavailable.is_some()
                 && !meta.lead_pane.as_deref().is_some_and(|pane| {
                     mux::has_recorded_connection(pane, meta.mux_socket.as_deref())
@@ -193,9 +194,8 @@ impl Entry {
                 .take(8)
                 .collect::<String>(),
             pane.id
-                .rsplit('/')
-                .next()
-                .unwrap_or(&pane.id)
+                .rsplit_once('/')
+                .map_or(pane.id.as_str(), |(_, id)| id)
                 .chars()
                 .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '%'))
                 .take(24)

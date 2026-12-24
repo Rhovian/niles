@@ -65,7 +65,9 @@ impl StatusWorker {
         server: &dyn mux::Backend,
         session: &mux::SessionName,
     ) -> Option<WindowTarget> {
-        let window = WindowTarget::parse_on(server, &self.window).ok()?;
+        let Ok(window) = WindowTarget::parse_on(server, &self.window) else {
+            return None;
+        };
         (window.session() == session
             && mux::socket_matches(server, self.recorded_socket.as_deref()))
         .then_some(window)

@@ -1,8 +1,8 @@
 use super::{Collection, Session, session_id};
 use crate::harness::acp::Headless;
-use crate::mux::{Backend, Target};
+use crate::mux::{Backend, OwnershipError, Target};
 use crate::store::Scope;
-use crate::telemetry::SessionLink;
+use crate::telemetry::{SessionLink, SessionState};
 use crate::{
     projects::{registry, status},
     telemetry::transcript::TranscriptSource,
@@ -63,7 +63,7 @@ pub(super) fn lead(
             }
             anyhow::ensure!(
                 selection.as_deref().is_none_or(|query| query == candidate),
-                crate::mux::OwnershipError::Unavailable
+                OwnershipError::Unavailable
             );
             return Ok(project_lead(project, Some(candidate))?.map(|mut chat| {
                 if let Some(status) = &mut chat.status {
@@ -105,7 +105,7 @@ pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Opt
             project: project.into(),
             server: owner.server,
             meta,
-            waiting: activity.state.displayed() == crate::telemetry::SessionState::Waiting,
+            waiting: activity.state.displayed() == SessionState::Waiting,
             worker_count,
         })
         .map(Some);

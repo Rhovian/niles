@@ -4,6 +4,7 @@ use super::{
     shown, start_project,
 };
 use crate::projects::ownership::Candidate;
+use crate::store::Scope;
 use anyhow::Context;
 use ratatui::Frame;
 use ratatui::layout::Constraint::{Fill, Length};
@@ -121,14 +122,11 @@ impl Menu {
         let row = row.min(usize::from(list.height)) as u16;
         let x = self.origin.map_or(list.right(), |at| at.x);
         let y = self.origin.map_or(list.y.saturating_add(row), |at| at.y);
-        let width = self
+        let label_width = self
             .actions
             .iter()
-            .map(|action| action.label().chars().count())
-            .max()
-            .unwrap_or_default()
-            .saturating_add(2)
-            .min(usize::from(list.width)) as u16;
+            .fold(0, |width, action| width.max(action.label().chars().count()));
+        let width = label_width.saturating_add(2).min(usize::from(list.width)) as u16;
         let popup = Rect::new(
             x,
             y,
@@ -190,7 +188,7 @@ impl Explorer {
         entry: &registry::Entry,
         candidate: &Candidate,
     ) -> anyhow::Result<Option<String>> {
-        let _session = crate::store::Scope::ProjectSession(&entry.path).reserve()?;
+        let _session = Scope::ProjectSession(&entry.path).reserve()?;
         let owner = entry
             .resolve(Some(&candidate.id))?
             .context(mux::OwnershipError::Unavailable)?;

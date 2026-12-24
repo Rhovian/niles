@@ -11,7 +11,7 @@ use std::{
 use anyhow::Result;
 
 use super::{Explorer, Mode, REFRESH, tree::Project};
-use crate::diagnostics::{self, Context, Operation};
+use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::mux;
 use crate::projects::{registry::Entry, rows::State, snapshot::collect};
 
@@ -36,7 +36,7 @@ fn collect_for(choices: &Choice) -> Result<Vec<Project>> {
                         .as_ref()
                         .is_some_and(|candidate| candidate.id == *id)
                         || matches!(&project.row.state, State::Unavailable(cause)
-                            if *cause != crate::diagnostics::Cause::AmbiguousOwnership))
+                            if *cause != Cause::AmbiguousOwnership))
             })
     });
     Ok(projects)

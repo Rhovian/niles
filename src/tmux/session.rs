@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     agent_window::shell_quote,
-    mux::{LEAD_LAUNCH_ENV, LeadPane, PaneLaunch, WindowTarget},
+    mux::{LEAD_LAUNCH_ENV, LeadPane, OwnershipError, PaneLaunch, WindowTarget},
     theme::{StyleKey, StyleRender, Theme},
     util::{executable, timestamp_id},
 };
@@ -40,18 +40,18 @@ pub(crate) fn kill_session(
             && id
                 .strip_prefix('$')
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())),
-        crate::mux::OwnershipError::Unavailable
+        OwnershipError::Unavailable
     );
     let window = WindowTarget::new(session.clone(), "niles")?;
     ensure!(
         lead_pane(server, &window)?.as_ref() == lead,
-        crate::mux::OwnershipError::Unavailable
+        OwnershipError::Unavailable
     );
     // A tmux session ID stays bound to that session after a rename and is never reused by the server.
-    if let Err(error) = server.run(&["kill-session", "-t", id]) {
-        if server.session_output(&["has-session", "-t", id])?.is_some() {
-            return Err(error);
-        }
+    if let Err(error) = server.run(&["kill-session", "-t", id])
+        && server.session_output(&["has-session", "-t", id])?.is_some()
+    {
+        return Err(error);
     }
     Ok(())
 }

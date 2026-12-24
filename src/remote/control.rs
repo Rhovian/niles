@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::Arc;
+use url::form_urlencoded;
 
 pub(super) struct Selection {
     pub candidate: Option<String>,
@@ -19,8 +20,10 @@ impl<S: Sync> FromRequestParts<S> for Selection {
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         // axum 0.8.9's Query extractor requires its optional query feature. URL's
         // form_urlencoded parser supplies the same decoding for this single selector.
-        let query = parts.uri.query().unwrap_or_default();
-        let mut values = url::form_urlencoded::parse(query.as_bytes())
+        let Some(query) = parts.uri.query() else {
+            return Ok(Self { candidate: None });
+        };
+        let mut values = form_urlencoded::parse(query.as_bytes())
             .filter_map(|(name, value)| (name == "candidate").then_some(value.into_owned()));
         let candidate = values.next();
         if values.next().is_some() || candidate.as_ref().is_some_and(String::is_empty) {
