@@ -244,7 +244,7 @@ mod tests {
             serde_json::from_str::<Record>(&remote).is_ok(),
             cfg!(feature = "remote")
         );
-        future["operation"] = serde_json::json!("future_operation");
+        *future.get_mut("operation").unwrap() = serde_json::json!("future_operation");
         let mixed = format!("{first}{remote}{future}\n");
         atomic_write(&log, &mixed).unwrap();
         update(&mut another, failure);

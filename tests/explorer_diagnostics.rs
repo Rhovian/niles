@@ -1,16 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 mod common;
-#[allow(dead_code, reason = "shared fixture also exposes targeting helpers")]
+#[expect(dead_code, reason = "shared fixture also exposes targeting helpers")]
 #[path = "common/herdr.rs"]
 mod herdr;
-#[allow(
+#[expect(
     dead_code,
     reason = "the long-running explorer exits through the PTY fixture destructor"
 )]
 #[path = "common/pty.rs"]
 mod pty;
 
-use common::{TestEnv, assert_command_success, atomic_write, register_project};
+use common::{TestEnv, assert_command_success, atomic_write, json_field, register_project};
 use pty::Pty;
 use std::{
     fs,
@@ -199,19 +199,17 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     let failure = records(&log);
     assert_eq!(failure.len(), 1, "{failure:?}");
     let conflict_event = failure.first().unwrap();
-    assert_eq!(conflict_event["component"], "explorer");
-    assert_eq!(conflict_event["operation"], "project_status");
-    assert_eq!(conflict_event["level"], "warn");
-    assert_eq!(conflict_event["cause"], "ambiguous_ownership");
-    conflict_event["timestamp"]
-        .as_str()
-        .unwrap()
-        .parse::<chrono::DateTime<chrono::Utc>>()
-        .unwrap();
+    assert_eq!(json_field(conflict_event, "/component"), "explorer");
+    assert_eq!(json_field(conflict_event, "/operation"), "project_status");
+    assert_eq!(json_field(conflict_event, "/level"), "warn");
+    assert_eq!(json_field(conflict_event, "/cause"), "ambiguous_ownership");
+    let timestamp = json_field(conflict_event, "/timestamp").as_str().unwrap();
+    timestamp.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    let project_id = json_field(conflict_event, "/project");
     let conflict_events = || {
         records(&log)
             .into_iter()
-            .filter(|event| event["project"] == conflict_event["project"])
+            .filter(|event| event.get("project") == Some(project_id))
             .collect::<Vec<_>>()
     };
     let choose_tmux = |view: &mut Pty, target: &str| {
@@ -231,7 +229,8 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     rendered(&mut explorer, |output| {
         output.contains(&erased) && conflict_events().len() == 2
     });
-    assert_eq!(conflict_events().last().unwrap()["event"], "recovered");
+    let recovery = conflict_events();
+    assert_eq!(json_field(recovery.last().unwrap(), "/event"), "recovered");
     tmux.run(&["rename-session", "-t", "detached", "conflict"]);
     explorer.output.clear();
     rendered(&mut explorer, |output| output.contains(WARNING));
@@ -295,7 +294,7 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     assert_eq!(
         conflict_events()
             .iter()
-            .map(|row| row["event"].as_str().unwrap())
+            .map(|row| json_field(row, "/event").as_str().unwrap())
             .collect::<Vec<_>>(),
         [
             "failed",
