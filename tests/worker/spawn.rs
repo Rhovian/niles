@@ -343,6 +343,7 @@ import(require('node:url').pathToFileURL(arg('--extension'))).then(({default:ins
 "#,
     );
     let worker = state_dir(&env.root).join("worker");
+    let log = env.home.join(".niles/logs/diagnostics.jsonl");
     let check = |context, output, reasoning, high, max| {
         let path = env.root.join("pi.json");
         assert_eq!(
@@ -360,9 +361,18 @@ import(require('node:url').pathToFileURL(arg('--extension'))).then(({default:ins
         ("native", 8192, 1024, Some(true), None, Some("max")),
         ("excluded", 128000, 16384, Some(true), Some("high"), None),
     ] {
-        let launch = env.spawn("solo", &[id, "Task"]);
+        let launch = env
+            .spawn_command("solo", &[id, "Task"])
+            .env("NILES_LOG", "info")
+            .output()
+            .unwrap();
         assert_command_success(id, &launch);
-        assert_eq!(stderr_of(&launch).contains("503"), id == "offline");
+        assert_eq!(stderr_of(&launch), "", "{id}");
+        let history = fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            history.matches(r#""operation":"gateway_metadata""#).count(),
+            1
+        );
         let result = Command::new("sh")
             .env_clear()
             .env("HOME", &env.home)

@@ -67,7 +67,7 @@ impl Operation {
             Self::ExplorerRefresh | Self::ProjectStatus => "explorer",
             Self::StatusLead | Self::StatusProjects => "status",
             Self::PanelTelemetry => "panels",
-            Self::WorkerActivity | Self::WorkerCost | Self::WorktreeTrash => "worker",
+            Self::WorkerActivity | Self::WorkerCost | Self::WorktreeTrash => "workers",
             Self::AcpUsage | Self::AcpUsageRecord => "telemetry",
             Self::ProjectStartRace => "multiplexer",
             Self::GatewayMetadata => "gateway",
