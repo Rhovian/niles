@@ -1,3 +1,4 @@
+use crate::diagnostics::Cause;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
@@ -86,10 +87,7 @@ pub(super) fn collect() -> Result<Vec<Project>> {
                 }) {
                     Ok(Some((state, agents))) => (state, Some(agents)),
                     Ok(None) => (State::NotRunning, None),
-                    Err(error) => {
-                        eprintln!("{} status unavailable: {error:#}", entry.name.as_str());
-                        (State::Unavailable, None)
-                    }
+                    Err(error) => (State::Unavailable(Cause::from_error(&error)), None),
                 }
             };
             Project {

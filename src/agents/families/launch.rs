@@ -3,6 +3,7 @@ use crate::agents::acp::{ChildCommand, CommandFile, SessionConfig};
 use crate::agents::gateway::{Registry, Route};
 use crate::agents::system_prompt::toml_basic_string;
 use crate::agents::{AgentInvocation, AgentSpec, InvocationDefaults, ModelId};
+use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use serde_json::{Map, Value, json};
@@ -186,7 +187,11 @@ impl AgentInvocation {
                 let metadata = match Registry::load()?.metadata(&ModelId::from(&self.spec), route) {
                     Ok(metadata) => metadata,
                     Err(err) => {
-                        eprintln!("Pi using defaults without gateway metadata: {err:#}");
+                        diagnostics::warn(
+                            Operation::GatewayMetadata,
+                            DiagnosticContext::session_only(dir.as_str()),
+                            Cause::from_error(&err),
+                        );
                         None
                     }
                 };

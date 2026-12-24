@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 use crate::common::{atomic_write, json_field};
 mod common;
+#[path = "common/pty.rs"]
+mod pty;
 #[path = "onboarding/retry.rs"]
 mod retry;
 #[path = "onboarding/support.rs"]

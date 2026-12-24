@@ -1,4 +1,5 @@
 use super::super::{Control, DecisionResult, Permission, prepare_socket};
+use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::harness::operations::InputDisposition;
 use anyhow::Result;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -21,13 +22,14 @@ pub(super) enum Reply<'a> {
 pub(super) struct SocketPath(Utf8PathBuf);
 impl Drop for SocketPath {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_file(&self.0) {
-            eprintln!("ACP socket cleanup: {err}");
+        let context = || Context::session_only(self.0.as_str());
+        if fs::remove_file(&self.0).is_err() {
+            diagnostics::warn(Operation::AcpSocketCleanup, context(), Cause::Io);
         }
         if let Some(parent) = self.0.parent()
-            && let Err(err) = fs::remove_dir(parent)
+            && fs::remove_dir(parent).is_err()
         {
-            eprintln!("ACP socket directory cleanup: {err}");
+            diagnostics::warn(Operation::AcpSocketCleanup, context(), Cause::Io);
         }
     }
 }
@@ -59,11 +61,12 @@ pub(super) fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<Reply<'_>
         // block another client's answer or cancellation in the window.
         let bytes = serde_json::to_vec(&result)?;
         drop(tokio::spawn(async move {
-            match timeout(Duration::from_secs(10), reply.write_all(&bytes)).await {
-                Ok(Ok(())) => (),
-                Ok(Err(err)) => eprintln!("ACP command reply: {err}"),
-                Err(_) => eprintln!("ACP command reply timed out"),
-            }
+            let cause = match timeout(Duration::from_secs(10), reply.write_all(&bytes)).await {
+                Ok(Ok(())) => return,
+                Ok(Err(_)) => Cause::Io,
+                Err(_) => Cause::Timeout,
+            };
+            diagnostics::warn(Operation::AcpSocketReply, Context::default(), cause);
         }));
     } else if let Err(err) = result {
         eprintln!("ACP command: {err:#}");

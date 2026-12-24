@@ -1,3 +1,4 @@
+use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use crate::harness::acp;
 use crate::{util, wake};
 use agent_client_protocol::v1::schema;
@@ -158,16 +159,15 @@ fn read_session(
             let Some(turn) = acp::turn(dir)? else {
                 return Ok(None);
             };
+            // A corrupt counter must not invalidate the independent ACP turn used by wait.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "read_acp_usage reports the failure before returning"
+            )]
+            let usage = read_acp_usage(dir, workspace).ok().flatten();
             Ok(Some(SessionRecord {
                 turn: Some(turn),
-                // A corrupt counter must not invalidate the independent ACP turn used by wait.
-                usage: match read_acp_usage(dir) {
-                    Ok(usage) => usage,
-                    Err(err) => {
-                        eprintln!("{dir} ACP usage unavailable: {err:#}");
-                        None
-                    }
-                },
+                usage,
             }))
         }
         SessionLink::Codex => read_codex(&home, workspace, needle, created_at),
@@ -191,10 +191,25 @@ pub(crate) fn record_acp_usage(dir: &Utf8Path, usage: schema::Usage) -> Result<(
     )
 }
 
-fn read_acp_usage(dir: &Utf8Path) -> Result<Option<Usage>> {
+fn read_acp_usage(dir: &Utf8Path, workspace: &Utf8Path) -> Result<Option<Usage>> {
+    let result = acp_usage(dir);
+    let scope = DiagnosticContext::session(workspace, dir.as_str());
+    diagnostics::observe_result(Operation::AcpUsage, scope.clone(), &result);
+    result.map(|(usage, incomplete)| {
+        diagnostics::observe(
+            Operation::AcpUsageRecord,
+            scope,
+            incomplete.then_some(Cause::IncompleteJson),
+        );
+        usage
+    })
+}
+
+fn acp_usage(dir: &Utf8Path) -> Result<(Option<Usage>, bool)> {
     let Some(body) = util::read_optional_string(&dir.join("usage.jsonl"))? else {
-        return Ok(None);
+        return Ok((None, false));
     };
+    let mut incomplete = false;
     let mut usage = Usage::default();
     for (_, line) in wake::complete_lines(body.as_bytes()) {
         if line.is_empty() {
@@ -206,7 +221,7 @@ fn read_acp_usage(dir: &Utf8Path) -> Result<Option<Usage>> {
             match serde_json::from_str::<(DateTime<Utc>, TokenCounts, Option<u64>)>(&line) {
                 Ok(row) => row,
                 Err(err) if err.is_eof() => {
-                    eprintln!("{dir} incomplete ACP usage record: {err}");
+                    incomplete = true;
                     continue;
                 }
                 Err(err) => return Err(err.into()),
@@ -216,7 +231,7 @@ fn read_acp_usage(dir: &Utf8Path) -> Result<Option<Usage>> {
             usage.reasoning_tokens = Some(sum(usage.reasoning_tokens.into_iter().chain([value]))?);
         }
     }
-    Ok(usage.last_turn_at.map(|_| usage))
+    Ok((usage.last_turn_at.map(|_| usage), incomplete))
 }
 
 fn transcript_stream<'a>(path: &Utf8Path, file: &'a File) -> Result<Box<dyn BufRead + 'a>> {

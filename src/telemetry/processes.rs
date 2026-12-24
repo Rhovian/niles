@@ -24,6 +24,7 @@ pub(crate) fn process_activity(
     let probe = Command::new("ps")
         .env("LC_ALL", "C")
         .args(["-ax", "-o", "pid=,ppid=,stat=,etime=,comm="])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

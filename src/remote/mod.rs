@@ -3,6 +3,7 @@ use crate::config::user::{
     Access::{Operate, Read},
     FileWeb,
 };
+use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use crate::harness::acp::Decision;
 use crate::projects::navigation::{self, Project};
 use crate::projects::status::ForegroundSession;
@@ -228,7 +229,11 @@ impl From<anyhow::Error> for ApiError {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        eprintln!("remote request: {:#}", self.0);
+        diagnostics::warn(
+            Operation::RemoteRequest,
+            DiagnosticContext::default(),
+            Cause::from_error(&self.0),
+        );
         if let Some(reason) = self.0.downcast_ref::<OwnershipError>() {
             return (StatusCode::CONFLICT, reason.to_string()).into_response();
         }
@@ -389,7 +394,11 @@ async fn stream(lookup: chat::Lookup, grants: Arc<Grants>) -> Result<Response, A
         .map_err(anyhow::Error::from)?;
     tokio::spawn(async move {
         if let Ok(Err(error)) = time::timeout_at(deadline, pump(lookup, feed, sender)).await {
-            eprintln!("remote stream: {error:#}");
+            diagnostics::warn(
+                Operation::RemoteStream,
+                DiagnosticContext::default(),
+                Cause::from_error(&error),
+            );
         }
     });
     Ok(Sse::new(ReceiverStream::new(receiver))

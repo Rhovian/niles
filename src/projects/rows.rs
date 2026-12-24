@@ -1,4 +1,5 @@
 use super::registry::Entry;
+use crate::diagnostics::Cause;
 use crate::telemetry::{SessionState, Usage};
 use chrono::{DateTime, Utc};
 
@@ -10,7 +11,7 @@ pub(super) struct Row {
 pub(super) enum State {
     Missing,
     NotRunning,
-    Unavailable,
+    Unavailable(Cause),
     Running,
     Starting,
     Waiting(Option<DateTime<Utc>>),
@@ -22,7 +23,7 @@ pub(super) fn sort_key(state: &State) -> (u8, Option<DateTime<Utc>>) {
         State::Waiting(None) => (1, None),
         State::Missing
         | State::NotRunning
-        | State::Unavailable
+        | State::Unavailable(_)
         | State::Running
         | State::Starting => (2, None),
     }

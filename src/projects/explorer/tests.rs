@@ -12,7 +12,7 @@ pub(super) fn explorer() -> Explorer {
         theme: Theme::parse(None).unwrap(),
         mode: Mode::Browse,
         footer: None,
-        collection_error: None,
+        refresh_failed: false,
         binary: "/tmp/niles".into(),
         installed: SystemTime::UNIX_EPOCH,
     }
@@ -23,10 +23,7 @@ fn failed_refresh_retains_tree_and_error_until_newer_success() {
     let mut explorer = explorer();
     let initial = explorer.collected + REFRESH;
     explorer.accept_collection(initial, Err(anyhow::anyhow!("tmux unavailable")));
-    assert_eq!(
-        explorer.collection_error.as_deref(),
-        Some("refresh failed; retrying: tmux unavailable")
-    );
+    assert!(explorer.refresh_failed);
     explorer.key(KeyCode::Down);
     explorer.key(KeyCode::Up);
     let start = initial + REFRESH;
@@ -38,7 +35,7 @@ fn failed_refresh_retains_tree_and_error_until_newer_success() {
             None,
         )]),
     );
-    assert!(explorer.collection_error.is_none());
+    assert!(!explorer.refresh_failed);
     explorer.key(KeyCode::Down);
     let item_count = explorer.tree.items().len();
     let failed = start + REFRESH;
@@ -51,18 +48,18 @@ fn failed_refresh_retains_tree_and_error_until_newer_success() {
         if project.row.entry.name.as_str() == "retained")
     );
     explorer.key(KeyCode::Up);
-    let error = "refresh failed; retrying: collect project: transcript unavailable";
-    assert_eq!(explorer.collection_error.as_deref(), Some(error));
+    assert!(explorer.refresh_failed);
     let rendered = test_support::render(100, 20, |frame| explorer.draw(frame));
-    assert!(rendered.contains(error));
+    assert!(rendered.contains(collection::REFRESH_FAILED));
+    assert!(!rendered.contains("transcript unavailable"));
     explorer.accept_collection(start, Ok(Vec::new()));
-    assert_eq!(explorer.collection_error.as_deref(), Some(error));
+    assert!(explorer.refresh_failed);
     assert_eq!(explorer.tree.items().len(), item_count);
     explorer.accept_collection(failed + REFRESH, Ok(Vec::new()));
-    assert!(explorer.collection_error.is_none());
+    assert!(!explorer.refresh_failed);
     assert_eq!(explorer.tree.items().len(), item_count - 1);
     explorer.accept_collection(failed, Err(anyhow::anyhow!("stale failure")));
-    assert!(explorer.collection_error.is_none());
+    assert!(!explorer.refresh_failed);
 }
 
 #[test]

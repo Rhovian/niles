@@ -1,3 +1,5 @@
+#[cfg(feature = "remote")]
+use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::mux::TargetState;
 #[cfg(feature = "remote")]
 use crate::mux::{self, WindowTarget};
@@ -174,14 +176,16 @@ pub(crate) fn chat_target(
         meta.project == workspace && meta.id == id,
         "worker metadata ownership mismatch"
     );
-    let window = match resolve::action_window(&meta, workspace, id) {
+    let resolved = resolve::action_window(&meta, workspace, id);
+    diagnostics::observe_result(
+        Operation::WorkerChatTarget,
+        DiagnosticContext::session(workspace, id),
+        &resolved,
+    );
+    let window = match resolved {
         Ok((server, TargetState::Live, target)) => Some((server, target)),
         Ok((server, TargetState::OrphanRecovered { actual }, _)) => Some((server, actual)),
-        Ok(_) => None,
-        Err(error) => {
-            eprintln!("worker {id} target unavailable: {error:#}");
-            None
-        }
+        Ok(_) | Err(_) => None,
     };
     Ok(Some(ChatTarget {
         transcript: TranscriptSource {

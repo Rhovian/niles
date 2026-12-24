@@ -41,7 +41,7 @@ impl Action {
         }
         Some(match project.row.state {
             State::Missing => vec![deregister()],
-            State::Unavailable => return None,
+            State::Unavailable(_) => return None,
             State::NotRunning => vec![Self::Open(entry.clone()), deregister()],
             State::Running | State::Starting | State::Waiting(_) => {
                 let close = Self::Close(Closing::project(project)?);

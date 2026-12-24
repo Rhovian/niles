@@ -3,6 +3,7 @@
 
 use super::registry;
 use crate::agents::ModelCatalogue;
+use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::telemetry::BUCKET;
 use crate::theme::Theme;
 use anyhow::{Context, Result};
@@ -110,9 +111,15 @@ pub(super) fn panel(entries: &[registry::Entry], range: Range, theme: &Theme) ->
     let projects = entries
         .iter()
         .map(|entry| {
+            let owner = entry.live_owner();
+            diagnostics::observe_result(
+                Operation::PanelTelemetry,
+                DiagnosticContext::project(&entry.path),
+                &owner,
+            );
             collect::project(
                 entry,
-                entry.live_owner().is_ok_and(|owner| owner.is_some()),
+                owner.is_ok_and(|owner| owner.is_some()),
                 since,
                 &ModelCatalogue::default(),
             )

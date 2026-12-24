@@ -197,17 +197,14 @@ async fn polling_failure_is_reported_without_any_browser_connection() {
     let sensitive = "private/session-and-prompt";
     let json = serde_json::from_str::<u64>(&format!("\"{sensitive}\"")).unwrap_err();
     let io = Error::new(ErrorKind::PermissionDenied, sensitive);
-    for (error, detail) in [
-        (anyhow::Error::new(json), "JSON Data at line 1, column"),
-        (anyhow::Error::new(io), "I/O PermissionDenied"),
-        (
-            anyhow::anyhow!(sensitive),
-            "invalid transcript or session metadata",
-        ),
+    for (error, cause) in [
+        (anyhow::Error::new(json), "invalid_json"),
+        (anyhow::Error::new(io), "permission_denied"),
+        (anyhow::anyhow!(sensitive), "other"),
     ] {
-        let diagnostic = observation_diagnostic(&error.context(sensitive));
-        assert!(diagnostic.contains(detail), "{diagnostic}");
-        assert!(!diagnostic.contains(sensitive), "{diagnostic}");
+        let diagnostic =
+            serde_json::to_value(Cause::from_error(&error.context(sensitive))).unwrap();
+        assert_eq!(diagnostic, cause);
     }
     let (_root, store, _) = fixture();
     let source: Source = Arc::new(|| anyhow::bail!("catalog failure"));

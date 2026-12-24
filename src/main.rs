@@ -10,6 +10,7 @@ mod cli;
 mod commands;
 mod compat;
 mod config;
+mod diagnostics;
 mod doctor;
 mod duration;
 mod harness;
@@ -46,7 +47,9 @@ use std::process::{self, ExitCode};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    match run().await {
+    let result = run().await;
+    diagnostics::flush();
+    match result {
         Ok(code) => code,
         Err(err) => {
             eprintln!("Error: {err:?}");
@@ -58,6 +61,7 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
+    diagnostics::configure()?;
     mux::select()?;
     let selection = || {
         cli.setup

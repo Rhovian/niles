@@ -10,7 +10,7 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
         r#"{"data":[{"id":"kimi","pricing":{"prompt":1,"completion":1,"input_cache_read":1}}]}"#,
         r#"{"data":[{"id":"kimi","pricing":{"prompt":-1,"completion":1,"input_cache_read":1,"input_cache_write":1}}]}"#,
         r#"{"data":[{"id":"kimi","pricing":{"prompt":0,"completion":0,"input_cache_read":0,"input_cache_write":0}}]}"#,
-        prices,
+        r#"{"data":[{"id":"kimi","pricing":{"prompt":"private-fixture-value"}}]}"#,
     ].map(|body|("/v1/models",200,body)));
     env.routes(&format!("claude:kimi: {{via: {url}}}"));
     assert_command_success("spawn", &env.spawn("solo", &["impl", "Task"]));
@@ -18,7 +18,7 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     write_executable(&env.bin.join("claude"), "#!/bin/sh\nexit 0\n");
     let in_lead = |args: &[&str]| {
         let mut cmd = env.niles(&env.root, args);
-        cmd.env("TMUX_PANE", "%9");
+        cmd.env("TMUX_PANE", "%9").env("NILES_LOG", "info");
         cmd
     };
     let start = in_lead(&["start", "--keep-skills"]).output().unwrap();
@@ -38,6 +38,7 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     }
     let output = in_lead(&["usage"]).output().unwrap();
     assert_command_success("usage", &output);
+    assert_eq!(stderr_of(&output), "");
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let rows = json.get("sessions").unwrap().as_array().unwrap();
     let [worker, lead] = array(rows);
@@ -57,11 +58,12 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     );
     assert_eq!(lead.get("state"), Some(&serde_json::json!("working")));
     assert!(lead.pointer("/usage/state").is_none());
-    for (flag, cost) in [
-        ("TMUX_PANE_MISSING", None),
-        ("TMUX_PANE_EMPTY", None),
-        ("TMUX_PANE_UNCERTAIN", Some(0.0)),
-        ("TMUX_PANE_DEAD", None),
+    for (flag, cost, warning) in [
+        ("TMUX_PANE_MISSING", None, ""),
+        ("TMUX_PANE_EMPTY", None, ""),
+        ("TMUX_PANE_UNCERTAIN", Some(0.0), ""),
+        ("TMUX_PANE_MISSING", None, "warning: cost unknown\n"),
+        ("TMUX_PANE_DEAD", None, ""),
     ] {
         if flag == "TMUX_PANE_DEAD" {
             let replacement = gateway::models(prices);
@@ -74,8 +76,10 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
             json_field(&json, "/sessions/0/usage/estimated_cost_usd"),
             &serde_json::json!(cost)
         );
-        assert!(stderr_of(&output).is_empty(), "{}", stderr_of(&output));
+        assert_eq!(stderr_of(&output), warning);
         assert_eq!(json_field(&json, "/sessions/1/state"), "waiting");
         assert_eq!(json_field(&json, "/sessions/1/usage/input_tokens"), 11);
     }
+    let log = fs::read_to_string(env.home.join(".niles/logs/diagnostics.jsonl")).unwrap();
+    assert!(log.contains("\"operation\":\"worker_cost\""));
 }

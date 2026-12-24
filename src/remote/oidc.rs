@@ -1,4 +1,5 @@
 use crate::config::user::{Access, FileGrant, FileIntrospection};
+use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use anyhow::{Context, Result, ensure};
 use isahc::config::{Configurable, RedirectPolicy};
 use isahc::{Body, HttpClient, Response};
@@ -344,12 +345,15 @@ impl JwtKeys {
         // The refresh owns the lock and completes even if the HTTP caller disconnects.
         tokio::spawn(async move {
             cache.attempted_at = Instant::now();
-            match blocking(move || fetch_keys(&client, &uri)).await {
-                Ok(keys) => {
-                    cache.keys = keys;
-                    cache.loaded_at = Instant::now();
-                }
-                Err(error) => eprintln!("refresh OIDC signing keys: {error:#}"),
+            let refreshed = blocking(move || fetch_keys(&client, &uri)).await;
+            diagnostics::observe_result(
+                Operation::OidcKeys,
+                DiagnosticContext::default(),
+                &refreshed,
+            );
+            if let Ok(keys) = refreshed {
+                cache.keys = keys;
+                cache.loaded_at = Instant::now();
             }
             cache.usable_keys()
         })

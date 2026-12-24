@@ -1,3 +1,4 @@
+use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use std::{env, fmt, io};
@@ -178,7 +179,11 @@ impl Backend for Tmux {
             {
                 return Err(error);
             }
-            eprintln!("concurrent project start: {error:#}");
+            diagnostics::advisory(
+                Operation::ProjectStartRace,
+                DiagnosticContext::project(path),
+                Cause::from_error(&error),
+            );
         }
         session::configure_status(self, session, theme)
     }
