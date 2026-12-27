@@ -166,6 +166,26 @@ To remove Niles, choose `close` from each running project’s menu in the home v
 managed Herdr server if running, uninstall the binary, and delete `~/.niles` and any `.niles/`
 in your repositories. See [state layout](docs/configuration.md#state-layout) for details.
 
+### Pruning local history
+
+Run `niles prune` to preview removals across registered projects. Only `niles prune --apply`
+deletes paths or updates retention observations. Standard output lists removals. Standard
+error explains uncertain cases and changes to inactivity observations.
+
+`--older-than DAYS` defaults to 14. A worker archive must be older than that cutoff.
+For leads, the clock starts at the recorded end. An abandoned start uses the directory
+timestamp and qualifies only when the directory is unlocked and contains just `lead.md`.
+Niles keeps empty directories and ambiguous history. Links to missing projects and published
+retired checkouts have no age requirement. Prune leaves legacy `.trash` directories
+alone. See [worktree recovery](docs/configuration.md#recovering-worktrees).
+
+When a lead has no recorded end, the first applied prune that confirms the recorded
+pane exited saves an inactivity observation. A later apply must confirm exit again
+after more than 90 days or the requested number of days, whichever is longer.
+For example, `--older-than 0` keeps the 90-day minimum and `--older-than 120` extends
+it to 120 days. A live pane resets the observation on apply. Missing panes, unavailable
+servers and uncertain ownership cannot establish inactivity. Prune never writes an end time.
+
 ## Diagnostics
 
 Background warnings and recoveries go to `~/.niles/logs/diagnostics.jsonl`. Watch them with

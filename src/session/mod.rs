@@ -1,19 +1,25 @@
 use crate::harness::{Launch, LaunchArgs};
 use crate::mux::{self, LeadStart};
-use crate::util::{current_dir_utf8, dated_directories, parse_timestamp_id};
+use crate::util::current_dir_utf8;
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{store, workspace_manifest};
 use anyhow::Result;
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
 use foreground::launch_foreground_agent;
 
 mod brief;
 mod foreground;
+mod history;
 pub(crate) mod log;
 mod startup;
 
-pub(crate) use brief::{SessionMeta, latest_lead, lead_matching, live_lead, read_session_meta};
+pub(crate) use brief::SessionMeta;
+#[cfg(feature = "remote")]
+pub(crate) use history::History;
+pub(crate) use history::{
+    history, inactive_guard, latest_lead, lead_matching, live_lead, read_historical, running,
+    session_dirs,
+};
 
 /// Turns the current project's lead pane into the manager agent.
 ///
@@ -42,9 +48,4 @@ pub(crate) async fn run(
 
 pub(crate) fn sessions_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
     Ok(store::paths::project_dir(workspace)?.join("sessions"))
-}
-
-/// Every lead session directory, oldest first, with the time it was created.
-pub(crate) fn session_dirs(workspace: &Utf8Path) -> Result<Vec<(DateTime<Utc>, Utf8PathBuf)>> {
-    dated_directories(&sessions_dir(workspace)?, parse_timestamp_id)
 }

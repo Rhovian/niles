@@ -33,7 +33,7 @@ pub(super) fn lead_record(
     contested: bool,
 ) -> Result<Option<session::SessionMeta>> {
     if matches_lead(server, project, pane, &latest, contested) {
-        return Ok(Some(latest));
+        return Ok(latest.ended_at.is_none().then_some(latest));
     }
     if matches!(pane.launch, PaneLaunch::Legacy { .. }) {
         return Ok(None);
@@ -41,6 +41,7 @@ pub(super) fn lead_record(
     session::lead_matching(project, Some(&latest.id), |meta| {
         matches_lead(server, project, pane, meta, true)
     })
+    .map(|record| record.filter(|meta| meta.ended_at.is_none()))
 }
 
 pub(super) fn matches_lead(

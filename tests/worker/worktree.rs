@@ -1,17 +1,9 @@
 use super::support::*;
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::symlink;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
-
-fn git_output(cwd: &Path, args: &[&str]) -> Output {
-    Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .envs(GIT_ENV)
-        .output()
-        .unwrap()
-}
 
 struct Repo {
     env: TestEnv,
@@ -22,16 +14,9 @@ struct Repo {
 impl Repo {
     fn new(prefix: &str) -> Self {
         let mut env = TestEnv::new(prefix);
-        let bare = env.root.join("remote.git");
         let workspace = env.root.join("workspace");
-        git(
-            &env.root,
-            &["init", "--bare", "-b", "main", bare.to_str().unwrap()],
-        );
-        git(
-            &env.root,
-            &["clone", bare.to_str().unwrap(), workspace.to_str().unwrap()],
-        );
+        git(&env.root, &["init", "--bare", "-b", "main", "remote.git"]);
+        git(&env.root, &["clone", "remote.git", "workspace"]);
         atomic_write(workspace.join("file"), "base\n").unwrap();
         git(&workspace, &["add", "file"]);
         git(&workspace, &["commit", "-m", "base"]);
@@ -39,9 +24,12 @@ impl Repo {
         write_spawn_manifest(&workspace, "claude");
         let tree = env
             .home
-            .join(".niles/trees")
-            .join(workspace.strip_prefix("/").unwrap())
-            .join("fix/x");
+            .join(".niles/checkouts")
+            .join(hex::encode(Sha256::digest(
+                workspace.as_os_str().as_encoded_bytes(),
+            )))
+            .join("active")
+            .join(hex::encode(Sha256::digest("fix/x")));
         let alias = env.root.join("home-alias");
         symlink(&env.home, &alias).unwrap();
         env.home = alias;
@@ -96,6 +84,10 @@ impl Repo {
 fn worktree_git_ignores_inherited_repository_routing() {
     let repo = Repo::new("niles-managed-git-env");
     let caller = Repo::new("niles-caller-git-env");
+    let niles = repo.env.home.join(".niles");
+    let storage = repo.env.root.join("storage");
+    fs::rename(&niles, &storage).unwrap();
+    symlink(&storage, &niles).unwrap();
     for mut command in [
         repo.worktree_spawn("worker", true),
         repo.command(&["close", "worker"]),
@@ -123,15 +115,9 @@ fn worktree_git_ignores_inherited_repository_routing() {
 fn create_join_and_retire_managed_tree() {
     let repo = Repo::new("niles-managed-é\ncreate");
     repo.spawn("first", true);
-    assert_eq!(
-        git(&repo.tree, &["branch", "--show-current"]).trim(),
-        "fix/x"
-    );
-    assert!(
-        !git_output(&repo.tree, &["rev-parse", "--abbrev-ref", "fix/x@{u}"])
-            .status
-            .success()
-    );
+    let format = "--format=%(HEAD) %(refname:short) %(upstream)";
+    let branch = git(&repo.tree, &["branch", format, "--list", "fix/x"]);
+    assert_eq!(branch, "* fix/x \n");
     let races = repo.env.root.join("races");
     let hook = r#"TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" close first > "$RACES" 2>&1;
 TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" spawn --skill worker second Fix >> "$RACES" 2>&1"#;
@@ -155,6 +141,9 @@ TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" spawn --skill worker second Fix >> "$RAC
     let first = repo.run(&["close", "first"]);
     assert_command_success("close first", &first);
     assert!(stdout_of(&first).contains("tree: kept: in use by second"));
+    assert_command_success("close explicit", &repo.run(&["close", "second"]));
+    assert!(repo.tree.exists());
+    repo.spawn("managed", false);
     let stale = repo.env.root.join("stale");
     let stale = stale.to_str().unwrap();
     git(&repo.workspace, &["worktree", "add", "--detach", stale]);
@@ -167,13 +156,13 @@ TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" spawn --skill worker second Fix >> "$RAC
         &repo.env.bin.join("rm"),
         "#!/bin/sh\nfor tick in $(seq 100); do\n  if [ -f \"$RELEASE_DELETE\" ]; then exec /bin/rm \"$@\"; fi\n  sleep 0.05\ndone\nexit 1\n",
     );
-    let second = repo
-        .command(&["close", "second"])
+    let close = repo
+        .command(&["close", "managed"])
         .env("RELEASE_DELETE", &release)
         .output()
         .unwrap();
-    assert_command_success("close second", &second);
-    assert!(stdout_of(&second).contains("tree: removed:"));
+    assert_command_success("close managed", &close);
+    assert!(stdout_of(&close).contains("tree: removed:"));
     assert!(!repo.tree.exists());
     let registered = git(&repo.workspace, &["worktree", "list", "--porcelain", "-z"]);
     assert!(registered.contains(&format!("worktree {stale}\0")));
@@ -181,11 +170,18 @@ TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" spawn --skill worker second Fix >> "$RAC
     let reused = repo.env.root.join("reused");
     let reused = reused.to_str().unwrap();
     git(&repo.workspace, &["worktree", "add", reused, "fix/x"]);
-    let trash = repo.tree.ancestors().nth(2).unwrap().join(".trash");
+    let trash = repo.tree.ancestors().nth(2).unwrap().join("retired");
     let mut entries = trash.read_dir().expect("expected retired checkout");
     let retired = entries.next().unwrap().unwrap().path();
     assert!(entries.next().is_none());
     assert!(retired.join("target/artifact").exists());
+    register_project(&repo.env, "live", &repo.workspace);
+    let prune = repo.run(&["prune"]);
+    assert_command_success("prune", &prune);
+    assert_eq!(
+        stdout_of(&prune),
+        format!("would remove {}\n", retired.display())
+    );
     atomic_write(release, "").unwrap();
     let started = Instant::now();
     while retired.exists() && started.elapsed() < Duration::from_secs(5) {
@@ -195,21 +191,33 @@ TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" spawn --skill worker second Fix >> "$RAC
 }
 
 #[test]
-fn dirty_and_unpushed_trees_are_kept() {
+fn close_keeps_replaced_dirty_unpushed_and_detached_trees() {
     let repo = Repo::new("niles-managed-keep");
-    repo.spawn("dirty", true);
+    let kept = |id: &str, reason: &str| {
+        let close = repo.run(&["close", id]);
+        assert_command_success(id, &close);
+        assert!(repo.tree.exists(), "close {id} removed the checkout");
+        let expected = format!("tree: kept: {reason}");
+        assert!(stdout_of(&close).contains(&expected), "{id}");
+    };
+    repo.spawn("replaced", true);
+    let tree = repo.tree.to_str().unwrap();
+    git(&repo.workspace, &["worktree", "remove", tree]);
+    git(&repo.workspace, &["worktree", "add", tree, "fix/x"]);
+    kept("replaced", "cannot verify");
+    git(&repo.workspace, &["worktree", "remove", tree]);
+    repo.spawn("dirty", false);
     atomic_write(repo.tree.join("untracked"), "change").unwrap();
-    let close = repo.run(&["close", "dirty"]);
-    assert_command_success("close dirty", &close);
-    assert!(stdout_of(&close).contains("tree: kept: 1 uncommitted files"));
+    kept("dirty", "1 uncommitted files");
     fs::remove_file(repo.tree.join("untracked")).unwrap();
     atomic_write(repo.tree.join("file"), "next\n").unwrap();
     git(&repo.tree, &["add", "file"]);
     git(&repo.tree, &["commit", "-m", "unpublished"]);
     repo.spawn("unpushed", false);
-    let close = repo.run(&["close", "unpushed"]);
-    assert_command_success("close unpushed", &close);
-    assert!(stdout_of(&close).contains("tree: kept: 1 commits not on any remote"));
+    kept("unpushed", "1 commits not on any remote");
+    repo.spawn("detached", false);
+    git(&repo.tree, &["switch", "--detach", "origin/main"]);
+    kept("detached", "cannot verify");
 }
 
 #[test]
@@ -392,8 +400,7 @@ fn worktree_setup_cleanup_failure_retains_error_and_blocks_reuse() {
     );
     assert!(repo.tree.exists());
     let retry = repo.worktree_spawn("retry", false).output().unwrap();
-    assert!(!retry.status.success());
-    assert!(stderr_of(&retry).contains("creation/setup is incomplete"));
+    assert_failure_contains("retry", &retry, "creation/setup is incomplete");
     assert!(!repo.env.tmux_log().contains("new-window"));
 }
 
@@ -420,25 +427,18 @@ fn worktree_setup_blocks_concurrent_join_and_reuse_after_interruption() {
         release.display(),
         finished.display()
     ));
-    let mut creator = repo
-        .worktree_spawn("creator", true)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut creator = repo.worktree_spawn("creator", true).spawn().unwrap();
     // FIFOs synchronize with the real setup process without timing-dependent polling.
     assert_eq!(fs::read_to_string(&ready).unwrap(), "ready\n");
     let join = repo.worktree_spawn("joiner", false).output().unwrap();
-    assert!(!join.status.success());
-    assert!(stderr_of(&join).contains("is busy"));
+    assert_failure_contains("concurrent join", &join, "is busy");
     assert!(!repo.env.tmux_log().contains("new-window"));
     creator.kill().unwrap();
     fs::write(&release, "continue\n").unwrap();
     assert_eq!(fs::read_to_string(&finished).unwrap(), "finished\n");
-    assert!(!creator.wait_with_output().unwrap().status.success());
+    assert!(!creator.wait().unwrap().success());
     let retry = repo.worktree_spawn("retry", false).output().unwrap();
-    assert!(!retry.status.success());
-    assert!(stderr_of(&retry).contains("creation/setup is incomplete"));
+    assert_failure_contains("retry", &retry, "creation/setup is incomplete");
     assert!(repo.tree.exists());
     assert!(!repo.env.tmux_log().contains("new-window"));
 }

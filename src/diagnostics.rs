@@ -21,6 +21,7 @@ mod sink;
 pub(crate) enum Operation {
     ExplorerRefresh,
     ProjectStatus,
+    LeadHistory,
     StatusLead,
     StatusProjects,
     PanelTelemetry,
@@ -61,6 +62,7 @@ impl Operation {
     fn component(self) -> &'static str {
         match self {
             Self::ExplorerRefresh | Self::ProjectStatus => "explorer",
+            Self::LeadHistory => "session",
             Self::StatusLead | Self::StatusProjects => "status",
             Self::PanelTelemetry => "panels",
             Self::WorkerActivity | Self::WorkerCost | Self::WorktreeTrash => "workers",

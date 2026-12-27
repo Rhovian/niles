@@ -1,4 +1,5 @@
 use super::support::*;
+use serde_json::json;
 
 #[test]
 fn missing_agent_binary_leaves_no_worker_state() {
@@ -19,34 +20,28 @@ fn missing_agent_binary_leaves_no_worker_state() {
 }
 
 #[test]
-fn leftover_worker_json_file_is_inert() {
-    let workspace = temp_workspace("niles-worker-json-inert");
-    fs::create_dir_all(state_dir(&workspace).join("worker")).unwrap();
-    atomic_write(
-        state_dir(&workspace).join("worker/auth-fix.json"),
-        r#"{"id":"auth-fix"}"#,
-    )
-    .unwrap();
-
-    let workers = run_bare(&workspace, &["workers"]);
-    assert_command_success("workers ignores leftover json", &workers);
-    let stdout = stdout_of(&workers);
-    assert_eq!(stdout, "{\"workers\":[]}\n");
-
-    let peek = run_bare(&workspace, &["peek", "auth-fix"]);
-    assert_failure_contains("peek leftover json", &peek, "unknown worker id 'auth-fix'");
-}
-
-#[test]
 fn spawn_window_failure_cleans_partial_worker_and_allows_respawn() {
     let env = TestEnv::with_manifest("niles-worker-failed-spawn", "claude");
 
-    let reservation = reserve_project(&env.home, &env.root);
-    let output = env.spawn("solo", &["auth-fix", "Fix"]);
-    assert_failure_contains("reserved spawn", &output, "busy");
-    assert!(!state_dir(&env.root).join("worker/auth-fix").exists());
-    drop(reservation);
-    let meta = state_dir(&env.root).join("worker/auth-fix/meta.json");
+    let dir = state_dir(&env.root).join("worker/auth-fix");
+    let exclusive: fn(&fs::File) -> _ = fs::File::try_lock;
+    let shared = fs::File::try_lock_shared;
+    for (key, lock) in [
+        (json!({"Project": env.root}), exclusive),
+        (json!({"Worker": [env.root, "auth-fix"]}), shared),
+    ] {
+        let reservation = reservation_file(&env, key);
+        lock(&reservation).unwrap();
+        let output = env.spawn("solo", &["auth-fix", "Fix"]);
+        assert_failure_contains("reserved spawn", &output, "busy");
+        assert!(!dir.exists());
+    }
+    fs::create_dir_all(&dir).unwrap();
+    atomic_write(dir.join("report.md"), "unpublished").unwrap();
+    atomic_write(dir.with_extension("json"), r#"{"id":"auth-fix"}"#).unwrap();
+    let workers = env.run(&["workers"]);
+    assert_command_success("workers ignores leftovers", &workers);
+    assert_eq!(stdout_of(&workers), "{\"workers\":[]}\n");
     let tag = "@niles-worker-id";
     for (key, value, fail_kill, cause) in [
         ("TMUX_FAIL_NEW_WINDOW", "1", false, "create window failed"),
@@ -61,10 +56,16 @@ fn spawn_window_failure_cleans_partial_worker_and_allows_respawn() {
             .unwrap();
         assert_failure_contains("failed spawn", &failed, cause);
         if fail_kill {
+            let listing = env.run(&["workers"]);
+            assert_success_contains("unconfirmed launch", &listing, r#""phase":"published""#);
+            let wait = env.run(&["wait", "--timeout", "0"]);
+            assert_success_contains("interrupted launch", &wait, "auth-fix gone:");
             assert_command_success("close retained worker", &env.run(&["close", "auth-fix"]));
             continue;
         }
-        assert!(!state_dir(&env.root).join("worker/auth-fix").exists());
+        assert!(!dir.exists());
+        let report = env.run(&["report", "auth-fix"]);
+        assert_failure_contains("unpublished", &report, "no live worker or archive");
         let peek = run_bare(&env.root, &["peek", "auth-fix"]);
         assert_failure_contains("peek failed spawn", &peek, "unknown worker id 'auth-fix'");
     }
@@ -82,7 +83,7 @@ fn spawn_window_failure_cleans_partial_worker_and_allows_respawn() {
         .output()
         .unwrap();
     assert_command_success("respawn", &respawn);
-    assert!(meta.is_file());
+    assert!(dir.join("meta.json").is_file());
     let code = fs::read_to_string(env.root.join("wait-code")).unwrap();
     assert_eq!(
         code, "22\n",

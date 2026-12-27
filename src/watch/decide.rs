@@ -9,6 +9,7 @@ use super::checkin::{Checkin, PlannedCheckin};
 use super::digest::Item;
 use crate::telemetry::SessionState;
 use crate::worker::WorkerSnapshot;
+use crate::worker::meta::Generation;
 use camino::Utf8PathBuf;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +38,7 @@ pub(crate) struct Disarm {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Position {
-    generation: Option<DateTime<Utc>>,
+    generation: Option<Generation>,
     delivered: u64,
     end: u64,
 }

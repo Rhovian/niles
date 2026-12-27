@@ -6,6 +6,7 @@
 use crate::mux::Target;
 use crate::wake::WakeKind;
 use crate::worker;
+use crate::worker::meta::Generation;
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{util, wait, workspace_manifest};
 use anyhow::{Context, Result};
@@ -231,12 +232,12 @@ pub(crate) fn checkin_cadence(
 /// Returns the delay armed, or `None` when the cadence asked for no check-in at all.
 pub(crate) fn arm_checkin(
     worker_dir: &Utf8Path,
-    created_at: DateTime<Utc>,
+    generation: Generation,
     cadence: Cadence,
     armed_len: u64,
     now: DateTime<Utc>,
 ) -> Result<Option<Duration>> {
-    let _lock = Checkin::lock_current(worker_dir, Some(created_at))?
+    let _lock = Checkin::lock_current(worker_dir, Some(generation))?
         .with_context(|| format!("worker at {worker_dir} changed during dispatch"))?;
     let Some(delay) = cadence.delay else {
         // `off`/`0` asks for no check-in and has to mean it: leaving the previous one armed would
@@ -303,8 +304,8 @@ fn tick(
     let mut snapshot = scope
         .snapshot(|line| sink.note(line))
         .context("failed to read the workspace")?;
-    if memory.reports_only {
-        for worker in &mut snapshot {
+    for worker in &mut snapshot {
+        if memory.reports_only || worker.published_only() {
             wait::check_exit(&scope.workspace, worker)?;
         }
     }

@@ -230,9 +230,10 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
         Change::ReplaceWorker,
     ] {
         let mut f = fixture("wait-receipt", "done: original\nblocked: another\n");
+        test_support::replace_generation(&f.dir, "active");
         let mut batch = poll_workers(&f.workspace, &mut f.targets).unwrap();
         let (_, receipt) = batch.pop().unwrap();
-        let created = receipt.created_at;
+        let generation = receipt.generation;
         let path = f.dir.join("status.cursor");
         match change {
             Change::AdvanceCursor => {
@@ -242,7 +243,7 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
                     }
                     Ok(())
                 };
-                wait::prepare_send("worker", &f.dir, created, |_| Ok(()), connect).unwrap();
+                wait::prepare_send("worker", &f.dir, generation, |_| Ok(()), connect).unwrap();
             }
             Change::ReplaceLog => {
                 atomic_write(f.dir.join("status.log"), "done: replacement\n").unwrap();
@@ -250,11 +251,10 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
             Change::ReplaceWorker => {
                 // Keep the log inode to model inode reuse by the replacement worker.
                 let replace = |_: &str| {
-                    let later = "2026-01-02T03:04:06Z".parse().unwrap();
-                    write_worker_meta(&f.workspace, "worker", "unresolved", later, None);
+                    test_support::replace_generation(&f.dir, "active");
                     Ok(())
                 };
-                let sent = wait::prepare_send("worker", &f.dir, created, replace, || Ok(()));
+                let sent = wait::prepare_send("worker", &f.dir, generation, replace, || Ok(()));
                 test_support::assert_err_contains(sent, "changed before send");
                 assert_eq!(fs::read_to_string(&path).unwrap(), "");
             }

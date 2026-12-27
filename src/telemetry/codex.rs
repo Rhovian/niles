@@ -17,7 +17,7 @@ use std::io::{BufRead, Error, ErrorKind};
 pub(super) fn read_codex(
     home: &Utf8Path,
     workspace: &Utf8Path,
-    needle: &Utf8Path,
+    needle: Opening<'_>,
     created_at: DateTime<Utc>,
 ) -> Result<Option<super::SessionRecord>> {
     Ok(
@@ -34,10 +34,9 @@ pub(super) fn read_codex(
 pub(super) fn read_codex_source(
     home: &Utf8Path,
     workspace: &Utf8Path,
-    needle: &Utf8Path,
+    needle: Opening<'_>,
     created_at: DateTime<Utc>,
 ) -> Result<Option<(Utf8PathBuf, Vec<CodexLine>)>> {
-    let opening = Opening::Path(needle);
     find_rollout(home, created_at, |path| {
         // Stop at an unrelated opening. Keep the matched prefix and consume
         // the same stream even if the provider replaces the path.
@@ -45,7 +44,7 @@ pub(super) fn read_codex_source(
         let mut stream = transcript_stream(path, &file)?;
         let mut prefix = Vec::new();
         let context = || format!("read {path}");
-        if !codex_matches(&mut stream, workspace, opening, Some(&mut prefix))
+        if !codex_matches(&mut stream, workspace, needle, Some(&mut prefix))
             .with_context(context)?
         {
             return Ok(None);
@@ -242,6 +241,9 @@ pub(super) fn codex_matches(
                     return Ok(cwd_matches
                         && match needle {
                             Opening::Brief(brief) => text.trim_end_matches('\n') == brief,
+                            Opening::Generation(id) => {
+                                super::transcript::matches_generation(&text, id)
+                            }
                             Opening::Path(path) => {
                                 text.contains(path.as_str())
                                     || text.contains(&escape_controls(path.as_str()))

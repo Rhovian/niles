@@ -1,9 +1,9 @@
 use super::Identity;
 use super::cursor::{cursor_path, read_cursor, write_cursor};
+use crate::worker::meta::Generation;
 use crate::{store, wake, worker};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
@@ -25,10 +25,10 @@ impl Batch {
         store::read_optional_json(&Self::path(workspace)?)
     }
 
-    pub(crate) fn published_end(&self, id: &str, created_at: DateTime<Utc>) -> u64 {
+    pub(crate) fn published_end(&self, id: &str, generation: Generation) -> u64 {
         self.receipts
             .iter()
-            .find(|receipt| receipt.id == id && receipt.created_at == created_at)
+            .find(|receipt| receipt.id == id && receipt.generation == generation)
             .map_or(0, |receipt| receipt.end)
     }
 
@@ -61,7 +61,7 @@ impl Batch {
 #[derive(Deserialize, Serialize)]
 pub(super) struct Receipt {
     pub(super) id: String,
-    pub(super) created_at: DateTime<Utc>,
+    pub(super) generation: Generation,
     pub(super) identity: Identity,
     pub(super) end: u64,
     pub(super) reset_from: Option<u64>,
@@ -93,7 +93,7 @@ impl Receipt {
             }
         }
         if worker::meta::read_meta_if_exists(&dir)?
-            .is_none_or(|meta| meta.created_at != self.created_at)
+            .is_none_or(|meta| meta.generation() != self.generation)
         {
             return Ok(());
         }

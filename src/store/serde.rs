@@ -6,12 +6,18 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub(crate) fn read_optional_json<T: DeserializeOwned>(path: &Utf8Path) -> Result<Option<T>> {
+    Ok(read_optional_json_with_source(path)?.map(|(value, _)| value))
+}
+
+pub(crate) fn read_optional_json_with_source<T: DeserializeOwned>(
+    path: &Utf8Path,
+) -> Result<Option<(T, String)>> {
     let Some(body) = read_optional_string(path)? else {
         return Ok(None);
     };
     serde_json::from_str(&body)
         .with_context(|| format!("failed to parse {path}"))
-        .map(Some)
+        .map(|value| Some((value, body)))
 }
 
 pub(crate) fn write_json<T: Serialize + ?Sized>(path: &Utf8Path, value: &T) -> Result<()> {

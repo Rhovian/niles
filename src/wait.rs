@@ -3,12 +3,12 @@
 //! Worker cursor locks serialize acknowledgement with `send`.
 
 use crate::duration::parse_duration;
-use crate::util;
 use crate::wake::{self, WakeKind};
 use crate::watch::Checkin;
+use crate::worker::meta::Generation;
+use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Metadata};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -33,6 +33,7 @@ const MAX_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const MAX_LINE_BYTES: usize = 4096;
 
 struct Target {
+    generation: Generation,
     id: String,
     dir: Utf8PathBuf,
     status: Utf8PathBuf,
@@ -57,9 +58,10 @@ struct Report {
 }
 
 impl Target {
-    fn new(id: String, dir: Utf8PathBuf) -> Self {
+    fn new(id: String, dir: Utf8PathBuf, generation: Generation) -> Self {
         let status = wake::status_log_path(&dir);
         Self {
+            generation,
             id,
             dir,
             status,
@@ -173,14 +175,14 @@ impl Target {
 pub(crate) fn prepare_send<T>(
     id: &str,
     dir: &Utf8Path,
-    created_at: DateTime<Utc>,
+    generation: Generation,
     mut skipped: impl FnMut(&str) -> Result<()>,
     connect: impl Fn() -> Result<T>,
 ) -> Result<(fs::File, T)> {
-    let mut target = Target::new(id.to_owned(), dir.to_owned());
+    let mut target = Target::new(id.to_owned(), dir.to_owned(), generation);
     let path = cursor_path(dir);
     loop {
-        let assignment = Checkin::lock_current(dir, Some(created_at))?
+        let assignment = Checkin::lock_current(dir, Some(generation))?
             .with_context(|| format!("worker {id} changed before send"))?;
         let mut lines = Vec::new();
         // Ack skips busy cursors. Every scan must release its cursor before
@@ -205,7 +207,7 @@ pub(crate) fn prepare_send<T>(
             let harness = connect()?;
             let mut file = match cursor {
                 Some(file) => file,
-                None => cursor::open_lock_file(&path)?,
+                None => store::open_lock_file(&path)?,
             };
             write_cursor(&mut file, &path, target.scanned)?;
             Ok(Some(harness))

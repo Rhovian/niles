@@ -189,10 +189,10 @@ impl Drop for TestEnv {
 
 pub fn niles_bare(cwd: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_niles"));
+    command.current_dir(cwd).env("HOME", home);
     command
-        .current_dir(cwd)
-        .env("HOME", home)
         .env_remove("NILES_AGENT_DIR")
+        .env_remove("NILES_AGENT_GENERATION")
         .env_remove("NILES_BACKEND")
         .env_remove("HERDR_SOCKET_PATH")
         .env_remove("HERDR_PANE_ID")
@@ -478,16 +478,6 @@ pub fn state_dir_at(home: &Path, workspace: &Path) -> PathBuf {
 
 pub fn setup_manifest_body() -> &'static str {
     include_str!("../../src/test_support/manifest.yaml")
-}
-
-pub fn reserve_project(home: &Path, workspace: &Path) -> fs::File {
-    use sha2::{Digest, Sha256};
-    let root = home.join(".niles/locks");
-    fs::create_dir_all(&root).unwrap();
-    let key = serde_json::to_vec(&serde_json::json!({"Project": workspace})).unwrap();
-    let file = fs::File::create(root.join(hex::encode(Sha256::digest(key)))).unwrap();
-    file.lock().unwrap();
-    file
 }
 
 include!("../../src/test_support/assertions.rs");

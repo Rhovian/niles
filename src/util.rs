@@ -161,11 +161,11 @@ pub(crate) fn read_optional_string(path: &Utf8Path) -> Result<Option<String>> {
     }
 }
 
-/// The directories in `dir` whose names `parse` reads a timestamp from.
-pub(crate) fn dated_directories(
+/// Select dated directories by name before fetching their metadata.
+pub(crate) fn dated_directories<T>(
     dir: &Utf8Path,
-    parse: fn(&str) -> Option<DateTime<Utc>>,
-) -> Result<Vec<(DateTime<Utc>, Utf8PathBuf)>> {
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Vec<(T, Utf8PathBuf)>> {
     let mut directories = Vec::new();
     for path in read_dir_utf8_paths(dir)? {
         let name = path.file_name().context("metadata entry has no name")?;

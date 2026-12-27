@@ -41,7 +41,7 @@ pub(crate) fn collect_for(allows: impl Fn(&str) -> bool) -> Result<Vec<Session>>
     Ok(sessions)
 }
 
-// race accepted: close/supersede can move a session between these reads. Like the local panel,
+// A worker close can move a session between these reads. Like the local panel,
 // one snapshot can miss or double-count it; refreshing replaces that cached snapshot.
 fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>> {
     let make_session =
@@ -64,7 +64,10 @@ fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>
                 target,
             })
         };
-    let lead = session::latest_lead(&entry.path)?;
+    let session::History {
+        current: lead,
+        past,
+    } = session::history(&entry.path)?;
     let lead_server = if let Some(meta) = lead.as_ref().filter(|meta| meta.lead_pane.is_some()) {
         let owner = entry.live_owner().and_then(|owner| {
             owner
@@ -110,14 +113,14 @@ fn project(entry: &registry::Entry, since: DateTime<Utc>) -> Result<Vec<Session>
     });
     let closed = usage::closed_workers(&entry.path, since)?
         .into_iter()
-        .chain(usage::superseded_leads(&entry.path, since)?)
+        .chain(usage::historical_leads(past, since)?)
         .map(|closed| {
             make_session(
                 closed.id,
                 closed.entry,
                 &closed.agent,
                 closed.created_at,
-                (Some(closed.closed_at), closed.buckets, None),
+                (closed.closed_at, closed.buckets, None),
             )
         });
     open.chain(closed).collect()
@@ -136,10 +139,7 @@ mod tests {
     #[test]
     fn exports_latest_archived_and_superseded_usage_without_transcript_text() {
         let root = test_support::temp_test_path("telemetry-export");
-        let entry = registry::Entry {
-            name: registry::ProjectName::parse("demo").unwrap(),
-            path: root.clone(),
-        };
+        let entry = registry::Entry::fixture("demo", root.clone());
         fs::create_dir_all(&root).unwrap();
         let state = paths::project_dir(&root).unwrap();
         let transcript = root.join("transcript");
@@ -153,9 +153,8 @@ mod tests {
             ),
         );
 
-        for started in ["2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"] {
-            lead(&root, started, link.clone());
-        }
+        let older = lead(&root, "2026-10-01T00:00:00Z", None, link.clone());
+        let latest = lead(&root, "2026-10-02T00:00:00Z", None, link.clone());
         let live = state.join("worker/impl/pi");
         let closed = archive(
             &root,
@@ -175,15 +174,13 @@ mod tests {
             Some(link),
         );
         let since = "2026-09-30T00:00:00Z".parse().unwrap();
+        let active = fs::File::open(&older).unwrap();
+        active.try_lock().unwrap();
         let sessions = project(&entry, since).unwrap();
+        assert!(!older.join("usage.json").exists());
+        drop(active);
         assert_eq!(sessions.len(), 3);
-        assert_eq!(
-            sessions
-                .iter()
-                .filter(|session| session.closed_at.is_some())
-                .count(),
-            2
-        );
+        assert!(sessions.iter().all(|s| s.entry == s.closed_at.is_none()));
         let tokens = |s: &Session| s.buckets.iter().map(|(_, n)| n).sum::<u64>();
         let total = fixtures::pi().total_tokens().unwrap();
         for session in &sessions {
@@ -195,8 +192,12 @@ mod tests {
         fs::remove_dir_all(closed.join("pi")).unwrap();
         let clipped = project(&entry, "2026-10-01T12:00:00Z".parse().unwrap()).unwrap();
         assert_eq!(clipped.iter().map(tokens).collect::<Vec<_>>(), [140; 3]);
+        assert!(older.join("usage.json").is_file());
         let recent = project(&entry, "2026-10-02T12:00:00Z".parse().unwrap()).unwrap();
-        assert_eq!(recent.len(), 2);
+        assert_eq!(
+            recent.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            [latest.file_name().unwrap(), "impl"]
+        );
         assert!(
             recent
                 .iter()
@@ -228,14 +229,7 @@ mod tests {
         );
         assert!(!wire.to_string().contains("private prompt"));
         assert!(!wire.to_string().contains(root.as_str()));
-        atomic_write(
-            state
-                .join("sessions")
-                .join(&sessions.first().unwrap().id)
-                .join("session.json"),
-            "bad",
-        )
-        .unwrap();
+        atomic_write(latest.join("session.json"), "bad").unwrap();
         assert!(project(&entry, since).is_err());
         test_support::remove_workspace(&root).unwrap();
     }

@@ -3,16 +3,74 @@ use crate::mux::{self, WindowTarget};
 use crate::skills::SkillName;
 use crate::store;
 use crate::telemetry::SessionLink;
-use crate::util::utf8_path;
+use crate::util::{open_regular_file, utf8_path};
 use crate::workspace_manifest::Gates;
 use crate::workspace_manifest::setup::Setup;
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use std::env;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::{env, io};
+use uuid::Uuid;
+
+/// Only pre-UUID state and outstanding receipts use the weaker timestamp identity.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Generation {
+    Launch(Uuid),
+    Legacy(DateTime<Utc>),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum LaunchPhase {
+    Published,
+    Active,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(super) struct LaunchIdentity {
+    pub(super) generation: Uuid,
+    pub(super) phase: LaunchPhase,
+}
+
+// serde 1.0.229 private/de.rs FlatMapDeserializer probes flattened Options
+// by discarding deserialization errors. Only two absent fields mean legacy.
+fn launch_identity<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LaunchIdentity>, D::Error> {
+    use serde::de::Error as _;
+    #[derive(Deserialize)]
+    struct Fields {
+        generation: Option<Uuid>,
+        phase: Option<LaunchPhase>,
+    }
+    let fields = Fields::deserialize(deserializer)?;
+    match (fields.generation, fields.phase) {
+        (Some(generation), Some(phase)) => Ok(Some(LaunchIdentity { generation, phase })),
+        (None, None) => Ok(None),
+        _ => Err(D::Error::custom("incomplete worker launch identity")),
+    }
+}
 
 const REPORT_FILE: &str = "report.md";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WorkerTree {
+    Managed(Utf8PathBuf),
+    // Legacy workers stored only a path and cannot authorize retirement.
+    #[serde(untagged)]
+    External(Utf8PathBuf),
+}
+
+impl WorkerTree {
+    pub(super) fn path(&self) -> &Utf8Path {
+        match self {
+            Self::Managed(path) | Self::External(path) => path,
+        }
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct WorkerMeta {
@@ -35,12 +93,14 @@ pub(crate) struct WorkerMeta {
     pub(super) effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) task_label: Option<String>,
+    #[serde(flatten, deserialize_with = "launch_identity")]
+    pub(super) identity: Option<LaunchIdentity>,
     pub(crate) created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) starting_until: Option<DateTime<Utc>>,
     pub(super) project: Utf8PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) tree: Option<Utf8PathBuf>,
+    pub(super) tree: Option<WorkerTree>,
     pub(crate) window: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) mux_socket: Option<String>,
@@ -51,6 +111,15 @@ pub(crate) struct WorkerMeta {
 }
 
 impl WorkerMeta {
+    pub(crate) fn generation(&self) -> Generation {
+        self.launch_id()
+            .map_or(Generation::Legacy(self.created_at), Generation::Launch)
+    }
+
+    pub(super) fn launch_id(&self) -> Option<Uuid> {
+        self.identity.map(|identity| identity.generation)
+    }
+
     pub(super) fn local_window(&self) -> Result<WindowTarget> {
         self.check_local_socket()?;
         WindowTarget::parse(&self.window)
@@ -66,7 +135,7 @@ impl WorkerMeta {
 
     pub(super) fn agent_dir(&self) -> &Utf8Path {
         match &self.tree {
-            Some(tree) => tree,
+            Some(tree) => tree.path(),
             None => &self.project,
         }
     }
@@ -85,12 +154,51 @@ pub(super) fn read_meta(worker_dir: &Utf8Path) -> Result<WorkerMeta> {
 }
 
 pub(crate) fn read_meta_if_exists(worker_dir: &Utf8Path) -> Result<Option<WorkerMeta>> {
-    let path = meta_path(worker_dir);
-    store::read_optional_json(&path)
+    read_slot(worker_dir).with_context(|| {
+        if !in_worker()
+            && let Some(id) = worker_dir.file_name()
+            && super::validate_id(id).is_ok()
+        {
+            let separator = if id.starts_with('-') { "-- " } else { "" };
+            format!("to isolate unreadable metadata without stopping the worker, run `niles quarantine {separator}{id}`")
+        } else {
+            format!("unreadable worker metadata at {worker_dir}")
+        }
+    })
 }
 
-pub(crate) fn is_current(dir: &Utf8Path, generation: Option<DateTime<Utc>>) -> Result<bool> {
-    Ok(read_meta_if_exists(dir)?.is_some_and(|meta| Some(meta.created_at) == generation))
+pub(super) fn read_slot(worker_dir: &Utf8Path) -> Result<Option<WorkerMeta>> {
+    let Some(meta) = read_record(worker_dir)? else {
+        return Ok(None);
+    };
+    super::validate_id(&meta.id)?;
+    ensure!(
+        store::workers_dir(&meta.project)?.join(&meta.id) == worker_dir,
+        "worker metadata ownership mismatch at {worker_dir}"
+    );
+    Ok(Some(meta))
+}
+
+pub(super) fn read_record(worker_dir: &Utf8Path) -> Result<Option<WorkerMeta>> {
+    let path = meta_path(worker_dir);
+    let file = match open_regular_file(&path) {
+        Ok(file) => file,
+        Err(err)
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    let meta: WorkerMeta = serde_json::from_reader(io::BufReader::new(file))
+        .with_context(|| format!("failed to parse {path}"))?;
+    Ok(Some(meta))
+}
+
+pub(crate) fn is_current(dir: &Utf8Path, generation: Option<Generation>) -> Result<bool> {
+    Ok(read_meta_if_exists(dir)?.is_some_and(|meta| Some(meta.generation()) == generation))
 }
 
 pub(super) fn meta_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
@@ -99,6 +207,11 @@ pub(super) fn meta_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
 
 pub(super) fn report_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
     worker_dir.join(REPORT_FILE)
+}
+
+// Even a damaged or missing slot must leave its caller in the worker role.
+pub(super) fn in_worker() -> bool {
+    env::var_os("NILES_AGENT_DIR").is_some()
 }
 
 pub(super) fn worker_dir_from_env() -> Result<Utf8PathBuf> {

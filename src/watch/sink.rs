@@ -142,7 +142,6 @@ mod tests {
     use super::*;
     use crate::store::{self, atomic_write};
     use crate::test_support::{at, remove_workspace, write_worker_meta};
-    use crate::wait::cursor::open_lock_file;
     use crate::watch::tests::{scope, workspace, write_starting_worker};
     use serde_json::{Map, Value, json};
     use std::fs::TryLockError;
@@ -154,7 +153,7 @@ mod tests {
             write_starting_worker(&root, &format!("job-{i}"), "done: result\n", at(0));
         }
         let workers = store::workers_dir(&root)?;
-        let gate = open_lock_file(&workers.join("wait.lock"))?;
+        let gate = store::open_lock_file(&workers.join("wait.lock"))?;
         let submit = |text: String| {
             assert_eq!(text.matches("reported (done)").count(), 64);
             assert!(matches!(

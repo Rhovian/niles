@@ -146,14 +146,15 @@ fn metadata_rounds_are_parsed_and_metadata_errors_do_not_disable_staging() {
     let worker = Worker::new(Some(1), &["reviewer"]);
     worker.report();
     let path = worker.dir.join("meta.json");
-    let mut meta = read_json(&path);
+    let original = fs::read(&path).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    for (field, value) in [("generation", id.as_str()), ("phase", "active")] {
+        edit_json(&path, |meta| meta[field] = value.into());
+        worker.fails("done", "incomplete worker launch identity");
+        atomic_write(&path, &original).unwrap();
+    }
     for value in [0, 11] {
-        meta.get_mut("gates")
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .insert("rounds".into(), value.into());
-        atomic_write(&path, meta.to_string()).unwrap();
+        edit_json(&path, |meta| meta["gates"]["rounds"] = value.into());
         worker.fails("stage", "gates.rounds must be 1..=10");
         worker.fails("done", "gates.rounds must be 1..=10");
     }

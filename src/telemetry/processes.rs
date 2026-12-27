@@ -1,4 +1,4 @@
-use crate::mux::{Backend, Target};
+use crate::mux::{Backend, PaneState, Target};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -13,7 +13,11 @@ pub(crate) fn process_activity(
     since: Option<DateTime<Utc>>,
     worker_launcher: Option<&Utf8Path>,
 ) -> Result<Option<bool>> {
-    let alive = server.pane_alive(target)?;
+    let alive = match server.pane_state(target)? {
+        PaneState::Live => Some(true),
+        PaneState::Exited | PaneState::Missing => Some(false),
+        PaneState::Unknown => None,
+    };
     let Some(since) = since.filter(|_| alive == Some(true)) else {
         return Ok(alive);
     };

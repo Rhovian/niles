@@ -114,6 +114,11 @@ fn codex_first_user_and_last_total() {
     );
     let lines = parse_lines::<CodexLine>(&body).unwrap();
     assert!(codex_matches(body.as_bytes(), workspace, needle, None).unwrap());
+    let id = uuid::Uuid::new_v4();
+    let launch = transcript::Opening::Generation(id);
+    let current = body.replace("report_file:", &format!("generation: {id}\\nreport_file:"));
+    assert!(codex_matches(current.as_bytes(), workspace, launch, None).unwrap());
+    assert!(!codex_matches(body.as_bytes(), workspace, launch, None).unwrap());
     assert_eq!(codex_usage(&lines).unwrap().unwrap().input_tokens, 6);
     for body in [
         count(2, 0),

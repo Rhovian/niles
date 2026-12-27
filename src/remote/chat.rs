@@ -116,6 +116,7 @@ pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Opt
             id: format!("{project}:target:{selection}"),
         },
         transcript: TranscriptSource {
+            generation: None,
             link: None,
             needle: entry.path.clone(),
             workspace: entry.path,
@@ -207,6 +208,7 @@ impl Chat {
         Ok(Self {
             destination: Destination::from(&session),
             transcript: TranscriptSource {
+                generation: None,
                 link: record.meta.session_link.clone(),
                 workspace: record.meta.workspace.clone(),
                 needle: record

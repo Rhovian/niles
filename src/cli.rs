@@ -144,10 +144,12 @@ pub enum CommandName {
     Compat { families: Vec<String> },
     /// Remove dated metadata and worktree trash across registered projects (preview unless --apply)
     Prune {
-        /// Minimum metadata age in days.
+        /// Minimum days since worker archive, confirmed lead end or abandoned start.
+        /// Unknown lead ends require confirmed inactivity for at least max(DAYS, 90) days.
         #[arg(long, default_value_t = 14, value_name = "DAYS")]
         older_than: u32,
-        /// Delete the listed paths.
+        /// Delete eligible paths and save or reset lead inactivity observations.
+        /// Without this flag, preview only.
         #[arg(long)]
         apply: bool,
     },
@@ -169,6 +171,12 @@ pub enum CommandName {
     /// works after.
     #[command(verbatim_doc_comment)]
     Close(Close),
+    /// Isolate one unreadable worker and reserve its ID without stopping it.
+    ///
+    /// Run from a lead or operator shell. Quarantine preserves the complete
+    /// directory outside ordinary prune. The terminal, process and checkout
+    /// may still exist. Use a different ID for new work.
+    Quarantine(Target),
     /// Append a decision to the current start session log.
     Log {
         /// Worker id, or `-` for a session-wide decision.

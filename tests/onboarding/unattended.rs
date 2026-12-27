@@ -159,24 +159,28 @@ fn explicit_setup_respects_registration_by_name_and_directory() {
 }
 
 #[test]
-fn explicit_setup_refuses_manifest_created_during_skill_fetch() {
-    let env = environment();
-    fetch_fixture(&env, "solo");
-    let git = env.bin.join("git");
-    let original = fs::read_to_string(&git).unwrap();
-    let hook = "cp \"$NILES_TEST_WINNER\" \"$NILES_TEST_MANIFEST\"";
-    let script = original.replacen('\n', &format!("\n{hook}\n"), 1);
-    write_executable(&git, &script);
-    fs::create_dir_all(manifest(&env).parent().unwrap()).unwrap();
-    let winner = env.root.join("winner.yaml");
-    atomic_write(&winner, setup_manifest_body()).unwrap();
-    let output = env
-        .niles(&env.root, &args())
-        .env("NILES_TEST_WINNER", winner)
-        .env("NILES_TEST_MANIFEST", manifest(&env))
-        .output()
-        .unwrap();
-    assert_failure_contains("concurrent manifest", &output, "manifest already exists");
+fn explicit_setup_refuses_concurrent_changes_during_skill_fetch() {
+    let publish = r#"cp "$HOME/winner.yaml" "$MANIFEST""#;
+    let replace = r#"ln -sfn "$PROJECT" "$HOME/.niles/projects/installed""#;
+    for (hook, message) in [
+        (publish, "manifest already exists"),
+        (replace, "registration changed"),
+    ] {
+        let env = environment();
+        register_project(&env, "installed", &env.root);
+        fetch_fixture(&env, "solo");
+        let git = env.bin.join("git");
+        let original = fs::read_to_string(&git).unwrap();
+        let script = original.replacen("checkout)", &format!("checkout) {hook} || exit 1;"), 1);
+        write_executable(&git, &script);
+        fs::create_dir_all(manifest(&env).parent().unwrap()).unwrap();
+        atomic_write(env.home.join("winner.yaml"), setup_manifest_body()).unwrap();
+        let mut setup = env.niles(&env.root, &args());
+        setup.env("PROJECT", &env.root);
+        setup.env("MANIFEST", manifest(&env));
+        assert_failure_contains("concurrent setup", &setup.output().unwrap(), message);
+        assert!(!env.tmux_log.exists() || !env.tmux_log().contains("new-session"));
+    }
 }
 
 #[test]

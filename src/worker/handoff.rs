@@ -1,6 +1,6 @@
 use super::{meta, validate_id};
 use crate::store::{self, Lock, Scope};
-use crate::telemetry::transcript::{History, Opening, TranscriptReader};
+use crate::telemetry::transcript::{self, History, Opening, TranscriptReader};
 use crate::{agents, util};
 use anyhow::{Context, Result, ensure};
 use camino::Utf8Path;
@@ -15,11 +15,9 @@ pub(super) fn prepare(
     let source = Scope::Worker(project, id).reserve()?;
     let dir = store::worker_location(project, id)?
         .with_context(|| format!("unknown worker id '{id}'"))?;
-    ensure!(dir.symlink_metadata()?.is_dir(), "invalid worker directory");
-    let meta: meta::WorkerMeta =
-        serde_json::from_reader(util::open_regular_file(&meta::meta_path(&dir))?)?;
+    let meta = meta::read_meta(&dir)?;
     ensure!(
-        meta.id == id && meta.project == project && meta.brief == dir.join("brief.md"),
+        meta.brief == dir.join("brief.md"),
         "source metadata does not match this workspace and worker"
     );
     let (family, _) = agents::recorded_model(&meta.agent)?;
@@ -42,7 +40,10 @@ pub(super) fn prepare(
         util::escape_controls(meta::report_path(&dir).as_str())
     );
     ensure!(
-        header.lines().any(|line| line == report),
+        header.lines().any(|line| line == report)
+            && meta
+                .launch_id()
+                .is_none_or(|id| transcript::matches_generation(header, id)),
         "source brief does not match this worker"
     );
     link.check_worker(&dir, header)?;

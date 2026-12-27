@@ -53,6 +53,7 @@ fn a_replacement_worker_is_new_even_without_an_empty_tick() {
     let (root, mut memory) = one_worker("replaced", None);
     memory.reports_only = true;
     let mut sink = RecordingSink::default();
+    test_support::replace_generation(&worker_dir(&root, "impl"), "active");
     append_log(&root, "impl", DONE);
     tick(&root, at(1000), &mut memory, &mut sink, &running()).unwrap();
     let dir = worker_dir(&root, "impl");
@@ -64,7 +65,8 @@ fn a_replacement_worker_is_new_even_without_an_empty_tick() {
         if gap {
             tick(&root, at(1001), &mut memory, &mut sink, &running()).unwrap();
         }
-        write_starting_worker(&root, "impl", WINDOW, at(1001));
+        write_worker(&root, "impl", WINDOW);
+        test_support::replace_generation(&dir, "active");
         if !gap {
             fresh.write(&dir).unwrap();
             wait::check_exit(&root, exiting.first_mut().unwrap()).unwrap();
@@ -160,7 +162,7 @@ fn reports_that_accumulate_behind_a_composer_draft_land_in_one_line() {
 #[test]
 fn workspace_wait_suppresses_all_reports_but_due_checkins_still_land() {
     let root = workspace("wait-batch");
-    for id in ["a", "b", "c", "d"] {
+    for id in ["a", "b", "c", "d", "pending"] {
         write_worker(&root, id, WINDOW);
     }
     let mut memory = WatchMemory::at_start(&worker_snapshot(&root).unwrap());
@@ -169,6 +171,10 @@ fn workspace_wait_suppresses_all_reports_but_due_checkins_still_land() {
     }
     let checkin = due_checkin();
     checkin.write(&worker_dir(&root, "c")).unwrap();
+    let pending = worker_dir(&root, "pending");
+    test_support::replace_generation(&pending, "published");
+    // Observe the cursor claim without contacting a live multiplexer.
+    let _resume = cursor::lock_exclusive(&cursor::resume_lock_path(&pending)).unwrap();
     let wait = fs::File::create(store::workers_dir(&root).unwrap().join("wait.running")).unwrap();
     wait.lock_shared().unwrap();
     append_log(&root, "d", "blocked: click OK\n");
@@ -178,6 +184,7 @@ fn workspace_wait_suppresses_all_reports_but_due_checkins_still_land() {
     };
     tick(&root, at(1_300), &mut memory, &mut sink, &running()).unwrap();
     assert_eq!(sink.sent, ["niles: no report from c — check workers"]);
+    assert!(!cursor::cursor_path(&pending).exists());
     // Model a concurrent fork retaining the same open file description until exec.
     let inherited = wait.try_clone().unwrap();
     // flock(2): dup/fork share a lock; closing one descriptor need not release it.
@@ -191,6 +198,7 @@ fn workspace_wait_suppresses_all_reports_but_due_checkins_still_land() {
             "niles: a reported (done), b reported (done), d reported (blocked) — check workers"
         ]
     );
+    assert!(cursor::cursor_path(&pending).exists());
     drop(inherited);
     test_support::remove_workspace(&root).unwrap();
 }

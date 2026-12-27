@@ -1,3 +1,4 @@
+use super::meta::LaunchPhase;
 use super::snapshot::{WorkerSnapshot, worker_snapshot};
 use crate::commands::Output;
 use crate::mux::TargetState;
@@ -22,7 +23,7 @@ pub fn workers(output: &mut Output<'_>) -> Result<WorkersOutput> {
         if let Some(error) = &worker.read_error {
             writeln!(
                 output.err,
-                "worker {} metadata is unreadable; remove its directory to recover: {error}",
+                "worker {} metadata is unreadable: {error}",
                 worker.id
             )?;
         }
@@ -49,6 +50,8 @@ pub(crate) struct WorkersOutput {
 #[derive(Serialize)]
 struct WorkerOutput {
     id: String,
+    generation: Option<uuid::Uuid>,
+    phase: Phase,
     skill: Option<SkillName>,
     agent: Option<String>,
     tree: Option<Utf8PathBuf>,
@@ -62,6 +65,16 @@ struct WorkerOutput {
     error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Legacy,
+    Unreadable,
+    Exited,
+    #[serde(untagged)]
+    Launch(LaunchPhase),
+}
+
 impl WorkerOutput {
     fn read(worker: &WorkerSnapshot) -> Result<Self> {
         let meta = worker.meta.as_ref();
@@ -70,9 +83,14 @@ impl WorkerOutput {
             Some(_) => Some(WakeState::Clear),
             None => None,
         };
-        let checkin = watch::Checkin::read(&worker.worker_dir)?.map(|checkin| CheckinOutput {
-            deadline: checkin.deadline,
-        });
+        // A corrupt sidecar must not obscure a metadata failure or imply ownership.
+        let checkin = meta
+            .map(|_| watch::Checkin::read(&worker.worker_dir))
+            .transpose()?
+            .flatten()
+            .map(|checkin| CheckinOutput {
+                deadline: checkin.deadline,
+            });
 
         let (state, error) = match meta {
             None => (None, worker.read_error.clone()),
@@ -81,11 +99,22 @@ impl WorkerOutput {
                 Err(err) => (None, Some(format!("failed to read activity: {err:#}"))),
             },
         };
+        let phase = match meta {
+            None => Phase::Unreadable,
+            Some(_) if worker.exited => Phase::Exited,
+            Some(meta) => meta
+                .identity
+                .map_or(Phase::Legacy, |identity| Phase::Launch(identity.phase)),
+        };
         Ok(Self {
             id: worker.id.clone(),
+            generation: meta.and_then(|meta| meta.launch_id()),
+            phase,
             skill: meta.map(|meta| meta.skill.clone()),
             agent: meta.map(|meta| meta.agent.clone()),
-            tree: meta.and_then(|meta| meta.tree.clone()),
+            tree: meta
+                .and_then(|meta| meta.tree.as_ref())
+                .map(|tree| tree.path().to_owned()),
             task_label: meta.and_then(|meta| meta.task_label.clone()),
             started_at: meta.map(|meta| meta.created_at),
             window: meta.map(super::resolve::window_state),

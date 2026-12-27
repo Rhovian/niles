@@ -34,6 +34,31 @@ tagged session and checks its creation time when the pane has no launch marker. 
 worker with several configured tmux sockets requires a unique live tag match. Socket
 fingerprints identify paths and rely on the operator to trust the server at each path.
 
+Niles publishes a lead by atomically writing `session.json` after launch preparation.
+The highest published session ID wins concurrent starts. Local usage and decision
+logs check the matching pane, socket and recorded launch marker. An older unmarked
+tmux record also requires the runner's directory lock. These checks rely on the local
+environment and state directory being trustworthy. A bare timestamp directory confers
+no identity. Ended records cannot establish live ownership.
+
+The foreground runner records `ended_at` on return. A Niles project stop also records
+the verified lead's end after the multiplexer confirms termination. External pane loss,
+crashes and legacy records can leave the end unknown. Historical usage uses observed
+starts and usage buckets for unknown ends and caches inactive transcripts. Before
+writing the brief, the runner locks a fresh session directory until completion.
+The lock prevents premature caching and excludes prune while the runner is active.
+
+Prune holds a shared directory lock through inspection and removal. Only a dated
+directory containing just a regular `lead.md` qualifies as an abandoned preparation.
+An unknown end requires an explicit exited state from the recorded pane on its
+configured socket. A missing pane or socket supplies no such evidence. Applied
+pruning saves the first positive observation in `inactive.json`, bound to the exact
+bytes of `session.json` by a digest. Deletion requires another positive check after the
+[retention window](../README.md#pruning-local-history). The observation never changes
+session history or Remote telemetry. This depends on reliable Unix file locking,
+the local clock, trusted multiplexer replies and private state. A same-user writer
+can forge observations and metadata.
+
 The home status bar counts agents and usage for its own socket. The project
 registry, explorer discovery, Remote, MCP, and project telemetry can span sockets.
 
@@ -81,6 +106,46 @@ What Niles launches:
 | Remote API | HTTPS browser and proxy traffic with OIDC bearer tokens | Each web listener verifies the signature, issuer and host audience and applies project grants. | Bearer replay, relay compromise and agent execution as the host user. See [Remote API](#remote-api). |
 | Remote MCP | HTTPS proxy requests with OIDC bearer tokens | Verifies issuer, audience and signature and applies per-project grants to every request. | Bearer replay and agent execution as the host user. See [Remote MCP](#remote-mcp). |
 | Remote PWA | Transcript text shown in the app | Sanitizes rendered Markdown, restricts scripts to the app origin, and keeps push payloads minimal. | No clickjacking protection. See [Remote PWA](#remote-pwa-frontend). |
+
+A worker name is a reusable slot. Spawn assigns one UUID to the brief, launcher and
+metadata. Atomic publication of `meta.json` makes the worker visible. Earlier leftovers
+are ignored by list, wait, watch and close and moved aside on reuse. A published
+launch owns the slot even if startup is interrupted. Spawn holds the wake cursor
+through launch and records `active` on confirmation. After interruption, wait and
+watch can probe the published target and report an unreported disappearance.
+A launcher exit writes `closed` to its pinned log. The worker stays visible and
+closeable until archival. Activity and pane observations are separate from launch phase.
+
+List flags unreadable metadata without attributing sidecars to an unknown owner.
+Watch skips those records silently. Close refuses the affected worker.
+One unreadable worker record causes `niles wait` to fail for the entire workspace.
+The failed poll leaves other workers’ pending reports undelivered and unconsumed.
+An explicit `--ack` for a previous batch is processed before polling.
+Legacy records have no UUID. Timestamp and path comparisons can miss reuse.
+New launches export `NILES_AGENT_GENERATION` so status can reject stale writers.
+Stage pins each gate log under the check-in lock, releases it before running the
+gate and rechecks ownership before recording results. Manual submissions without
+that variable and direct same-user file writes remain possible.
+
+Worker reservations lock the exact ID and its ASCII lowercase spelling.
+Named access requires the exact directory
+spelling and rejects symlinks. All case variants of `archive` are reserved.
+Close prepares a bounded archive name before teardown. Long IDs use a digest,
+and a per-slot sequence orders archives across equal times and clock rollback.
+Legacy archive suffixes confer no launch identity.
+
+Only an explicit `niles quarantine <id>` isolates an unreadable worker. When
+`NILES_AGENT_DIR` is set, Niles omits the recovery hint and refuses quarantine.
+This prevents accidental self-quarantine. A same-user process can change its
+environment. Niles holds the project, slot, check-in and wait locks while it
+rechecks the record. A single rename moves the complete directory to
+`~/.niles/state/<workspace key>/@worker-quarantine/<id>` outside worker discovery,
+ordinary pruning and the project state removed during deregistration.
+The directory itself blocks spawning that ID or an ASCII case alias.
+Quarantine trusts the local slot path and never acts on a terminal, process or
+checkout named by damaged metadata. The process may still be running. Open file
+descriptors can still write to the moved files. Evidence is neither immutable
+nor safe to execute. Moving it away manually removes the reuse protection.
 
 `niles wait` advances wake cursors when the caller passes the batch token with `--ack`.
 The latest batch is saved in workspace state, so a later CLI process can acknowledge it.
@@ -144,7 +209,8 @@ results can affect suggestions and estimates. Launch permission still requires t
 manifest tier spec. Usage counters and transcripts stay local to the existing telemetry path.
 
 Worker launch, replacement and close reserve IDs outside movable worker directories. Shared project
-reservations exclude deregistration; joining through metadata publication and retirement share tree
+reservations exclude deregistration. Native sends share the worker reservation until submission,
+excluding worker mutation. Joining through metadata publication and retirement share tree
 reservations. Busy lifecycle operations fail. Pane delivery waits for the socket and pane reservation,
 then retains it through submit acknowledgement. Trust detection holds the check-in lock through its
 baseline update. State publishers stage unique files beside their destinations before atomic publication;
@@ -175,24 +241,42 @@ Existing state is not carried over on upgrade; Niles does not migrate or look up
 
 ### Worktree retirement
 
-After closing the last window using a managed worktree, Niles checks for local changes and
-unpushed commits under the tree lock. It renames eligible trees into the managed root's
-`.trash` directory and removes the checkout's Git registration before starting background
-deletion. `niles prune` previews leftover trash for registered projects. `--apply` deletes
-those entries regardless of metadata age.
+Only workers spawned with `--worktree` can initiate retirement. Explicit `--tree` workers
+and legacy path-only records still count as users. Active checkouts have separate workspace
+and branch keys. After setup, Niles creates `niles-ready` in Git's per-worktree administrative
+directory. Git removes it with the registration. Join, retirement and deregistration require
+this file and Git registration on the expected branch at the canonical keyed path. Niles
+trusts the local Git metadata and checkout storage. Anyone able to edit them can forge
+these records.
+
+When the last managed user closes, Niles checks for other users, local changes and unpushed
+commits under the tree lock. It moves an eligible checkout to a hidden staging path and
+unregisters it with Git before publishing a UUID directory under the project's `retired/`.
+Background deletion can stop at any point after publication. `niles prune --apply` deletes
+remaining UUID directories regardless of contents or age, even before dropping a missing
+project's registration. Hidden staging paths, symlinks and legacy trash are excluded.
+See [manual recovery](configuration.md#recovering-worktrees).
 
 ### Project deregistration
 
+Registration takes the exclusive canonical project path reservation through the uniqueness
+check and link creation. The filesystem also enforces unique names. Prune and deregistration
+recheck the observed link target, device, inode and change time under reservation before
+cleanup. Removing a registration requires exclusive project access. These advisory locks
+coordinate cooperating clients. Same-user writers can bypass them or race a checked unlink.
+
 Choosing `deregister` in the explorer's project menu immediately deletes the project's
 `~/.niles/state/<workspace key>/@state/` folder (including archives and saved configuration)
-and managed worktrees, including uncommitted files. Niles rechecks the registry link and
-takes the project lock. It closes a session tagged with the project path on the selected
+and managed worktrees, including uncommitted files. Niles also reserves the project session
+and closes a session tagged with the project path on the selected
 backend. It deletes worker metadata even when a worker is live or its window was lost.
-Close workers first, including those running on other servers.
+Close workers first, including those running on other servers. Check for surviving
+processes from quarantined workers before deregistering. Their evidence directory
+is separate from the managed worktrees that deregistration removes.
 
 The original checkout, unrelated sessions and external worktrees are preserved. An error
-can leave some trees removed and the registration retained for retry. A missing checkout
-with remaining managed trees requires restoring the checkout before Git can remove them.
+can leave some trees removed and the registration retained for retry. If the project is missing,
+deregistration leaves its checkouts intact. Restore the project to inspect them with Git.
 
 ### Named setups
 
@@ -249,8 +333,9 @@ With only MCP configured, the web API is disabled.
 
 Remote navigation reports unreadable worker or current lead metadata individually, without paths.
 Its metadata-only reads exclude wait cursors and status logs and do not repeat diagnostics per poll.
-Push observation skips a corrupt lead; current-session, historical and telemetry lead reads remain
-strict. CLI wait, stop, usage and status retain their explicit failures and recovery diagnostics.
+Push observation skips a corrupt lead. An unreadable newest record fails current
+lookup and history. Older unreadable records supply no identity or pruning evidence
+and produce a diagnostic. CLI wait, stop, usage and status retain their explicit failures and recovery diagnostics.
 Fatal errors exit immediately, allowing the service manager to restart without waiting for blocking jobs.
 
 Tailscale Serve terminates tailnet HTTPS and forwards to Caddy on localhost. Caddy

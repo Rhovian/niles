@@ -2,7 +2,7 @@ use super::aggregate::dashboard;
 use super::collect::{Event, EventKind, Live, Project, Session, project};
 use super::*;
 use crate::agents::{ModelCatalogue, recorded_model, session_link};
-use crate::projects::registry::{Entry, ProjectName};
+use crate::projects::registry::Entry;
 use crate::telemetry::{Usage, fixtures};
 use crate::test_support::telemetry::{archive, lead, pi_link, write};
 use crate::test_support::{self, temp_test_path};
@@ -97,10 +97,7 @@ fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
 #[test]
 fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let root = temp_test_path("telemetry-collect");
-    let entry = Entry {
-        name: ProjectName::parse("demo").unwrap(),
-        path: root.join("demo"),
-    };
+    let entry = Entry::fixture("demo", root.join("demo"));
     let transcripts = root.join("transcripts");
     let closed = archive(
         &entry.path,
@@ -119,6 +116,7 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let superseded = lead(
         &entry.path,
         "2026-10-01T06:00:00Z",
+        Some("2026-10-01T13:00:00Z"),
         pi_link(&transcripts.join("lead1")),
     );
     write(
@@ -129,9 +127,11 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let latest = lead(
         &entry.path,
         "2026-10-01T15:00:00Z",
+        None,
         pi_link(&transcripts.join("lead2")),
     );
-    let since = utc("2026-09-20T00:00:00Z");
+    fs::create_dir(latest.with_file_name("20261001T070000000000000Z")).unwrap();
+    let since = utc("2026-10-01T12:00:00Z");
     let pi_total = fixtures::pi().total_tokens().unwrap();
 
     let expected = |live, worker| {
@@ -142,12 +142,17 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
         ]
     };
     let journal = closed.join("usage.jsonl");
-    let collect = || project(&entry, false, since, &ModelCatalogue::fixture()).unwrap();
+    let collect = |since| project(&entry, false, since, &ModelCatalogue::fixture()).unwrap();
     write(&journal, "malformed\n");
-    assert_eq!(totals(&collect()), expected(pi_total, 0));
+    assert_eq!(totals(&collect(since)), expected(pi_total, 0));
     write(&journal, ACP_USAGE);
-    let first = collect();
+    let first = collect(since);
     assert_eq!(totals(&first), expected(pi_total, 13));
+    let [lead, worker, _] = expected(pi_total, 13);
+    assert_eq!(
+        totals(&collect(utc("2026-10-01T14:00:00Z"))),
+        [lead, worker]
+    );
     assert!(first.sessions.iter().all(|session| session.live.is_none()));
     let mut events = first
         .events

@@ -19,6 +19,8 @@ fn each_watcher_disarms_and_nudges_only_its_own_worker_in_either_order() {
                 "herdr-job",
             ),
         ];
+        write_worker(&root, "broken", "");
+        atomic_write(worker_dir(&root, "broken").join("meta.json"), "{").unwrap();
         let armed = due_checkin();
         for (owner, id) in &leads {
             write_worker_in(
@@ -46,6 +48,7 @@ fn each_watcher_disarms_and_nudges_only_its_own_worker_in_either_order() {
                 assert_eq!(Checkin::read(&foreign).unwrap(), Some(armed));
             }
             scoped_tick(owner, at(1_061), &mut memory, &mut sink, &running()).unwrap();
+            assert!(!sink.notes.iter().any(|note| note.contains("broken")));
             assert_eq!(sink.attempts.len(), 1);
         }
         test_support::remove_workspace(&root).unwrap();

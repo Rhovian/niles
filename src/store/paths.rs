@@ -1,21 +1,24 @@
 use crate::util;
-use crate::wait::cursor;
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, TryLockError};
+use std::os::unix::fs::OpenOptionsExt;
 
 pub(crate) const WORKERS_DIR: &str = "worker";
 pub(crate) const ARCHIVE_DIR: &str = "archive";
 
-pub(crate) fn project_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
+pub(crate) fn project_key(workspace: &Utf8Path) -> Result<String> {
     if !workspace.is_absolute() {
         bail!("workspace path is not absolute: {workspace}");
     }
-    let home = util::home_dir()?;
-    Ok(home
+    Ok(hex::encode(Sha256::digest(workspace.as_str().as_bytes())))
+}
+
+pub(crate) fn project_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
+    Ok(util::home_dir()?
         .join(".niles/state")
-        .join(hex::encode(Sha256::digest(workspace.as_str().as_bytes())))
+        .join(project_key(workspace)?)
         .join("@state"))
 }
 
@@ -24,18 +27,17 @@ pub(crate) fn workers_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
 }
 
 pub(crate) fn archive_dir(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
-    Ok(workers_dir(workspace)?.join(ARCHIVE_DIR))
+    let path = workers_dir(workspace)?.join(ARCHIVE_DIR);
+    super::worker::check_directory(&path)?;
+    Ok(path)
 }
 
+// Serialized variant names and field order are the on-disk keys shared with older clients.
 #[derive(Debug, serde::Serialize)]
 pub(crate) enum Scope<'a> {
     Project(&'a Utf8Path),
     ProjectSession(&'a Utf8Path),
-    #[serde(rename = "Project")] // Deregistration excludes shared project reservations.
-    Deregister(&'a Utf8Path),
     Worker(&'a Utf8Path, &'a str),
-    #[serde(rename = "Worker")] // Native sends share the name until tmux confirms submission.
-    NativeSend(&'a Utf8Path, &'a str),
     Tree(&'a Utf8Path),
     Trash(&'a Utf8Path),
     Pane(&'a str),
@@ -44,27 +46,61 @@ pub(crate) enum Scope<'a> {
 
 pub(crate) struct Lock {
     _file: File,
+    _alias: Option<File>,
 }
 impl Scope<'_> {
     pub(crate) fn reserve(self) -> Result<Lock> {
+        match self {
+            Self::Pane(_) | Self::Trash(_) | Self::Manifest(_) => {
+                self.acquire(|file| file.lock().map_err(TryLockError::Error))
+            }
+            Self::Project(_) | Self::ProjectSession(_) | Self::Worker(..) | Self::Tree(_) => {
+                self.acquire(File::try_lock)
+            }
+        }
+    }
+
+    pub(crate) fn reserve_shared(self) -> Result<Lock> {
+        self.acquire(File::try_lock_shared)
+    }
+
+    fn acquire(self, lock: fn(&File) -> Result<(), TryLockError>) -> Result<Lock> {
         // Never unlink these global lock inodes, including during deregistration.
         let root = util::home_dir()?.join(".niles/locks");
         fs::create_dir_all(&root)?;
-        let path = root.join(hex::encode(Sha256::digest(serde_json::to_vec(&self)?)));
-        let file = cursor::open_lock_file(&path)?;
-        // https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.try_lock
-        match self {
-            Self::Project(_) | Self::NativeSend(..) => file.try_lock_shared(),
-            Self::Pane(_) | Self::Trash(_) | Self::Manifest(_) => {
-                file.lock().map_err(TryLockError::Error)
-            }
-            Self::Deregister(_) | Self::ProjectSession(_) | Self::Worker(..) | Self::Tree(_) => {
-                file.try_lock()
-            }
-        }
-        .with_context(|| format!("{self:?} is busy; cannot lock {path}"))?;
-        Ok(Lock { _file: file })
+        let acquire = |key: &Scope<'_>| -> Result<File> {
+            let path = root.join(hex::encode(Sha256::digest(serde_json::to_vec(key)?)));
+            let file = open_lock_file(&path)?;
+            lock(&file).with_context(|| format!("{self:?} is busy; cannot lock {path}"))?;
+            Ok(file)
+        };
+        // Preserve the exact on-disk key and exclude case aliases even before creation.
+        let file = acquire(&self)?;
+        let alias = if let Self::Worker(project, id) = self
+            && id.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            Some(acquire(&Scope::Worker(project, &id.to_ascii_lowercase()))?)
+        } else {
+            None
+        };
+        Ok(Lock {
+            _file: file,
+            _alias: alias,
+        })
     }
+}
+
+/// Opens a worker or workspace lock file. `O_NOFOLLOW` prevents a symlink at the
+/// final component from redirecting the open outside workspace state.
+pub(crate) fn open_lock_file(path: &Utf8Path) -> Result<File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| format!("failed to open {path}"))
 }
 
 #[cfg(test)]

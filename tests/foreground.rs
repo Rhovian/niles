@@ -48,6 +48,21 @@ fn entry_agent_is_chosen_apart_from_standard_primary_and_overridable_within_tier
             "{model}: {args}"
         );
     }
+    write_executable(
+        &env.bin.join("claude"),
+        r#"#!/bin/sh
+set -e
+for record in "$HOME"/.niles/state/*/@state/sessions/*/session.json; do
+    mv "$record" "$record.saved"
+    mkdir "$record"
+done
+exit 42
+"#,
+    );
+    let failed = start(&[]);
+    for message in ["exited with 42", "failed to write"] {
+        assert_failure_contains("agent and end write", &failed, message);
+    }
     assert_failure_contains(
         "unlisted",
         &start(&["--agent", "claude:opus:high"]),
@@ -120,6 +135,7 @@ fn assert_entry(entry: &str, model: &str) {
         .expect(entry);
     let dir = Path::new(dir);
     let meta = read_json(dir.join("session.json"));
+    assert!(meta.get("ended_at").is_some(), "{meta}");
     assert_eq!(json_field(&meta, "/entry_skill"), entry, "{entry}");
     assert!(meta.get("setup").is_none(), "{entry}");
     let primary = fs::read_to_string(dir.join("lead.md")).expect(entry);

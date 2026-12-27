@@ -1,10 +1,13 @@
+use super::meta::Generation;
 use crate::commands::Output;
 use crate::skills::SkillName;
 use crate::util::append_line;
 use crate::wake::{self, WakeKind};
+use crate::watch::Checkin;
 use anyhow::{Context, Result, ensure};
+use camino::Utf8PathBuf;
 use clap::{Subcommand, ValueEnum};
-use std::fs;
+use std::{env, fs};
 
 const ORCHESTRATION_CONTRACT: &str = "Niles orchestration contract (binding for every spawned worker, independent of skills):
 Submit each dispatch's outcome with niles agent status <kind> <detail>; never write status.log directly.
@@ -54,6 +57,23 @@ impl From<WorkerWake> for WakeKind {
     }
 }
 
+pub(super) struct StatusTarget {
+    pub(super) dir: Utf8PathBuf,
+    expected: Option<Generation>,
+}
+
+impl StatusTarget {
+    // Hold only across writes to reusable paths. Stage can wait on another gate run.
+    pub(super) fn lock(&self) -> Result<Option<fs::File>> {
+        self.expected
+            .map(|generation| {
+                Checkin::lock_current(&self.dir, Some(generation))?
+                    .context("worker generation changed before status")
+            })
+            .transpose()
+    }
+}
+
 pub(crate) fn run(command: AgentCommand, output: &mut Output<'_>) -> Result<()> {
     match command {
         AgentCommand::Skill { name } => super::skills::load(&name),
@@ -68,13 +88,22 @@ pub(crate) fn run(command: AgentCommand, output: &mut Output<'_>) -> Result<()> 
             let dir = super::meta::worker_dir_from_env()?;
             let log = wake::status_log_path(&dir);
             fs::metadata(&log).with_context(|| format!("missing status log: {log}"))?;
+            let expected = match env::var("NILES_AGENT_GENERATION") {
+                Ok(id) => Some(Generation::Launch(id.parse()?)),
+                Err(env::VarError::NotPresent) => None,
+                Err(error) => return Err(error.into()),
+            };
+            let target = StatusTarget { dir, expected };
             match kind {
-                WorkerWake::Stage => super::stage::stage(&dir, detail, output),
-                WorkerWake::Done => super::stage::done(&dir, detail),
+                WorkerWake::Stage => super::stage::stage(&target, detail, output),
+                WorkerWake::Done => super::stage::done(&target, detail),
                 WorkerWake::Working
                 | WorkerWake::Blocked
                 | WorkerWake::Failed
-                | WorkerWake::NeedsDecision => append_line(&log, &wake::line(kind.into(), detail)),
+                | WorkerWake::NeedsDecision => {
+                    let _launch = target.lock()?;
+                    append_line(&log, &wake::line(kind.into(), detail))
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-use super::meta::{WorkerMeta, read_meta_if_exists};
+use super::meta::{Generation, LaunchPhase, WorkerMeta, read_meta_if_exists};
 use super::resolve::action_window;
 use crate::mux::{self, Backend, SessionName, TargetState, WindowTarget};
 use crate::wait::cursor::{cursor_path, parse_cursor, wait_running};
@@ -38,6 +38,7 @@ pub(crate) struct WorkerSnapshot {
     pub(crate) log_len: u64,
     pub(crate) last_report: Option<ActionableWake>,
     pub(crate) last_answer: Option<ActionableWake>,
+    pub(super) exited: bool,
     /// The wake cursor: how far `niles wait` has delivered. No cursor means no wait has ever
     /// consumed a line, which is position zero.
     cursor: u64,
@@ -48,8 +49,22 @@ pub(crate) struct WorkerSnapshot {
 }
 
 impl WorkerSnapshot {
-    pub(crate) fn generation(&self) -> Option<DateTime<Utc>> {
-        self.meta.as_ref().map(|meta| meta.created_at)
+    pub(super) fn metadata(&self) -> Result<&WorkerMeta> {
+        self.meta.as_ref().with_context(|| match &self.read_error {
+            Some(error) => format!("worker {} metadata is unreadable: {error}", self.id),
+            None => format!("worker {} metadata is missing", self.id),
+        })
+    }
+
+    pub(crate) fn generation(&self) -> Option<Generation> {
+        self.meta.as_ref().map(WorkerMeta::generation)
+    }
+
+    pub(crate) fn published_only(&self) -> bool {
+        self.meta
+            .as_ref()
+            .and_then(|meta| meta.identity)
+            .is_some_and(|identity| identity.phase == LaunchPhase::Published)
     }
 
     /// Snapshots a worker's status log. The display fields are the reader's to fill.
@@ -63,6 +78,7 @@ impl WorkerSnapshot {
             log_len: 0,
             last_report: None,
             last_answer: None,
+            exited: false,
             cursor: 0,
             published_end: 0,
             wait_running: false,
@@ -85,7 +101,8 @@ impl WorkerSnapshot {
 
     fn set_log(&mut self, log: Option<Vec<u8>>) {
         self.log_len = log.as_ref().map_or(0, |log| log.len() as u64);
-        (self.last_report, self.last_answer) = log.as_deref().map_or((None, None), last_wakes);
+        (self.last_report, self.last_answer, self.exited) =
+            log.as_deref().map_or((None, None, false), last_wakes);
         self.log = log;
     }
 
@@ -186,6 +203,7 @@ fn belongs_to(
     server: &dyn Backend,
     session: &SessionName,
 ) -> Result<bool> {
+    // No session can claim an unreadable record. List reports the error on demand.
     let Some(meta) = &worker.meta else {
         return Ok(false);
     };
@@ -222,14 +240,14 @@ fn snapshot_with(
     let mut workers = metadata_snapshot(workspace)?;
     workers.retain(include);
     for snapshot in &mut workers {
+        let Some(generation) = snapshot.generation() else {
+            continue;
+        };
         snapshot.set_log(status_log(&snapshot.worker_dir)?);
         snapshot.cursor = read_wake_cursor(&snapshot.worker_dir)?;
         snapshot.published_end = batch
             .as_ref()
-            .zip(snapshot.meta.as_ref())
-            .map_or(0, |(batch, meta)| {
-                batch.published_end(&snapshot.id, meta.created_at)
-            });
+            .map_or(0, |batch| batch.published_end(&snapshot.id, generation));
         snapshot.wait_running = wait_running;
     }
     Ok(workers)
@@ -259,11 +277,19 @@ pub(super) fn status_log(worker_dir: &Utf8Path) -> Result<Option<Vec<u8>>> {
 
 /// Exit markers answer check-ins but wait skips them. Attention needs a lead
 /// turn but does not answer an assignment.
-fn last_wakes(log: &[u8]) -> (Option<ActionableWake>, Option<ActionableWake>) {
+fn last_wakes(log: &[u8]) -> (Option<ActionableWake>, Option<ActionableWake>, bool) {
+    let mut exited = false;
     let mut found = None;
     let mut answer = None;
     for (end, line) in wake::complete_lines(log) {
-        if let Some(kind) = WakeKind::actionable(&line) {
+        let Some(kind) = WakeKind::parse_line(&line) else {
+            continue;
+        };
+        // A generated gone wake must not erase the launcher's durable exit marker.
+        if !matches!(kind, WakeKind::Attention | WakeKind::Gone) {
+            exited = kind == WakeKind::Closed;
+        }
+        if kind.wakes() {
             let wake = Some(ActionableWake {
                 end: end as u64,
                 kind,
@@ -276,7 +302,7 @@ fn last_wakes(log: &[u8]) -> (Option<ActionableWake>, Option<ActionableWake>) {
             }
         }
     }
-    (found, answer)
+    (found, answer, exited)
 }
 
 #[cfg(test)]

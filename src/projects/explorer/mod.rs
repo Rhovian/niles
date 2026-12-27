@@ -4,7 +4,7 @@ use self::tree::{Item, Member, Project, Tree};
 use super::lifecycle;
 use super::panels::{self, Panel};
 use super::register;
-use super::registry::{self, ProjectName};
+use super::registry;
 use super::rows::State;
 use super::windows::LEAD_WINDOW;
 use crate::config::user::{self, UserConfig};
@@ -104,8 +104,7 @@ enum Mode {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Closing {
-    name: ProjectName,
-    path: Utf8PathBuf,
+    entry: registry::Entry,
     workers: Vec<String>,
     selection: Option<String>,
     next_worker: usize,
@@ -122,8 +121,7 @@ impl Closing {
             .map(str::to_owned)
             .collect();
         Some(Self {
-            name: project.row.entry.name.clone(),
-            path: project.row.entry.path.clone(),
+            entry: project.row.entry.clone(),
             workers,
             selection: project
                 .candidate
@@ -239,14 +237,11 @@ impl Explorer {
         let Mode::Close(closing) = &mut self.mode else {
             return false;
         };
-        let entry = registry::Entry {
-            name: closing.name.clone(),
-            path: closing.path.clone(),
-        };
+        let entry = &closing.entry;
         let selection = closing.selection.as_deref();
         let outcome = match closing.workers.get(closing.next_worker) {
-            Some(id) => lifecycle::close_entry_worker(&entry, id, selection).map(|_| None),
-            None => finish_project_close(&entry, &self.pane, selection).map(Some),
+            Some(id) => lifecycle::close_entry_worker(entry, id, selection).map(|_| None),
+            None => finish_project_close(entry, &self.pane, selection).map(Some),
         };
         if matches!(outcome, Ok(None)) {
             closing.next_worker = closing.next_worker.saturating_add(1);
@@ -314,11 +309,11 @@ impl Explorer {
                 Text::raw(match closing.workers.get(closing.next_worker) {
                     Some(id) => format!(
                         "closing {} {}/{} {id}",
-                        closing.name.as_str(),
+                        closing.entry.name.as_str(),
                         closing.next_worker.saturating_add(1),
                         closing.workers.len()
                     ),
-                    None => format!("closing {}", closing.name.as_str()),
+                    None => format!("closing {}", closing.entry.name.as_str()),
                 })
             }
             (Mode::Register(prompt, root), message) => {

@@ -4,10 +4,10 @@ use crate::agents::gateway::Route;
 use crate::skills::SkillName;
 use crate::store::{self, atomic_write};
 use crate::telemetry::SessionLink;
-use crate::util::{read_dir_utf8_paths, render_template, timestamp_id};
+use crate::util::{render_template, timestamp_id};
 use crate::workspace_manifest::setup::Setup;
 use crate::{agents, mux, workspace_manifest};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ pub(crate) struct SessionMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub created_at: chrono::DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<chrono::DateTime<Utc>>,
     pub workspace: Utf8PathBuf,
     pub brief: Utf8PathBuf,
     /// The pane the lead is running in, recorded once at session start.
@@ -71,6 +73,7 @@ pub(super) fn prepare_manager_session(
         model: Some(agent.model().to_owned()),
         effort: agent.effort().map(str::to_owned),
         created_at: now,
+        ended_at: None,
         workspace: workspace.to_path_buf(),
         brief: path,
         lead_pane: mux::backend().current_pane()?,
@@ -92,16 +95,34 @@ pub(super) fn prepare_manager_session(
 }
 
 impl ManagerSession {
-    pub fn write(&self) -> Result<()> {
-        fs::create_dir_all(&self.dir).with_context(|| format!("failed to create {}", self.dir))?;
+    // Lock before publishing even the brief. Prune can then distinguish an
+    // abandoned preparation from a slow launch, including at --older-than 0.
+    pub fn write_brief(&self) -> Result<fs::File> {
+        let sessions = sessions_dir(&self.meta.workspace)?;
+        fs::create_dir_all(&sessions).with_context(|| format!("failed to create {sessions}"))?;
+        fs::create_dir(&self.dir).with_context(|| format!("failed to create {}", self.dir))?;
+        let running = fs::File::open(&self.dir)
+            .with_context(|| format!("failed to open lead session directory {}", self.dir))?;
+        running
+            .lock()
+            .with_context(|| format!("failed to lock lead session directory {}", self.dir))?;
         atomic_write(&self.meta.brief, &self.brief)?;
-        write_session_meta(&self.meta.workspace, &self.meta)
+        Ok(running)
     }
-}
 
-pub(super) fn write_session_meta(workspace: &Utf8Path, meta: &SessionMeta) -> Result<()> {
-    let meta_path = session_meta_path(workspace, &meta.id)?;
-    store::write_json(&meta_path, meta)
+    pub fn publish(&mut self) -> Result<()> {
+        self.meta.created_at = Utc::now();
+        self.meta.write()
+    }
+
+    pub fn finish(self, outcome: Result<()>) -> Result<()> {
+        match (outcome, self.meta.end()) {
+            (Err(agent), Err(write)) => {
+                Err(agent.context(format!("recording lead exit failed: {write:#}")))
+            }
+            (outcome, end) => outcome.and(end),
+        }
+    }
 }
 
 fn render_entry_brief(
@@ -132,55 +153,15 @@ fn session_meta_path(workspace: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
     Ok(sessions_dir(workspace)?.join(id).join("session.json"))
 }
 
-pub(crate) fn live_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
-    let Some(pane) = mux::backend().current_pane()? else {
-        return Ok(None);
-    };
-    Ok(latest_lead(workspace)?.filter(|meta| {
-        meta.lead_pane.as_deref() == Some(&pane)
-            && meta
-                .mux_socket
-                .as_deref()
-                .is_none_or(|id| mux::backend().recorded_socket_id() == Some(id))
-    }))
-}
-
-pub(crate) fn latest_lead(workspace: &Utf8Path) -> Result<Option<SessionMeta>> {
-    lead_matching(workspace, None, |_| true)
-}
-
-pub(crate) fn lead_matching(
-    workspace: &Utf8Path,
-    before: Option<&str>,
-    matches: impl Fn(&SessionMeta) -> bool,
-) -> Result<Option<SessionMeta>> {
-    for dir in read_dir_utf8_paths(&sessions_dir(workspace)?)?
-        .into_iter()
-        .rev()
-        .filter(|dir| {
-            dir.is_dir()
-                && before.is_none_or(|before| dir.file_name().is_some_and(|id| id < before))
-        })
-    {
-        match read_session_meta(&dir) {
-            Ok(Some(meta)) if matches(&meta) => return Ok(Some(meta)),
-            Err(error) if before.is_none() => return Err(error),
-            // An unreadable historical record cannot establish the live pane's identity.
-            Ok(_) | Err(_) => {}
-        }
+impl SessionMeta {
+    fn write(&self) -> Result<()> {
+        store::write_json(&session_meta_path(&self.workspace, &self.id)?, self)
     }
-    Ok(None)
-}
 
-pub(crate) fn read_session_meta(dir: &Utf8Path) -> Result<Option<SessionMeta>> {
-    let meta: Option<SessionMeta> = store::read_optional_json(&dir.join("session.json"))?;
-    if let Some(meta) = &meta {
-        ensure!(
-            Some(meta.id.as_str()) == dir.file_name(),
-            "session id does not match directory {dir}"
-        );
+    pub(crate) fn end(mut self) -> Result<()> {
+        self.ended_at = Some(Utc::now());
+        self.write()
     }
-    Ok(meta)
 }
 
 #[cfg(test)]
@@ -200,6 +181,7 @@ mod tests {
             model: None,
             effort: None,
             created_at: Utc::now(),
+            ended_at: None,
             workspace: workspace.to_path_buf(),
             brief: workspace.join("lead.md"),
             lead_pane: Some("%7".to_owned()),
@@ -210,18 +192,20 @@ mod tests {
         };
         let file = session_meta_path(&workspace, &meta.id).unwrap();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        write_session_meta(&workspace, &meta).unwrap();
+        meta.write().unwrap();
 
         let body = fs::read_to_string(&file).unwrap();
         assert!(body.contains("\"lead_pane\": \"%7\""), "{body}");
 
         // A session with no pane omits the field rather than writing a null nobody records.
         meta.lead_pane = None;
-        write_session_meta(&workspace, &meta).unwrap();
+        meta.write().unwrap();
         let body = fs::read_to_string(&file).unwrap();
         assert!(!body.contains("lead_pane"), "{body}");
 
+        let mut listed = crate::session::session_dirs(&workspace).unwrap();
         test_support::remove_workspace(&workspace).unwrap();
+        assert!(listed.next().is_none());
     }
 
     #[test]

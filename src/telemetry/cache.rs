@@ -5,15 +5,15 @@ use chrono::{DateTime, Utc};
 use super::{Buckets, SessionLink, read_acp_usage, read_session};
 use crate::store;
 
-/// A closed session's buckets, read once and stored in its state directory.
+/// An inactive session's buckets, read once and stored in its state directory.
 ///
 /// A session whose transcript is gone stores empty buckets, so it is not searched for again.
-pub(crate) fn closed_buckets(
+pub(crate) fn historical_buckets(
     dir: &Utf8Path,
     moved_from: Option<&Utf8Path>,
     mut link: SessionLink,
     workspace: &Utf8Path,
-    needle: &Utf8Path,
+    needle: super::transcript::Opening<'_>,
     created_at: DateTime<Utc>,
 ) -> Result<Buckets> {
     // A worker-local Pi transcript moves with its directory. Older caches can hold

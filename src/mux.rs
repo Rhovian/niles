@@ -188,6 +188,14 @@ pub(crate) fn format_capture(text: &str) -> String {
     }
 }
 
+/// A missing target is enough to stop polling, but cannot prove an exit.
+pub(crate) enum PaneState {
+    Live,
+    Exited,
+    Missing,
+    Unknown,
+}
+
 pub(crate) trait Backend: Sync {
     fn help(&self, first_run: bool) -> &'static str;
     fn status_field(&self, label: &str, style: Style, highlight: Highlight<'_>) -> String;
@@ -245,7 +253,7 @@ pub(crate) trait Backend: Sync {
     ) -> Result<TargetState> {
         self.target_state(target, project, id)
     }
-    fn pane_alive(&self, target: &Target) -> Result<Option<bool>>;
+    fn pane_state(&self, target: &Target) -> Result<PaneState>;
     fn pane_process_root(&self, target: &Target, worker_launcher: Option<&Utf8Path>)
     -> Result<u32>;
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String>;

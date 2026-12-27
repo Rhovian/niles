@@ -1,3 +1,4 @@
+use super::agent_status::StatusTarget;
 use crate::commands::Output;
 use crate::workspace_manifest::RunGate;
 use anyhow::{Context, Result};
@@ -18,12 +19,15 @@ const POLL: Duration = Duration::from_millis(10);
 pub(super) fn run(
     gate: &RunGate,
     cwd: &Utf8Path,
-    dir: &Utf8Path,
+    target: &StatusTarget,
     round: usize,
     output: &mut Output<'_>,
 ) -> Result<bool> {
-    let path = dir.join(format!("gate-{round}-{}.log", gate.name));
-    let log = File::create(&path)?;
+    let path = target.dir.join(format!("gate-{round}-{}.log", gate.name));
+    let log = {
+        let _launch = target.lock()?;
+        File::create(&path)?
+    };
     let (reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
     let stderr = writer.try_clone()?;

@@ -3,7 +3,10 @@ use anyhow::{Result, bail};
 use crate::store::ARCHIVE_DIR;
 
 pub(crate) fn validate_id(id: &str) -> Result<()> {
-    validate_name("worker id", id)
+    if id.len() > 255 {
+        bail!("worker id exceeds 255 bytes");
+    }
+    validate_name("worker id", &id.to_ascii_lowercase())
 }
 
 pub(crate) fn validate_task_label(label: &str) -> Result<()> {

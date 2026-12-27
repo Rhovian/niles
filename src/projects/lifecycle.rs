@@ -71,6 +71,7 @@ fn start_on(
     start: mux::LeadStart,
     theme: &Theme,
 ) -> Result<()> {
+    entry.checked_link()?;
     let session = entry.name.session()?;
     if server.project_session(&session)?.as_deref() == Some(entry.path.as_str())
         && server.lead_running(&session)?
@@ -115,7 +116,13 @@ pub(super) fn kill(entry: &registry::Entry, owner: &super::ownership::Owner) -> 
         &session,
         &entry.path,
         owner.live.as_ref().map(|live| &live.pane),
-    )
+    )?;
+    // The runner can die with the pane before it records its own exit. Only
+    // the lead verified against the killed pane may be closed here.
+    if let Ok(Some(meta)) = &owner.lead {
+        meta.clone().end()?;
+    }
+    Ok(())
 }
 
 pub(super) fn close_entry_worker(

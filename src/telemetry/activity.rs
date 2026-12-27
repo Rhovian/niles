@@ -41,7 +41,7 @@ pub(crate) fn initial_deadline(
 pub(crate) fn resolve_session(
     link: Option<&SessionLink>,
     workspace: &Utf8Path,
-    needle: &Utf8Path,
+    needle: super::transcript::Opening<'_>,
     created_at: DateTime<Utc>,
     starting_until: DateTime<Utc>,
     now: DateTime<Utc>,
@@ -94,6 +94,7 @@ pub(crate) fn resolve_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::transcript::Opening;
     use crate::test_support::{at, temp_test_path};
     use std::fs;
     #[test]
@@ -109,7 +110,7 @@ mod tests {
             let session = resolve_session(
                 Some(&link),
                 &dir,
-                &dir,
+                Opening::Path(&dir),
                 at(1000),
                 at(1300),
                 at(now),
@@ -138,7 +139,7 @@ mod tests {
             let session = resolve_session(
                 Some(&link),
                 &dir,
-                &dir,
+                Opening::Path(&dir),
                 at(1000),
                 at(1300),
                 at(2000),

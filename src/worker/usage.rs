@@ -1,17 +1,18 @@
 use super::WorkerSnapshot;
 use super::list::print_json;
-use super::meta::{WorkerMeta, meta_path, read_meta_if_exists, report_path};
+use super::meta::{WorkerMeta, is_current, meta_path, read_record, report_path};
 use super::resolve::{action_window, owned_window, window_state};
 use super::snapshot::{metadata_snapshot, worker_snapshot};
 use crate::agents::gateway;
 use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::mux::{self, Target, TargetState};
 use crate::skills::SkillName;
+use crate::telemetry::transcript::Opening;
 use crate::telemetry::{self, Buckets, SessionState};
-use crate::util::{current_dir_utf8, parse_timestamp_id};
+use crate::util::current_dir_utf8;
 use crate::{session, store};
-use anyhow::{Context, Result, bail};
-use camino::Utf8Path;
+use anyhow::{Context, Result};
+use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -34,15 +35,13 @@ pub(crate) struct SessionUsage {
     pub(crate) created_at: DateTime<Utc>,
 }
 
-/// A worker that was closed, or a lead a later session superseded. Neither changes again, so
-/// their buckets are cached.
-pub(crate) struct ClosedSession {
+pub(crate) struct HistoricalSession {
     pub(crate) id: String,
     pub(crate) skill: SkillName,
     pub(crate) entry: bool,
     pub(crate) agent: String,
     pub(crate) created_at: DateTime<Utc>,
-    pub(crate) closed_at: DateTime<Utc>,
+    pub(crate) closed_at: Option<DateTime<Utc>>,
     pub(crate) buckets: Buckets,
 }
 
@@ -91,20 +90,10 @@ pub(crate) fn collect(
 pub(super) fn current_session(
     worker: &WorkerSnapshot,
 ) -> Result<Option<(&WorkerMeta, telemetry::ResolvedSession)>> {
-    let Some(meta) = &worker.meta else {
-        let error = worker
-            .read_error
-            .as_ref()
-            .context("missing worker metadata error")?;
-        bail!(
-            "worker {} metadata is unreadable; remove its directory to recover: {error}",
-            worker.id
-        );
-    };
+    let meta = worker.metadata()?;
     let record = meta_session(meta, Utc::now());
     // Close can move the directory and spawn can reuse it while the transcript is read.
-    let current =
-        read_meta_if_exists(&worker.worker_dir)?.is_some_and(|m| m.created_at == meta.created_at);
+    let current = is_current(&worker.worker_dir, worker.generation())?;
     current.then(|| record.map(|r| (meta, r))).transpose()
 }
 
@@ -185,7 +174,7 @@ pub(crate) fn lead_session(
     telemetry::resolve_session(
         meta.session_link.as_ref(),
         &meta.workspace,
-        dir,
+        Opening::Path(dir),
         meta.created_at,
         telemetry::initial_deadline(meta.created_at, None)?,
         now,
@@ -202,14 +191,14 @@ pub(crate) fn lead_session(
 pub(crate) fn closed_workers(
     workspace: &Utf8Path,
     since: DateTime<Utc>,
-) -> Result<Vec<ClosedSession>> {
+) -> Result<Vec<HistoricalSession>> {
     let mut closed = Vec::new();
     for (closed_at, dir) in store::worker_archives(workspace)? {
         if closed_at < since {
             continue;
         }
         let path = meta_path(&dir);
-        let Some(mut meta) = store::read_optional_json::<WorkerMeta>(&path)? else {
+        let Some(mut meta) = read_record(&dir)? else {
             continue;
         };
         let link = meta
@@ -217,62 +206,67 @@ pub(crate) fn closed_workers(
             .take()
             .with_context(|| format!("missing session_link in {path}"))?;
         let worker_dir = meta.brief.parent().context("worker brief has no parent")?;
-        let buckets = telemetry::closed_buckets(
+        let buckets = telemetry::historical_buckets(
             &dir,
             Some(worker_dir),
             link,
             meta.agent_dir(),
-            &report_path(worker_dir),
+            Opening::for_session(meta.launch_id(), &report_path(worker_dir)),
             meta.created_at,
         )?;
-        closed.push(ClosedSession {
+        closed.push(HistoricalSession {
             skill: meta.skill.clone(),
             entry: false,
             id: meta.id,
             agent: meta.agent,
             created_at: meta.created_at,
-            closed_at,
+            closed_at: Some(closed_at),
             buckets,
         });
     }
     Ok(closed)
 }
 
-/// Leads whose session a later one superseded, at or after `since`. Each ended when the next
-/// session began. The latest session is never one: its lead may not have started yet.
-pub(crate) fn superseded_leads(
-    workspace: &Utf8Path,
+pub(crate) fn historical_leads(
+    past: Vec<(Utf8PathBuf, session::SessionMeta)>,
     since: DateTime<Utc>,
-) -> Result<Vec<ClosedSession>> {
-    let Some(latest) = session::latest_lead(workspace)? else {
-        return Ok(Vec::new());
-    };
-    let latest = parse_timestamp_id(&latest.id).context("lead session id is not a timestamp")?;
-    let dirs = session::session_dirs(workspace)?;
+) -> Result<Vec<HistoricalSession>> {
     let mut closed = Vec::new();
-    for ((started, dir), (closed_at, _)) in dirs.iter().zip(dirs.iter().skip(1)) {
-        if *started >= latest {
-            break;
-        }
-        if *closed_at < since {
+    for (dir, meta) in past {
+        if meta.ended_at.is_some_and(|end| end < since) {
             continue;
         }
-        let Some(meta) = session::read_session_meta(dir)? else {
+        let buckets = if meta.ended_at.is_none() && session::running(&dir)? {
+            lead_session(None, &meta, Utc::now())?
+                .usage
+                .map_or_else(Buckets::default, |usage| usage.buckets)
+        } else if let Some(link) = meta.session_link {
+            telemetry::historical_buckets(
+                &dir,
+                None,
+                link,
+                &meta.workspace,
+                Opening::Path(&dir),
+                meta.created_at,
+            )?
+        } else {
+            Buckets::default()
+        };
+        // Without a recorded end only an observed start or usage inside the
+        // requested window warrants a row. Never substitute a successor time.
+        if meta.ended_at.is_none()
+            && meta.created_at < since
+            && !buckets.iter().any(|(at, _)| at >= since)
+        {
             continue;
-        };
-        let buckets = match meta.session_link {
-            Some(link) => {
-                telemetry::closed_buckets(dir, None, link, &meta.workspace, dir, meta.created_at)?
-            }
-            None => Buckets::default(),
-        };
-        closed.push(ClosedSession {
+        }
+        closed.push(HistoricalSession {
             id: meta.id,
             skill: meta.entry_skill,
             entry: true,
             agent: meta.agent,
             created_at: meta.created_at,
-            closed_at: *closed_at,
+            closed_at: meta.ended_at,
             buckets,
         });
     }
@@ -282,11 +276,7 @@ pub(crate) fn worker_session(
     worker: &WorkerSnapshot,
     now: DateTime<Utc>,
 ) -> Result<telemetry::ResolvedSession> {
-    let meta = worker
-        .meta
-        .as_ref()
-        .context("worker metadata is unreadable")?;
-    meta_session(meta, now)
+    meta_session(worker.metadata()?, now)
 }
 
 pub(crate) fn meta_session(
@@ -297,10 +287,11 @@ pub(crate) fn meta_session(
         Some(deadline) => deadline,
         None => telemetry::initial_deadline(meta.created_at, None)?,
     };
+    let dir = meta.brief.parent().context("worker brief has no parent")?;
     telemetry::resolve_session(
         meta.session_link.as_ref(),
         meta.agent_dir(),
-        &report_path(meta.brief.parent().context("worker brief has no parent")?),
+        Opening::for_session(meta.launch_id(), &report_path(dir)),
         meta.created_at,
         starting_until,
         now,

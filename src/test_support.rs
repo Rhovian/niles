@@ -67,6 +67,15 @@ pub(crate) fn assert_err_contains<T: Debug>(result: anyhow::Result<T>, needle: &
     assert!(error.contains(needle), "expected {needle:?} in {error}");
 }
 
+pub(crate) fn replace_generation(dir: &Utf8Path, phase: &str) {
+    let path = dir.join("meta.json");
+    let mut meta: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    meta.insert("phase".into(), phase.into());
+    meta.insert("generation".into(), uuid::Uuid::new_v4().to_string().into());
+    store::write_json(&path, &meta).unwrap();
+}
+
 pub(crate) fn write_worker_meta(
     workspace: &Utf8Path,
     id: &str,

@@ -153,6 +153,7 @@ async fn run() -> Result<ExitCode> {
             cli::spawn_hints(output.out, worker)?;
         }
         Some(CommandName::Close(args)) => args.run(&mut output)?,
+        Some(CommandName::Quarantine(args)) => worker::quarantine(&args.id, &mut output)?,
         Some(CommandName::Log { id, decision }) => session::log::run(&id, &decision.join(" "))?,
         Some(CommandName::Workers) => worker::print_json(&worker::workers(&mut output)?)?,
         Some(CommandName::Usage) => worker::usage()?,

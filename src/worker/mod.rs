@@ -2,7 +2,7 @@
 use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::mux::{self, TargetState, WindowTarget};
 use crate::skills::SkillName;
-use crate::store::{self, WorkerListEntry};
+use crate::store;
 #[cfg(feature = "remote")]
 use crate::telemetry::transcript::TranscriptSource;
 use crate::telemetry::{SessionState, Usage};
@@ -17,6 +17,7 @@ mod handoff;
 mod list;
 pub(crate) mod meta;
 pub(crate) mod pane;
+mod quarantine;
 mod report;
 mod resolve;
 #[cfg(feature = "remote")]
@@ -34,6 +35,7 @@ pub use close::worker_close;
 pub(crate) use list::{print_json, workers};
 pub(crate) use pane::DEFAULT_PEEK_LINES;
 pub use pane::{peek, send};
+pub(crate) use quarantine::quarantine;
 pub use report::report;
 pub(crate) use resolve::resolve_worker as worker_dir;
 pub(crate) use skills::skill_workspace;
@@ -47,6 +49,8 @@ pub use usage::usage;
 pub(crate) use usage::worker_session;
 pub(crate) use validation::{validate_id, validate_task_label};
 pub use worktree::SpawnTree;
+#[cfg(test)]
+pub(crate) use worktree::{checkout, create_or_join, git};
 pub(crate) use worktree::{remove_project_worktrees, trashed_worktrees};
 
 pub(crate) struct StatusWorker {
@@ -109,16 +113,23 @@ pub(crate) fn window_labels(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<
     Ok(labels)
 }
 
+pub(crate) struct PublishedWorker {
+    pub(crate) id: String,
+    pub(crate) worker_dir: camino::Utf8PathBuf,
+    pub(crate) generation: meta::Generation,
+}
+
 /// Worker directories whose metadata is present and readable.
 pub(crate) fn live_worker_locations(
     workspace: &camino::Utf8Path,
-) -> anyhow::Result<Vec<WorkerListEntry>> {
+) -> anyhow::Result<Vec<PublishedWorker>> {
     let mut live = Vec::new();
-    for entry in store::worker_locations(workspace)? {
-        if meta::read_meta_if_exists(&entry.worker_dir)?.is_some() {
-            validation::validate_id(&entry.id)?;
-            live.push(entry);
-        }
+    for worker in snapshot::metadata_snapshot(workspace)? {
+        live.push(PublishedWorker {
+            generation: worker.metadata()?.generation(),
+            id: worker.id,
+            worker_dir: worker.worker_dir,
+        });
     }
     Ok(live)
 }
@@ -212,6 +223,7 @@ pub(crate) fn chat_target(
     };
     Ok(Some(ChatTarget {
         transcript: TranscriptSource {
+            generation: meta.launch_id(),
             workspace: meta.agent_dir().to_owned(),
             needle: meta::report_path(meta.brief.parent().context("worker brief has no parent")?),
             link: meta.session_link,

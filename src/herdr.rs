@@ -1,8 +1,8 @@
 use crate::{
     agent_window,
     mux::{
-        self, Backend, CursorPosition, Highlight, LeadPane, LeadStart, PaneLaunch, SessionName,
-        Target, TargetState, Window, WindowTarget, WorkerStart, send,
+        self, Backend, CursorPosition, Highlight, LeadPane, LeadStart, PaneLaunch, PaneState,
+        SessionName, Target, TargetState, Window, WindowTarget, WorkerStart, send,
     },
     store::{self, Scope},
     theme::Theme,
@@ -328,11 +328,12 @@ impl Backend for Herdr {
         })
     }
 
-    fn pane_alive(&self, target: &Target) -> Result<Option<bool>> {
-        match self.layout()?.lookup(target) {
-            Some(m) => Ok(Some(!m.pane.process(self)?.exited())),
-            None => Ok(Some(false)),
-        }
+    fn pane_state(&self, target: &Target) -> Result<PaneState> {
+        Ok(match self.layout()?.lookup(target) {
+            Some(m) if m.pane.process(self)?.exited() => PaneState::Exited,
+            Some(_) => PaneState::Live,
+            None => PaneState::Missing,
+        })
     }
 
     fn pane_process_root(

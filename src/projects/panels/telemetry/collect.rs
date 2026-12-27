@@ -10,7 +10,7 @@ use crate::{
     telemetry::Buckets,
     wake::WakeKind,
     watch,
-    worker::usage::{self, ClosedSession},
+    worker::usage::{self, HistoricalSession},
 };
 
 pub(super) struct Project {
@@ -63,8 +63,8 @@ pub(super) fn project(
     let mut sessions = Vec::new();
     let mut catalogue_errors = BTreeSet::new();
     let mut events = Vec::new();
-    // The latest lead is read live whether or not it runs; only a running one has context.
-    for open in usage::collect(&entry.path, session::latest_lead(&entry.path)?)? {
+    let history = session::history(&entry.path)?;
+    for open in usage::collect(&entry.path, history.current)? {
         let (family, model) = recorded_model(&open.agent)?;
         let lead = open.entry;
         if !lead {
@@ -102,15 +102,18 @@ pub(super) fn project(
     }
     for closed in usage::closed_workers(&entry.path, since)? {
         events.push(event(closed.created_at, &closed.id, EventKind::Spawned));
-        events.push(event(closed.closed_at, &closed.id, EventKind::Closed));
-        sessions.push(closed_session(closed));
+        if let Some(end) = closed.closed_at {
+            events.push(event(end, &closed.id, EventKind::Closed));
+        }
+        sessions.push(historical_session(closed));
     }
     sessions.extend(
-        usage::superseded_leads(&entry.path, since)?
+        usage::historical_leads(history.past, since)?
             .into_iter()
-            .map(closed_session),
+            .map(historical_session),
     );
-    for (_, dir) in session::session_dirs(&entry.path)? {
+    for dir in session::session_dirs(&entry.path)? {
+        let dir = dir?;
         for (at, id, kind) in watch::delivered_reports(&dir)? {
             events.push(event(at, &id, EventKind::Reported(kind)));
         }
@@ -131,7 +134,7 @@ fn event(at: DateTime<Utc>, id: &str, kind: EventKind) -> Event {
     }
 }
 
-fn closed_session(closed: ClosedSession) -> Session {
+fn historical_session(closed: HistoricalSession) -> Session {
     Session {
         id: closed.id,
         skill: closed.skill,

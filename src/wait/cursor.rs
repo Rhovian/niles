@@ -39,21 +39,8 @@ pub(crate) fn locked(path: &Utf8Path) -> Result<bool> {
     }
 }
 
-/// Opens a worker or workspace lock file. `O_NOFOLLOW` prevents a symlink at the
-/// final component from redirecting the open outside workspace state.
-pub(crate) fn open_lock_file(path: &Utf8Path) -> Result<File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .with_context(|| format!("failed to open {path}"))
-}
-
 pub(crate) fn lock_exclusive(path: &Utf8Path) -> Result<File> {
-    let file = open_lock_file(path)?;
+    let file = store::open_lock_file(path)?;
     file.lock()
         .with_context(|| format!("failed to lock {path}"))?;
     Ok(file)
