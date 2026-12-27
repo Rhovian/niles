@@ -72,7 +72,7 @@ impl Entry {
         let saved = session::latest_lead(&self.path);
         // An unreadable record supplies no evidence for an owner. Keep the error in `saved`.
         let saved_meta = match &saved {
-            Ok(meta) => meta.as_ref(),
+            Ok(meta) => meta.as_ref().filter(|meta| meta.ended_at.is_none()),
             Err(_) => None,
         };
         let recorded = saved_meta.and_then(|meta| {

@@ -115,5 +115,5 @@ pub(super) fn no_live_worker_message(id: &str) -> String {
 }
 
 pub(super) fn latest_archive(id: &str) -> Result<Option<Utf8PathBuf>> {
-    store::latest_worker_archive(&util::current_dir_utf8()?, id)
+    Ok(store::latest_worker_archive(&util::current_dir_utf8()?, id)?.map(|(_, path)| path))
 }

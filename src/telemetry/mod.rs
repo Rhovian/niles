@@ -24,7 +24,7 @@ pub(crate) use activity::{
     Blocker, ResolvedSession, SessionRecord, initial_deadline, resolve_session,
 };
 pub(crate) use buckets::{BUCKET, Buckets};
-pub(crate) use cache::closed_buckets;
+pub(crate) use cache::historical_buckets;
 
 use claude::read_claude;
 use codex::read_codex;
@@ -149,7 +149,7 @@ impl SessionLink {
 fn read_session(
     link: &SessionLink,
     workspace: &Utf8Path,
-    needle: &Utf8Path,
+    needle: transcript::Opening<'_>,
     created_at: DateTime<Utc>,
 ) -> Result<Option<SessionRecord>> {
     let home = util::home_dir()?;

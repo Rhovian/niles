@@ -6,7 +6,7 @@ use crate::wake::{self, WakeKind};
 use crate::{store, util, worker};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::thread;
@@ -21,14 +21,14 @@ pub(crate) fn with_worker_change<T>(
     change: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let root = dir.parent().context("worker has no parent directory")?;
-    let gate = open_lock_file(&root.join(WAIT_LOCK))?;
+    let gate = store::open_lock_file(&root.join(WAIT_LOCK))?;
     gate.lock_shared()?;
     change()
 }
 
 /// Never block the ACP runner behind a workspace operation.
 pub(crate) fn try_delivery_lock(workspace: &Utf8Path) -> Result<Option<File>> {
-    let gate = open_lock_file(&store::workers_dir(workspace)?.join(WAIT_LOCK))?;
+    let gate = store::open_lock_file(&store::workers_dir(workspace)?.join(WAIT_LOCK))?;
     match gate.try_lock() {
         Ok(()) => Ok(Some(gate)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -51,7 +51,7 @@ impl Registration {
         let _gate = lock_exclusive(&path)?;
         let running = root.join("wait.running");
         // Refuse a planted symlink just as for the workspace and cursor locks.
-        drop(open_lock_file(&running)?);
+        drop(store::open_lock_file(&running)?);
         // A stale waiter keeps only the unlinked old inode, never current presence.
         let presence = store::publish(&running, store::Publication::Replace, |file| {
             file.lock_shared()
@@ -129,30 +129,39 @@ fn poll_workers(
     targets: &mut BTreeMap<String, Target>,
 ) -> Result<Vec<(String, Receipt)>> {
     let workers = worker::live_worker_locations(workspace)?;
-    let live: BTreeSet<_> = workers.iter().map(|worker| worker.id.as_str()).collect();
-    targets.retain(|id, _| live.contains(id.as_str()));
+    let live: BTreeMap<_, _> = workers
+        .iter()
+        .map(|w| (w.id.as_str(), w.generation))
+        .collect();
+    targets.retain(|id, target| live.get(id.as_str()) == Some(&target.generation));
     let mut delivered = Vec::new();
     for worker in &workers {
-        let target = targets
-            .entry(worker.id.clone())
-            .or_insert_with(|| Target::new(worker.id.clone(), worker.worker_dir.clone()));
+        let target = targets.entry(worker.id.clone()).or_insert_with(|| {
+            Target::new(
+                worker.id.clone(),
+                worker.worker_dir.clone(),
+                worker.generation,
+            )
+        });
         delivered.extend(poll_worker(target)?);
     }
     Ok(delivered)
 }
 
-/// Run the same zero-timeout poll as wait for an exit marker, without
-/// publishing a batch or advancing a cursor. The pane may outlive the marker.
+/// Check interrupted launches and exit markers without advancing a cursor.
+/// Spawn holds the cursor until launch completes or fails.
 pub(crate) fn check_exit(workspace: &Utf8Path, worker: &mut worker::WorkerSnapshot) -> Result<()> {
+    let pending_exit = worker
+        .last_answer
+        .is_some_and(|exit| exit.kind == WakeKind::Closed && exit.end > worker.delivered());
     if !worker.wait_running
-        && let Some(exit) = worker.last_answer
-        && exit.kind == WakeKind::Closed
-        && exit.end > worker.delivered()
+        && let Some(generation) = worker.generation()
+        && (worker.published_only() || pending_exit)
         && worker.last_report.is_none_or(|wake| wake.end <= worker.delivered())
         && let Some(_gate) = try_delivery_lock(workspace)?
         // Close and respawn may have finished since the watcher's snapshot.
-        && worker::meta::is_current(&worker.worker_dir, worker.generation())?
-        && poll_worker(&mut Target::new(worker.id.clone(), worker.worker_dir.clone()))?.is_some()
+        && worker::meta::is_current(&worker.worker_dir, Some(generation))?
+        && poll_worker(&mut Target::new(worker.id.clone(), worker.worker_dir.clone(), generation))?.is_some()
     {
         worker.refresh_log()?;
     }
@@ -161,7 +170,7 @@ pub(crate) fn check_exit(workspace: &Utf8Path, worker: &mut worker::WorkerSnapsh
 
 fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
     let path = cursor_path(&target.dir);
-    let mut cursor = match open_lock_file(&path) {
+    let mut cursor = match store::open_lock_file(&path) {
         Ok(cursor) => cursor,
         Err(_) if !target.dir.exists() => return Ok(None),
         Err(error) => return Err(error),
@@ -192,6 +201,7 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
     }
     let wake = if let Some(report) = report
         && let Some(meta) = worker::meta::read_meta_if_exists(&target.dir)?
+        && meta.generation() == target.generation
     {
         let metadata = report.log.metadata()?;
         let line = render(&format!("{} {}", target.id, report.line));
@@ -199,7 +209,7 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
             line,
             Receipt {
                 id: target.id.clone(),
-                created_at: meta.created_at,
+                generation: target.generation,
                 identity: Identity::from(&metadata),
                 end: report.end,
                 reset_from: (persisted > metadata.len()).then_some(persisted),

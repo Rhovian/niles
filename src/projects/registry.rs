@@ -7,8 +7,8 @@ use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::fs;
-use std::io::{self, Error};
-use std::os::unix::fs::symlink;
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt, symlink};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct ProjectName(String);
@@ -33,12 +33,64 @@ impl ProjectName {
 }
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(test, derive(Default))]
+struct LinkIdentity {
+    device: u64,
+    inode: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Entry {
     pub name: ProjectName,
     pub path: Utf8PathBuf,
+    identity: LinkIdentity,
 }
 
 impl Entry {
+    #[cfg(test)]
+    pub(super) fn fixture(name: &str, path: Utf8PathBuf) -> Self {
+        Self {
+            name: ProjectName::parse(name).unwrap(),
+            path,
+            identity: Default::default(),
+        }
+    }
+
+    fn read(link: &Utf8Path) -> Result<Self> {
+        let name = ProjectName::parse(link.file_name().context("registry entry has no name")?)?;
+        // Capture the link itself before reading its target. A recreated link
+        // can point to the same path, and an inode number can be reused.
+        let meta = link.symlink_metadata()?;
+        let identity = LinkIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        };
+        let path = utf8_path(
+            fs::read_link(link).with_context(|| format!("invalid registry link {link}"))?,
+            "registry target",
+        )?;
+        if !path.is_absolute() {
+            bail!("registry target for {} is not absolute", name.as_str());
+        }
+        Ok(Self {
+            name,
+            path,
+            identity,
+        })
+    }
+
+    pub(super) fn checked_link(&self) -> Result<Utf8PathBuf> {
+        let link = directory()?.join(self.name.as_str());
+        if Self::read(&link)? != *self {
+            bail!("registration changed; select the project again");
+        }
+        Ok(link)
+    }
+
     pub(super) fn window(&self, window: &str) -> Result<WindowTarget> {
         WindowTarget::new(self.name.session()?, window)
     }
@@ -89,24 +141,35 @@ pub(crate) fn entries() -> Result<Vec<Entry>> {
     read_dir_utf8_paths(&directory()?)?
         .into_iter()
         .filter(|link| !link.file_name().is_some_and(|name| name.starts_with('.')))
-        .map(|link| {
-            let name = ProjectName::parse(link.file_name().context("registry entry has no name")?)?;
-            let path = utf8_path(
-                fs::read_link(&link).with_context(|| format!("invalid registry link {link}"))?,
-                "registry target",
-            )?;
-            if !path.is_absolute() {
-                bail!("registry target for {} is not absolute", name.as_str());
-            }
-            Ok(Entry { name, path })
-        })
+        .map(|link| Entry::read(&link))
         .collect()
 }
 
-pub(super) fn register(name: &ProjectName, path: &Utf8Path) -> io::Result<()> {
-    let dir = directory().map_err(Error::other)?;
+pub(super) fn register(name: &ProjectName, path: &Utf8Path) -> Result<Entry> {
+    let _lock = Scope::Project(path).reserve()?;
+    anyhow::ensure!(
+        path.canonicalize_utf8()?.as_str() == path.as_str() && path.is_dir(),
+        "project directory changed: {path}"
+    );
+    if let Some(existing) = entries()?
+        .into_iter()
+        .find(|entry| entry.path == path && entry.name != *name)
+    {
+        bail!(
+            "project directory is already registered as {}",
+            existing.name.as_str()
+        );
+    }
+    let dir = directory()?;
     fs::create_dir_all(&dir)?;
-    symlink(path, dir.join(name.as_str()))
+    let link = dir.join(name.as_str());
+    match symlink(path, &link) {
+        Ok(()) => Entry::read(&link),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            bail!("Name {} is already taken.", name.as_str())
+        }
+        Err(error) => Err(error).context("failed to register project"),
+    }
 }
 
 pub(crate) fn find(name: &str) -> Result<Option<Entry>> {
@@ -117,10 +180,6 @@ pub(crate) fn find(name: &str) -> Result<Option<Entry>> {
 
 /// Close the registered project's session and remove its orchestration data.
 pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<()> {
-    let link = directory()?.join(entry.name.as_str());
-    if fs::read_link(&link)? != entry.path.as_std_path() {
-        bail!("registration changed; select the project again");
-    }
     if !entry.path.is_absolute()
         || entry.path.parent().is_none()
         || entry.path.components().any(|part| {
@@ -133,7 +192,8 @@ pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<()> {
         bail!("unsafe project path: {}", entry.path);
     }
     let _session = Scope::ProjectSession(&entry.path).reserve()?;
-    let _lock = Scope::Deregister(&entry.path).reserve()?;
+    let _lock = Scope::Project(&entry.path).reserve()?;
+    let link = entry.checked_link()?;
     if let Some(owner) = entry.resolve(selection)? {
         anyhow::ensure!(
             !owner.contested,
@@ -150,7 +210,14 @@ pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{test_support, util};
+    use crate::projects::prune;
+    use crate::test_support::{self, assert_err_contains, temp_dir};
+    use chrono::Utc;
+
+    fn registered(path: &Utf8Path) -> Entry {
+        let name = ProjectName::parse(path.file_name().unwrap()).unwrap();
+        register(&name, path).unwrap()
+    }
 
     #[test]
     fn names_fit_tmux_sessions() {
@@ -161,24 +228,9 @@ mod tests {
     }
     #[test]
     fn deregister_deletes_live_worker_state_and_dirty_managed_trees() {
-        use crate::{
-            store,
-            test_support::{remove_workspace, temp_dir, temp_test_path, write_worker_meta},
-        };
-        let project = temp_dir("deregister");
-        let git = |args: &[&str]| {
-            let output = util::git_command()
-                .current_dir(&project)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8(output.stdout).unwrap()
-        };
+        let dir = temp_dir("deregister");
+        let project = dir.canonicalize_utf8().unwrap();
+        let git = |args: &[&str]| worker::git(&project, args).unwrap();
         git(&["init"]);
         git(&[
             "-c",
@@ -190,24 +242,20 @@ mod tests {
             "-m",
             "initial",
         ]);
-        let trees = util::home_dir()
-            .unwrap()
-            .join(".niles/trees")
-            .join(project.strip_prefix("/").unwrap());
-        let tree = trees.join("managed");
-        let external = temp_test_path("external-tree");
-        git(&["worktree", "add", "-b", "managed", tree.as_str()]);
-        git(&["worktree", "add", "-b", "external", external.as_str()]);
-        atomic_write(tree.join("dirty"), "uncommitted").unwrap();
-        let name = ProjectName::parse(project.file_name().unwrap()).unwrap();
-        register(&name, &project).unwrap();
-        let entry = Entry {
-            name,
-            path: project.to_path_buf(),
+        let entry = registered(&project);
+        let checkout = |branch: &str| {
+            let path = worker::checkout(&project, branch).unwrap();
+            worker::create_or_join(&project, &path, branch, Some("HEAD"), None).unwrap();
+            path
         };
-        let state = store::paths::project_dir(&project).unwrap();
+        let tree = checkout("managed");
+        let external = checkout("external");
+        git(&["worktree", "remove", external.as_str()]);
+        git(&["worktree", "add", external.as_str(), "external"]);
+        atomic_write(tree.join("dirty"), "uncommitted").unwrap();
+        let state = paths::project_dir(&project).unwrap();
         let created_at = "2026-01-01T00:00:00Z".parse().unwrap();
-        write_worker_meta(&project, "w", "api:w", created_at, None);
+        test_support::write_worker_meta(&project, "w", "api:w", created_at, None);
         let link = directory().unwrap().join(entry.name.as_str());
         deregister(&entry, None).unwrap();
         assert!(link.symlink_metadata().is_err());
@@ -216,31 +264,49 @@ mod tests {
         assert!(project.join(".git").exists() && external.exists());
         assert!(!git(&["worktree", "list", "--porcelain"]).contains(tree.as_str()));
         git(&["worktree", "remove", external.as_str()]);
-        fs::remove_dir_all(trees).unwrap();
-        remove_workspace(&project).unwrap();
+        fs::remove_dir(tree.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn deregister_missing_project_and_refuse_changed_registration() {
-        let path = test_support::temp_test_path("missing-project");
-        let name = ProjectName::parse(path.file_name().unwrap()).unwrap();
-        register(&name, &path).unwrap();
-        let trees = util::home_dir()
-            .unwrap()
+        let project = temp_dir("missing-project");
+        let path = project.canonicalize_utf8().unwrap();
+        let entry = registered(&path);
+        drop(project);
+        let link = entry.checked_link().unwrap();
+        let trees = test_support::home_dir()
             .join(".niles/trees")
             .join(path.strip_prefix("/").unwrap());
-        fs::create_dir_all(trees.join("feat/stale")).unwrap();
-        let mut entry = Entry { name, path };
-        entry.path.push("changed");
-        assert!(
-            deregister(&entry, None)
-                .unwrap_err()
-                .to_string()
-                .contains("registration changed")
-        );
-        entry.path.pop();
-        deregister(&entry, None).unwrap();
-        assert!(find(entry.name.as_str()).unwrap().is_none());
-        assert!(!trees.exists());
+        let legacy = trees.join(".trash/stale");
+        let retired = worker::checkout(&path, "stale")
+            .unwrap()
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("retired")
+            .join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&retired).unwrap();
+        let new_link = link.with_file_name(".replacement");
+        symlink(&path, &new_link).unwrap();
+        fs::rename(new_link, &link).unwrap();
+        let replacement = Entry::read(&link).unwrap();
+        assert_err_contains(deregister(&entry, None), "registration changed");
+        let now = Utc::now();
+        let prune = |observed| prune::project(observed, now, now, true);
+        assert_err_contains(prune(&entry), "registration changed");
+        let session = Scope::ProjectSession(&path).reserve().unwrap();
+        assert_err_contains(prune(&replacement), "busy");
+        drop(session);
+        let active = Scope::Project(&path).reserve_shared().unwrap();
+        assert_err_contains(prune(&replacement), "busy");
+        assert_err_contains(deregister(&replacement, None), "busy");
+        assert!(retired.exists());
+        drop(active);
+        deregister(&replacement, None).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        assert!(legacy.exists());
+        fs::remove_dir(retired).unwrap();
+        fs::remove_dir_all(trees).unwrap();
     }
 }

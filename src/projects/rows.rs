@@ -78,12 +78,8 @@ mod tests {
     }
     #[test]
     fn waiting_sorts_oldest_first() {
-        let entry = |name| Entry {
-            name: super::super::registry::ProjectName::parse(name).unwrap(),
-            path: "/tmp".into(),
-        };
         let row = |name, state| Row {
-            entry: entry(name),
+            entry: Entry::fixture(name, "/tmp".into()),
             state,
         };
         let now = Utc::now();

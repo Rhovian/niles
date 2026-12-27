@@ -9,6 +9,7 @@ use crate::test_support::{
     self, TempDir, assert_err_contains, at, temp_dir, temp_test_path, write_worker_meta,
 };
 use crate::wait::cursor;
+use crate::worker::meta::Generation;
 use crate::worker::{self, WorkerSnapshot, worker_snapshot};
 use anyhow::{Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -96,7 +97,7 @@ impl Sink for RecordingSink {
             bail!("stub worker pane vanished");
         }
         if let Some(dir) = &self.quiet_during_capture {
-            let lock = cursor::open_lock_file(&dir.join("checkin.lock"))?;
+            let lock = store::open_lock_file(&dir.join("checkin.lock"))?;
             lock.try_lock()?;
             Checkin::disarm(dir)?;
         }
@@ -406,7 +407,7 @@ fn arming_a_check_in_records_the_log_length_and_quiet_disarms_it() {
 
     let armed = arm_checkin(
         &dir,
-        at(0),
+        Generation::Legacy(at(0)),
         Cadence {
             delay: Some(Delay::seconds(90)),
             recheck: Recheck::Backoff,
@@ -424,7 +425,7 @@ fn arming_a_check_in_records_the_log_length_and_quiet_disarms_it() {
     let disable = |created_at| {
         arm_checkin(
             &dir,
-            created_at,
+            Generation::Legacy(created_at),
             Cadence {
                 delay: None,
                 recheck: Recheck::Backoff,

@@ -1,10 +1,12 @@
+use super::meta::WorkerMeta;
 use crate::store::{self, atomic_write};
 use crate::util::timestamp_id;
 use crate::{wait, watch};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use std::fs;
+use uuid::Uuid;
 
 const FINAL_PANE_FILE: &str = "final-pane.txt";
 pub(super) fn final_pane_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
@@ -20,20 +22,46 @@ pub(super) fn save_final_pane(archive: &Utf8Path, text: String) -> Result<Option
     Ok(Some(path))
 }
 
-pub(super) fn archive_worker_dir(
-    workspace: &Utf8Path,
-    id: &str,
-    worker_dir: &Utf8Path,
-    archived_at: DateTime<Utc>,
-) -> Result<Utf8PathBuf> {
-    if !worker_dir.exists() {
-        return Ok(worker_dir.to_path_buf());
+pub(super) struct Archive {
+    root: Utf8PathBuf,
+    prefix: String,
+    suffix: Uuid,
+}
+
+impl Archive {
+    // The slot reservation serializes sequence allocation, including across clock rollback.
+    pub(super) fn prepare(workspace: &Utf8Path, worker: Option<&WorkerMeta>) -> Result<Self> {
+        let root = store::archive_dir(workspace)?;
+        fs::create_dir_all(&root).with_context(|| format!("failed to create {root}"))?;
+        let (key, order, suffix) = match worker {
+            Some(meta) => {
+                let previous = store::latest_worker_archive(workspace, &meta.id)?
+                    .map_or(0, |(order, _)| order);
+                let order = previous
+                    .checked_add(1)
+                    .context("archive sequence exhausted")?;
+                (
+                    store::archive_key(&meta.id),
+                    order,
+                    meta.launch_id().unwrap_or_else(Uuid::new_v4),
+                )
+            }
+            None => (".unpublished".to_owned(), 0, Uuid::new_v4()),
+        };
+        Ok(Self {
+            root,
+            prefix: format!("{key}-{order:016x}"),
+            suffix,
+        })
     }
-    let archive_root = store::archive_dir(workspace)?;
-    fs::create_dir_all(&archive_root)
-        .with_context(|| format!("failed to create {archive_root}"))?;
-    let archive_dir = archive_root.join(format!("{id}-{}", timestamp_id(&archived_at)));
-    let _checkin = watch::Checkin::lock(worker_dir)?;
-    wait::with_worker_change(worker_dir, || store::move_dir(worker_dir, &archive_dir))?;
-    Ok(archive_dir)
+
+    pub(super) fn publish(self, worker_dir: &Utf8Path) -> Result<Utf8PathBuf> {
+        let stamp = timestamp_id(&Utc::now());
+        let archive = self
+            .root
+            .join(format!("{}.{stamp}.{}", self.prefix, self.suffix.simple()));
+        let _checkin = watch::Checkin::lock(worker_dir)?;
+        wait::with_worker_change(worker_dir, || store::move_dir(worker_dir, &archive))?;
+        Ok(archive)
+    }
 }

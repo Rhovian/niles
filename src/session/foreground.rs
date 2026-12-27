@@ -1,4 +1,4 @@
-use super::brief::{ManagerSession, prepare_manager_session};
+use super::brief::prepare_manager_session;
 use crate::harness::{Launch, acp};
 use crate::workspace_manifest::WorkspaceManifest;
 use crate::{agents, mux, skills, watch};
@@ -45,40 +45,42 @@ pub(super) async fn launch_foreground_agent(
         .env
         .extend(mux::environment().map(|(key, value)| (key.to_owned(), value.to_owned())));
     eprintln!("skill: {primary}");
-    prepared.write()?;
+    let _running = prepared.write_brief()?;
     launch.configure(&mut invocation, &prepared.dir, &prepared.brief, false)?;
-    let ManagerSession { meta, dir, .. } = prepared;
     if launch.is_headless() {
-        let (_watcher, nudges) = watch::start_headless(&dir, workspace)?;
-        return acp::run(&dir, entry_prompt(&dir), Some(nudges)).await;
+        let (_watcher, nudges) = watch::start_headless(&prepared.dir, workspace)?;
+        prepared.publish()?;
+        let result = acp::run(&prepared.dir, entry_prompt(&prepared.dir), Some(nudges)).await;
+        return prepared.finish(result);
     }
-    if let Some(link) = &meta.session_link {
+    if let Some(link) = &prepared.meta.session_link {
         invocation.args.extend(link.args());
     }
-    invocation.args.push(entry_prompt(&dir));
-
+    invocation.args.push(entry_prompt(&prepared.dir));
+    invocation.resolve_credential()?;
     let _watcher = watch::start(
-        &dir,
+        &prepared.dir,
         workspace,
-        meta.lead_pane.as_deref(),
+        prepared.meta.lead_pane.as_deref(),
         invocation.spec.profile().composer,
     );
-    invocation.resolve_credential()?;
+    prepared.publish()?;
     let status = run_foreground_process(
         workspace,
         invocation.binary,
         &invocation.args,
         &invocation.env,
-    )?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        bail!(
-            "foreground agent `{agent}` exited with {}",
-            exit_code_label(status.code())
-        )
-    }
+    );
+    prepared.finish(status.and_then(|status| {
+        if status.success() {
+            Ok(())
+        } else {
+            bail!(
+                "foreground agent `{agent}` exited with {}",
+                exit_code_label(status.code())
+            )
+        }
+    }))
 }
 
 fn run_foreground_process(

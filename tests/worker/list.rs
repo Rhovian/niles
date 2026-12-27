@@ -15,8 +15,10 @@ fn workers_prints_complete_json_for_readable_and_unreadable_workers() {
         "deadline=2026-02-03T04:05:06Z\ndelay=300\nrecheck=backoff\narmed_len=0\n",
     )
     .unwrap();
-    write_worker(&env.root, "b-clear", "old:niles-b-clear", None, b"");
-    write_corrupt_worker_fixture(&env.root, "z-unreadable");
+    let log = b"closed: exited\n";
+    let clear = write_worker(&env.root, "b-clear", "old:niles-b-clear", None, log);
+    atomic_write(clear.join("status.cursor"), log.len().to_string()).unwrap();
+    let broken = write_corrupt_worker_fixture(&env.root, "z-unreadable");
 
     let recovered = format!(
         "recovered:niles-renamed\t{}\tb-clear\t0",
@@ -31,16 +33,42 @@ fn workers_prints_complete_json_for_readable_and_unreadable_workers() {
         .unwrap();
 
     assert_command_success("workers", &output);
-    let metadata_path = state_dir(&env.root).join("worker/z-unreadable/meta.json");
-    let error = format!(
-        "failed to parse {}: missing field `skill` at line 4 column 1",
-        metadata_path.display()
-    );
-    let error = serde_json::to_string(&error).unwrap();
+    let metadata_path = broken.join("meta.json");
+    let context = format!("failed to parse {}", metadata_path.display());
+    let cause = "missing field `skill` at line 4 column 1";
+    let hint = "niles quarantine z-unreadable";
+    assert!(stderr_of(&output).contains(hint));
+    let wait = env.run(&["wait", "--timeout", "0"]);
+    assert_failure_contains("wait blocked", &wait, hint);
+    assert!(wait.stdout.is_empty());
+    let close = env.run(&["close", "z-unreadable"]);
+    assert!(stderr_of(&close).contains(hint));
+    assert_failure_contains("close unreadable worker", &close, &context);
+    assert!(stderr_of(&close).contains(cause));
+    let error = serde_json::to_string(&format!("to isolate unreadable metadata without stopping the worker, run `{hint}`: {context}: {cause}")).unwrap();
     assert_eq!(
         stdout_of(&output),
         format!(
-            "{{\"workers\":[{{\"id\":\"a-readable\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":\"json\",\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"live\"}},\"wake\":\"pending\",\"last_status\":\"done: complete\",\"state\":\"waiting\",\"checkin\":{{\"deadline\":\"2026-02-03T04:05:06Z\"}},\"error\":null}},{{\"id\":\"b-clear\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":null,\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"orphan-recovered\",\"target\":\"recovered:niles-renamed\"}},\"wake\":\"clear\",\"last_status\":null,\"state\":\"waiting\",\"checkin\":null,\"error\":null}},{{\"id\":\"z-unreadable\",\"skill\":null,\"agent\":null,\"tree\":null,\"task_label\":null,\"started_at\":null,\"window\":null,\"wake\":null,\"last_status\":null,\"state\":null,\"checkin\":null,\"error\":{error}}}]}}\n"
+            "{{\"workers\":[{{\"id\":\"a-readable\",\"generation\":null,\"phase\":\"legacy\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":\"json\",\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"live\"}},\"wake\":\"pending\",\"last_status\":\"done: complete\",\"state\":\"waiting\",\"checkin\":{{\"deadline\":\"2026-02-03T04:05:06Z\"}},\"error\":null}},{{\"id\":\"b-clear\",\"generation\":null,\"phase\":\"exited\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":null,\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"orphan-recovered\",\"target\":\"recovered:niles-renamed\"}},\"wake\":\"clear\",\"last_status\":\"closed: exited\",\"state\":\"waiting\",\"checkin\":null,\"error\":null}},{{\"id\":\"z-unreadable\",\"generation\":null,\"phase\":\"unreadable\",\"skill\":null,\"agent\":null,\"tree\":null,\"task_label\":null,\"started_at\":null,\"window\":null,\"wake\":null,\"last_status\":null,\"state\":null,\"checkin\":null,\"error\":{error}}}]}}\n"
         )
     );
+    atomic_write(broken.join("report.md"), "ready").unwrap();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let as_worker = |args: &[&str]| {
+        env.niles(&env.root, args)
+            .env("NILES_AGENT_DIR", &broken)
+            .env("NILES_AGENT_GENERATION", &generation)
+            .output()
+            .unwrap()
+    };
+    for kind in ["done", "working"] {
+        let failed = as_worker(&["agent", "status", kind, "update"]);
+        assert_failure_contains(kind, &failed, cause);
+        assert!(!stderr_of(&failed).contains("niles quarantine"));
+    }
+    let isolate = ["quarantine", "z-unreadable"];
+    assert_failure_contains("self-quarantine", &as_worker(&isolate), "lead");
+    assert_command_success("isolate", &env.run(&isolate));
+    let resumed = env.run(&["wait", "--timeout", "0"]);
+    assert_success_contains("retry wait", &resumed, "a-readable done: complete");
 }

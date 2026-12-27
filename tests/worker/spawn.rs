@@ -210,7 +210,7 @@ fn spawn_rejects_invalid_input_before_writing_a_worker() {
             false,
         ),
         (
-            "archive",
+            "ArCHive",
             "solo",
             &[][..],
             "worker id 'archive' is reserved",

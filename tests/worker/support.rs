@@ -5,6 +5,13 @@ pub(crate) use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) fn reservation_file(env: &TestEnv, key: serde_json::Value) -> fs::File {
+    use sha2::{Digest, Sha256};
+    let locks = env.home.join(".niles/locks");
+    fs::create_dir_all(&locks).unwrap();
+    fs::File::create(locks.join(hex::encode(Sha256::digest(key.to_string())))).unwrap()
+}
+
 pub(crate) fn headless_by_default(env: &TestEnv) {
     edit_manifest(&env.root, |body| {
         format!("{body}workers: {{mode: headless, billing: subscription}}\n")

@@ -9,6 +9,7 @@ use super::cadence::{Delay, Recheck, parse_delay, parse_recheck};
 use crate::store::atomic_write;
 use crate::telemetry::SessionState;
 use crate::wait::cursor::lock_exclusive;
+use crate::worker::meta::Generation;
 use crate::worker::{self, ActionableWake, WorkerSnapshot};
 use crate::{store, util};
 use anyhow::{Context, Result};
@@ -26,7 +27,7 @@ const LOCK_FILE: &str = "checkin.lock";
 /// to a different worker after close and respawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlannedCheckin {
-    pub(super) generation: Option<DateTime<Utc>>,
+    pub(super) generation: Option<Generation>,
     pub(super) checkin: Checkin,
 }
 
@@ -102,7 +103,7 @@ impl Checkin {
     /// case this path already points to a replacement.
     pub(crate) fn lock_current(
         dir: &Utf8Path,
-        generation: Option<DateTime<Utc>>,
+        generation: Option<Generation>,
     ) -> Result<Option<File>> {
         let lock = Self::lock(dir)?;
         Ok(worker::meta::is_current(dir, generation)?.then_some(lock))

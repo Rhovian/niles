@@ -25,6 +25,10 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     assert_command_success("lead", &start);
     let mut sessions = fs::read_dir(state_dir(&env.root).join("sessions")).unwrap();
     let dir = sessions.next().unwrap().unwrap().path();
+    // The stub has exited. Model a still-running lead for the pane probes below.
+    edit_json(dir.join("session.json"), |meta| {
+        meta.as_object_mut().unwrap().remove("ended_at").unwrap();
+    });
     let lead_meta = read_json(dir.join("session.json"));
     let store = env.home.join(".claude/projects/project");
     fs::create_dir_all(&store).unwrap();

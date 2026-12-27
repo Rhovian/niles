@@ -48,6 +48,7 @@ impl Fixture {
                 model: Some("test-model".into()),
                 effort: None,
                 created_at: chrono::Utc::now(),
+                ended_at: None,
                 workspace: root.to_path_buf(),
                 brief: root.join("agent.md"),
                 lead_pane: None,
@@ -464,6 +465,7 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
         Ok(records.lock().unwrap().first().map(|record| chat::Chat {
             destination: chat::Destination::worker("project", "worker"),
             transcript: TranscriptSource {
+                generation: None,
                 link: record.meta.session_link.clone(),
                 workspace: record.meta.workspace.clone(),
                 needle: record.meta.brief.clone(),
@@ -479,10 +481,7 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
     observer.read_new(&source()).unwrap();
     let (mut feed, snapshot) = feed::Feed::open(lookup().unwrap().unwrap()).unwrap();
     assert_eq!(
-        serde_json::to_value(snapshot)
-            .unwrap()
-            .pointer("/turns/0/id")
-            .unwrap(),
+        json_field(&serde_json::to_value(snapshot).unwrap(), "/turns/0/id"),
         "project/worker:0"
     );
     assert!(feed.poll(&lookup).unwrap().unwrap().is_empty());

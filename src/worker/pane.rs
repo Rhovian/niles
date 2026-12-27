@@ -1,4 +1,4 @@
-use super::meta::read_meta;
+use super::meta::{Generation, read_meta};
 use super::worker_dir;
 use crate::agent_window::shell_quote;
 use crate::commands::Output;
@@ -16,7 +16,7 @@ use crate::workspace_manifest::setup::SetupSelection;
 use crate::{util, wait, watch, worker};
 use anyhow::{Context, Result, ensure};
 use camino::Utf8PathBuf;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 
 /// How far back a bare `niles peek` reads.
 ///
@@ -24,7 +24,7 @@ use chrono::{DateTime, Utc};
 pub(crate) const DEFAULT_PEEK_LINES: usize = 200;
 struct WorkerPane {
     id: String,
-    created_at: DateTime<Utc>,
+    generation: Generation,
     target: WindowTarget,
     /// The workspace the worker belongs to, where its check-in defaults are read.
     project: Utf8PathBuf,
@@ -83,14 +83,14 @@ pub fn send(
     // Native delivery resolves a reusable window name. Reserve it before
     // validating the generation, without serializing independent senders.
     let reservation = (!target.headless)
-        .then(|| Scope::NativeSend(&util::current_dir_utf8()?, id).reserve())
+        .then(|| Scope::Worker(&util::current_dir_utf8()?, id).reserve_shared())
         .transpose()?;
     // Read before the message is typed: a report that lands while the send is in flight is the
     // worker answering this assignment, and a baseline taken afterwards would swallow it.
     let connect = || Ok((worker::status_log_len(dir)?, target.harness()?));
     let skipped = |line: &str| Ok(writeln!(output.err, "skipped unconsumed wake: {line}")?);
     let (assignment, (armed_len, mut harness)) =
-        wait::prepare_send(id, dir, target.created_at, skipped, connect)?;
+        wait::prepare_send(id, dir, target.generation, skipped, connect)?;
     let dispatched_at = Utc::now();
     // An unreported follow-up stays visible to wait even when check-ins are disabled.
     util::append_line(&wake::status_log_path(dir), FOLLOWUP_STARTED)?;
@@ -99,7 +99,7 @@ pub fn send(
     drop(harness);
     // A message to a worker is an assignment, so the lead arms a check-in with it — the same
     // contract `spawn` writes, and the one thing a worker cannot do for itself.
-    let armed = watch::arm_checkin(dir, target.created_at, cadence, armed_len, dispatched_at)?;
+    let armed = watch::arm_checkin(dir, target.generation, cadence, armed_len, dispatched_at)?;
     drop(reservation);
 
     if disposition == InputDisposition::Queued {
@@ -124,7 +124,7 @@ fn worker_target(id: String) -> Result<WorkerPane> {
     })?;
     Ok(WorkerPane {
         id,
-        created_at: meta.created_at,
+        generation: meta.generation(),
         target,
         project: meta.project,
         dir,
@@ -141,7 +141,7 @@ pub(crate) fn cancel(id: String, output: &mut Output<'_>) -> Result<()> {
 
 pub(crate) fn resume(id: String) -> Result<()> {
     let project = util::current_dir_utf8()?;
-    let _project = Scope::Project(&project).reserve()?;
+    let _project = Scope::Project(&project).reserve_shared()?;
     let _worker = Scope::Worker(&project, &id).reserve()?;
     let target = worker_target(id)?;
     let meta = read_meta(&target.dir)?;

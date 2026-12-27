@@ -1,5 +1,5 @@
-use super::archive::{archive_worker_dir, save_final_pane};
-use super::meta::{WorkerMeta, meta_path, read_meta_if_exists};
+use super::archive::{Archive, save_final_pane};
+use super::meta::{Generation, WorkerMeta, WorkerTree, read_meta_if_exists};
 use super::resolve::{action_window, no_live_worker_message};
 use super::validation::{validate_id, validate_task_label};
 use super::worktree;
@@ -10,7 +10,6 @@ use crate::util;
 use crate::wake::{self, WakeKind};
 use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::Utc;
 use std::{fs, io};
 
 const FINAL_PANE_CAPTURE_LINES: usize = 2000;
@@ -51,71 +50,46 @@ pub fn worker_close(
 ) -> Result<()> {
     match (id, task_label, all) {
         (Some(id), None, false) => {
-            let outcome = close_worker_once(&id)?;
+            let outcome = close_worker_once(&id, None)?;
             print_single_close_outcome(&outcome, output)?;
             Ok(())
         }
-        (None, Some(label), false) => close_workers_by_task(&label, output),
-        (None, None, true) => close_all_workers(output),
+        (None, Some(label), false) => close_worker_group(Some(&label), output),
+        (None, None, true) => close_worker_group(None, output),
         _ => bail!("use a worker id, --task <label>, or --all"),
     }
 }
 
-fn close_workers_by_task(label: &str, output: &mut Output<'_>) -> Result<()> {
-    validate_task_label(label)?;
-    let selection = select_worker_ids_by_task(label)?;
-    if selection.ids.is_empty() && selection.unreadable.is_empty() {
-        bail!("no live workers with task label {label}");
+fn close_worker_group(label: Option<&str>, output: &mut Output<'_>) -> Result<()> {
+    if let Some(label) = label {
+        validate_task_label(label)?;
     }
-    close_worker_group(
-        format!("--task {label}"),
-        selection.ids,
-        selection.unreadable,
-        output,
-    )
-}
-
-fn close_all_workers(output: &mut Output<'_>) -> Result<()> {
-    let ids = close_all_worker_ids()?;
-    if ids.is_empty() {
+    let mut selected = Vec::new();
+    for worker in super::snapshot::metadata_snapshot(&util::current_dir_utf8()?)? {
+        // An unreadable record cannot be ruled out by label. Report it in either selection.
+        if let (Some(label), Some(meta)) = (label, &worker.meta)
+            && meta.task_label.as_deref() != Some(label)
+        {
+            continue;
+        }
+        let generation = worker.metadata().map(WorkerMeta::generation);
+        selected.push((worker.id, generation));
+    }
+    if selected.is_empty() {
+        if let Some(label) = label {
+            bail!("no live workers with task label {label}");
+        }
         writeln!(output.out, "no live workers")?;
         return Ok(());
     }
-    close_worker_group("--all".to_owned(), ids, Vec::new(), output)
-}
-
-struct WorkerCloseSelection {
-    ids: Vec<String>,
-    /// Workers whose `meta.json` could not be read at all. They cannot be matched or skipped by
-    /// label, and niles cannot reach them (the target lives only in `meta.json`), so they are
-    /// surfaced for manual removal rather than treated as outside the requested task label.
-    unreadable: Vec<(String, String)>,
-}
-
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "both counts come from owned, nonzero-sized vectors"
-)]
-fn close_worker_group(
-    selection: String,
-    ids: Vec<String>,
-    selection_failures: Vec<(String, String)>,
-    output: &mut Output<'_>,
-) -> Result<()> {
     writeln!(
         output.out,
         "workers[{}]{{id,status,archive}}:",
-        ids.len() + selection_failures.len()
+        selected.len()
     )?;
-
     let mut failures = Vec::new();
-    for (id, err) in selection_failures {
-        writeln!(output.out, "  {id},failed,-")?;
-        writeln!(output.err, "worker {id} close failed: {err}")?;
-        failures.push(id);
-    }
-    for id in ids {
-        match close_worker_once(&id) {
+    for (id, generation) in selected {
+        match generation.and_then(|generation| close_worker_once(&id, Some(generation))) {
             Ok(outcome) => print_group_close_success(&outcome, output)?,
             Err(err) => {
                 writeln!(output.out, "  {id},failed,-")?;
@@ -128,27 +102,13 @@ fn close_worker_group(
     if failures.is_empty() {
         Ok(())
     } else {
+        let selection = label.map_or_else(|| "--all".to_owned(), |label| format!("--task {label}"));
         bail!(
             "close {selection} failed for {} worker(s): {}",
             failures.len(),
             failures.join(", ")
         )
     }
-}
-
-fn select_worker_ids_by_task(label: &str) -> Result<WorkerCloseSelection> {
-    let mut ids = Vec::new();
-    let mut unreadable = Vec::new();
-    for entry in store::worker_locations(&util::current_dir_utf8()?)? {
-        match read_meta_if_exists(&entry.worker_dir) {
-            Ok(Some(meta)) if meta.task_label.as_deref() == Some(label) => ids.push(entry.id),
-            Ok(_) => {}
-            // An unreadable worker carries no label, so it can neither match nor be skipped by
-            // `label`; it is kept apart and surfaced for manual removal.
-            Err(err) => unreadable.push((entry.id, format!("{err:#}"))),
-        }
-    }
-    Ok(WorkerCloseSelection { ids, unreadable })
 }
 
 fn print_single_close_outcome(outcome: &WorkerCloseOutcome, output: &mut Output<'_>) -> Result<()> {
@@ -193,12 +153,12 @@ fn print_group_close_success(outcome: &WorkerCloseOutcome, output: &mut Output<'
 
 #[derive(Clone, Copy)]
 enum Lookup<'a> {
-    Local,
+    Local(Option<Generation>),
     Owned(Option<(&'static dyn mux::Backend, &'a mux::SessionName)>),
 }
 
-fn close_worker_once(id: &str) -> Result<WorkerCloseOutcome> {
-    close_at(&util::current_dir_utf8()?, id, Lookup::Local)?
+fn close_worker_once(id: &str, expected: Option<Generation>) -> Result<WorkerCloseOutcome> {
+    close_at(&util::current_dir_utf8()?, id, Lookup::Local(expected))?
         .with_context(|| no_live_worker_message(id))
 }
 
@@ -235,7 +195,7 @@ fn close_at(
     lookup: Lookup<'_>,
 ) -> Result<Option<WorkerCloseOutcome>> {
     validate_id(id)?;
-    let _project_lock = Scope::Project(project).reserve()?;
+    let _project_lock = Scope::Project(project).reserve_shared()?;
     let _worker_lock = Scope::Worker(project, id).reserve()?;
     let Some(worker_dir) = store::worker_location(project, id)? else {
         return Ok(None);
@@ -258,7 +218,11 @@ fn close_at(
             }
             Ok((server, state, target))
         }
-        Lookup::Local => {
+        Lookup::Local(expected) => {
+            ensure!(
+                expected.is_none_or(|g| g == meta.generation()),
+                "worker {id} changed before close"
+            );
             let server = mux::backend();
             meta.check_local_socket()?;
             mux::local_name(&meta.window)?;
@@ -277,23 +241,25 @@ fn close_at(
     };
     let tree = meta
         .tree
-        .as_deref()
-        .map(|tree| Scope::Tree(tree).reserve().map(|lock| (tree, lock)))
+        .as_ref()
+        .map(|tree| Scope::Tree(tree.path()).reserve().map(|lock| (tree, lock)))
         .transpose()?;
+    let archive = Archive::prepare(project, Some(&meta))?;
     let (window, capture) = close_window(target, &meta, &worker_dir, lookup)?;
-    let finished_at = Utc::now();
-    let archive_dir = archive_worker_dir(project, id, &worker_dir, finished_at)?;
+    let archive_dir = archive.publish(&worker_dir)?;
     let pane = capture.and_then(|text| save_final_pane(&archive_dir, text));
     let tree = match tree {
+        Some((WorkerTree::External(_), _)) | None => None,
         Some(_)
             if window.kill_failure().is_some()
                 || matches!(window, WindowCloseOutcome::Unknown { .. }) =>
         {
             Some("kept: worker window may still be running".to_owned())
         }
-        Some((tree, lock)) => worktree::retire(&meta.project, tree, lock)
-            .with_context(|| format!("worker {id} closed but the tree was not retired"))?,
-        None => None,
+        Some((WorkerTree::Managed(tree), lock)) => Some(
+            worktree::retire(project, tree, lock)
+                .with_context(|| format!("worker {id} closed but the tree was not retired"))?,
+        ),
     };
     Ok(Some(WorkerCloseOutcome {
         id: id.to_owned(),
@@ -413,12 +379,4 @@ impl WindowCloseOutcome {
             Self::Unknown { error } => Some(format!("unknown:{error}")),
         }
     }
-}
-
-fn close_all_worker_ids() -> Result<Vec<String>> {
-    Ok(store::worker_locations(&util::current_dir_utf8()?)?
-        .into_iter()
-        .filter(|entry| meta_path(&entry.worker_dir).exists())
-        .map(|entry| entry.id)
-        .collect())
 }

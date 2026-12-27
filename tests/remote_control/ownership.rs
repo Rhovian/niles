@@ -219,6 +219,13 @@ fi"#,
                 let rows = listing.get("projects").and_then(Value::as_array).unwrap();
                 project_row(rows, "api").clone()
             };
+            let record = |root: &Path| {
+                common::state_dir_at(&env.home, root)
+                    .join("sessions")
+                    .join(&lead_id)
+                    .join("session.json")
+            };
+            let saved = record(&env.root);
             let row = api_project();
             let choices = row
                 .get("session_candidates")
@@ -254,6 +261,9 @@ fi"#,
                 400,
             );
             atomic_write(marker(&env, "panes"), marker_pane).unwrap();
+            edit_json(&saved, |meta| meta["ended_at"] = json!(now));
+            assert!(api_project().get("session_candidates").is_some());
+            edit_json(&saved, |meta| meta["ended_at"] = Value::Null);
             server.status(
                 "DELETE",
                 &format!("/api/projects/api/session?candidate={}", choice("tmux")),
@@ -278,6 +288,11 @@ fi"#,
                     .contains(&format!("desk:{lead_id}"))
             );
             server.status("DELETE", "/api/projects/desk/session", "", 200);
+            assert!(
+                read_json(record(&first))
+                    .get("ended_at")
+                    .is_some_and(Value::is_string)
+            );
             assert_eq!(desk.closed(), ["desk"]);
             assert!(other.closed().is_empty());
             server.status("DELETE", "/api/projects/managed/session", "", 200);
@@ -291,6 +306,11 @@ fi"#,
             assert!(marker(&env, "custom.running").exists());
             server.status("DELETE", "/api/projects/api/session", "", 200);
             assert!(env.tmux_log().contains("kill-session -t $1"));
+            assert!(
+                read_json(saved)
+                    .get("ended_at")
+                    .is_some_and(Value::is_string)
+            );
             assert_eq!(managed.closed(), ["managed"]);
             // The remaining claim becomes usable and a stale selection still cannot reach it.
             let row = api_project();

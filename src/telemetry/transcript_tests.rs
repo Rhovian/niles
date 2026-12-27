@@ -295,7 +295,7 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     let mut frames = encode(head);
     frames.extend(encode(tail));
     let (workspace, needle) = (Utf8Path::new("/w"), Utf8Path::new("/w/report.md"));
-    let read = |path| codex::read_codex_source(&home, workspace, path, created_at);
+    let read = |path| codex::read_codex_source(&home, workspace, Opening::Path(path), created_at);
     atomic_write(plain.with_extension("jsonl.tmp"), &body).unwrap();
     atomic_write(&plain, "bad\n").unwrap();
     assert!(read(needle).unwrap().is_none());
@@ -408,7 +408,7 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     )
     .unwrap();
     assert!(
-        codex::read_codex(&home, workspace, needle, created_at)
+        codex::read_codex(&home, workspace, Opening::Path(needle), created_at)
             .unwrap()
             .is_none()
     );

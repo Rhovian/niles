@@ -13,7 +13,7 @@ fn lead(env: &TestEnv, id: &str, pane: &str) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     let meta = serde_json::json!({
         "id": id, "entry_skill": "lead", "agent": "claude", "created_at": "2026-01-02T03:04:05Z",
-        "workspace": env.root, "brief": dir.join("lead.md"), "lead_pane": pane,
+        "workspace": env.root, "brief": dir.join("lead.md"), "lead_pane": pane, "lead_launch":"expected",
     });
     atomic_write(dir.join("session.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
     dir.join("decisions.log")
@@ -22,6 +22,7 @@ fn lead(env: &TestEnv, id: &str, pane: &str) -> PathBuf {
 fn log(env: &TestEnv, pane: &str, args: &[&str]) -> Output {
     env.niles(&env.root, args)
         .env("TMUX_PANE", pane)
+        .env("NILES_LEAD_LAUNCH", "expected")
         .output()
         .unwrap()
 }
@@ -68,8 +69,16 @@ fn project_keys_isolate_previously_colliding_workspaces() {
 #[test]
 fn log_appends_timestamped_decisions_to_the_current_lead() {
     let env = TestEnv::new("niles-global-log");
-    let old = lead(&env, "a", "%8");
+    let old = lead(&env, "a", "%9");
     let log_path = lead(&env, "z", "%9");
+    lead(&env, "zz", "%8");
+    let mut manual = env.niles(&env.root, &["log", "-", "manual"]);
+    manual
+        .env("TMUX_PANE", "%9")
+        .env_remove("NILES_LEAD_LAUNCH");
+    let reject =
+        |label, output: Output| assert_failure_contains(label, &output, "current lead session");
+    reject("reused pane", manual.output().unwrap());
     atomic_write(&log_path, "earlier decision").unwrap();
     for (id, decision) in [
         ("impl", "codex-trim commissioned: operator asked"),
@@ -79,12 +88,25 @@ fn log_appends_timestamped_decisions_to_the_current_lead() {
         assert_command_success("log", &output);
         assert!(output.stdout.is_empty());
     }
+    let record = log_path.with_file_name("session.json");
+    edit_json(&record, |meta| {
+        meta["lead_launch"] = serde_json::Value::Null
+    });
+    reject("inactive manual lead", manual.output().unwrap());
+    let runner = fs::File::open(log_path.parent().unwrap()).unwrap();
+    runner.try_lock().unwrap();
+    assert_command_success("running manual lead", &manual.output().unwrap());
+    edit_json(&record, |meta| {
+        meta["ended_at"] = "2026-01-02T04:00:00Z".into()
+    });
+    reject("ended lead", manual.output().unwrap());
     let body = fs::read_to_string(log_path).unwrap();
     let mut lines = body.lines();
     assert_eq!(lines.next().unwrap(), "earlier decision");
     for expected in [
         "impl codex-trim commissioned: operator asked",
         "- red: fixed",
+        "- manual",
     ] {
         let (timestamp, decision) = lines.next().unwrap().split_once(' ').unwrap();
         chrono::DateTime::parse_from_rfc3339(timestamp).unwrap();

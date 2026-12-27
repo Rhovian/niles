@@ -180,10 +180,28 @@ paths. Pointing `CARGO_TARGET_DIR` at the main checkout reuses its build cache.
 
 `setup` runs once through `sh -c` in each newly created tree, before the worker starts, with
 stdin closed; use it for steps such as `uv sync` or `pnpm install`. If it fails, the spawn fails
-and the new tree is removed, so a retry runs setup again; the branch stays, so retry without
-`--base`. If an interrupted setup blocks the branch, the error names the `.pending` file to
-remove after cleaning up the tree. Setup runs with your permissions, so only put commands here
-you would run yourself.
+and Niles asks Git to remove the new checkout. The branch stays, so retry without
+`--base`. Setup runs with your permissions. Only put commands here you would run yourself.
+
+### Recovering worktrees
+
+Niles leaves legacy `~/.niles/trees/<absolute workspace path>/<branch>` checkouts and old
+`.trash` entries alone. A directory there can also belong to a nested project. To keep
+working in a verified checkout, pass `--tree <path>`. Closing that worker leaves it in place.
+
+To recreate a checkout after an upgrade or interrupted setup, stop setup and any workers
+using it. Restore a moved or missing project first. From the owning repository, use
+`git worktree list --porcelain` to confirm the exact path and branch. Inspect
+`git -C <path> status --ignored` and save local work, including ignored files. Run
+`git worktree remove <path>` only for that checkout. Never delete a shared parent directory.
+Retry with `--worktree <branch>` without `--base`. For a completed checkout left on another
+branch or detached HEAD, finish any rebase or bisect and switch back to the original branch
+before rejoining.
+
+You can delete an individual legacy `.trash` entry by hand after confirming it is retired,
+contains no work you need and belongs to no nested project. Preserve ambiguous entries.
+A hidden `.<uuid>` directory under `retired/` indicates an interrupted move. Inspect it and
+the owning repository's worktree list before recovering files or removing anything.
 
 ## Check-ins
 
@@ -204,8 +222,10 @@ disables check-ins, and a fixed `recheck` must be above zero. `--checkin` on a c
 - `~/.niles/cache/`: checkouts of skills pinned with `niles skills import`, which also writes a
   `SKILL.ref` pointer under `.niles/skills/` or `~/.niles/skills/`.
 - `~/.niles/config.yaml`: settings saved in the config panel.
-- `~/.niles/trees/<absolute workspace path>/<branch>`, plus its Git branch, for `--worktree`
-  spawns.
+- `~/.niles/checkouts/<workspace key>/active/<branch key>` for `--worktree` spawns.
+  The branch key is the SHA-256 digest of the branch name in lowercase hex. Niles records
+  successful setup in the linked worktree's Git directory. Reserve the sibling `retired/`
+  directory for Niles. Prune deletes UUID-named directories there regardless of their contents.
 - `~/.niles/remote/`: push keys and subscriptions, if you use [remote access](remote.md).
 - One tmux session per project, with status bar options set on that session only.
 

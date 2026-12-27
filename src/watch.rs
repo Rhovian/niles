@@ -6,6 +6,7 @@
 use crate::mux::Target;
 use crate::wake::WakeKind;
 use crate::worker;
+use crate::worker::meta::Generation;
 use crate::workspace_manifest::setup::SetupSelection;
 use crate::{util, wait, workspace_manifest};
 use anyhow::{Context, Result};
@@ -96,39 +97,6 @@ fn install_panic_hook(log: WatchLog) {
             previous(info);
         }
     }));
-}
-
-#[cfg(test)]
-mod panic_tests {
-    use super::*;
-    use crate::test_support::temp_test_path;
-
-    #[test]
-    #[expect(
-        clippy::panic,
-        reason = "inject a thread panic to exercise the panic hook"
-    )]
-    fn a_panicking_watcher_is_recorded_by_its_hook() {
-        let session = temp_test_path("panic-session");
-        fs::create_dir_all(&session).unwrap();
-        let log = WatchLog {
-            path: session.join(WATCH_LOG),
-        };
-        let handle = thread::Builder::new()
-            .name(WATCH_THREAD_NAME.to_owned())
-            .spawn(move || {
-                install_panic_hook(log);
-                panic!("broken watcher");
-            })
-            .unwrap();
-
-        join_watcher(handle);
-
-        let body = fs::read_to_string(session.join(WATCH_LOG)).unwrap();
-        assert!(body.contains("watcher panic:"), "{body}");
-        assert!(body.contains("broken watcher"), "{body}");
-        fs::remove_dir_all(&session).unwrap();
-    }
 }
 
 /// Starts the watcher with the native lead's recorded pane so focus changes cannot redirect nudges.
@@ -231,12 +199,12 @@ pub(crate) fn checkin_cadence(
 /// Returns the delay armed, or `None` when the cadence asked for no check-in at all.
 pub(crate) fn arm_checkin(
     worker_dir: &Utf8Path,
-    created_at: DateTime<Utc>,
+    generation: Generation,
     cadence: Cadence,
     armed_len: u64,
     now: DateTime<Utc>,
 ) -> Result<Option<Duration>> {
-    let _lock = Checkin::lock_current(worker_dir, Some(created_at))?
+    let _lock = Checkin::lock_current(worker_dir, Some(generation))?
         .with_context(|| format!("worker at {worker_dir} changed during dispatch"))?;
     let Some(delay) = cadence.delay else {
         // `off`/`0` asks for no check-in and has to mean it: leaving the previous one armed would
@@ -303,8 +271,8 @@ fn tick(
     let mut snapshot = scope
         .snapshot(|line| sink.note(line))
         .context("failed to read the workspace")?;
-    if memory.reports_only {
-        for worker in &mut snapshot {
+    for worker in &mut snapshot {
+        if memory.reports_only || worker.published_only() {
             wait::check_exit(&scope.workspace, worker)?;
         }
     }
@@ -460,5 +428,38 @@ impl WatchLog {
             .append(true)
             .open(&self.path)
             .and_then(|mut file| writeln!(file, "{stamp} {line}"));
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use super::*;
+    use crate::test_support::temp_test_path;
+
+    #[test]
+    #[expect(
+        clippy::panic,
+        reason = "inject a thread panic to exercise the panic hook"
+    )]
+    fn a_panicking_watcher_is_recorded_by_its_hook() {
+        let session = temp_test_path("panic-session");
+        fs::create_dir_all(&session).unwrap();
+        let log = WatchLog {
+            path: session.join(WATCH_LOG),
+        };
+        let handle = thread::Builder::new()
+            .name(WATCH_THREAD_NAME.to_owned())
+            .spawn(move || {
+                install_panic_hook(log);
+                panic!("broken watcher");
+            })
+            .unwrap();
+
+        join_watcher(handle);
+
+        let body = fs::read_to_string(session.join(WATCH_LOG)).unwrap();
+        assert!(body.contains("watcher panic:"), "{body}");
+        assert!(body.contains("broken watcher"), "{body}");
+        fs::remove_dir_all(&session).unwrap();
     }
 }

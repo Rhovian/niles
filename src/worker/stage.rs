@@ -1,8 +1,8 @@
+use super::agent_status::StatusTarget;
 use crate::commands::Output;
 use crate::skills::SkillName;
 use crate::store;
 use crate::util::append_line;
-use crate::wait::cursor;
 use crate::wake::{self, WakeKind};
 use crate::workspace_manifest::Rounds;
 use anyhow::{Context, Result, ensure};
@@ -35,9 +35,13 @@ fn retry(count: usize, limit: usize) -> String {
     format!("gates failing; fix and stage again (round {count} of {limit}), or report `blocked`")
 }
 
-fn locked_state(dir: &Utf8Path) -> Result<LockedState> {
+fn locked_state(target: &StatusTarget) -> Result<LockedState> {
+    let dir = &target.dir;
     let path = dir.join("stage.lock");
-    let lock = cursor::open_lock_file(&path)?;
+    let lock = {
+        let _launch = target.lock()?;
+        store::open_lock_file(&path)?
+    };
     lock.lock()
         .with_context(|| format!("failed to lock {path}"))?;
     let log = wake::status_log_path(dir);
@@ -79,13 +83,14 @@ fn report_path(dir: &Utf8Path) -> Result<Utf8PathBuf> {
     Ok(report)
 }
 
-pub(super) fn done(dir: &Utf8Path, detail: &str) -> Result<()> {
+pub(super) fn done(target: &StatusTarget, detail: &str) -> Result<()> {
+    let dir = &target.dir;
     let report = report_path(dir)?;
     let meta = super::meta::read_meta(dir)?;
     let state = if meta.on_stage.is_empty() && meta.gates.is_none() {
         None
     } else {
-        Some(locked_state(dir)?)
+        Some(locked_state(target)?)
     };
     let mut annotation = String::new();
     if let Some(state) = &state {
@@ -108,6 +113,7 @@ pub(super) fn done(dir: &Utf8Path, detail: &str) -> Result<()> {
             }
         }
     }
+    let _launch = target.lock()?;
     append_line(
         &wake::status_log_path(dir),
         &wake::line(
@@ -121,7 +127,8 @@ pub(super) fn done(dir: &Utf8Path, detail: &str) -> Result<()> {
     clippy::arithmetic_side_effects,
     reason = "rounds own storage; current count is below the round limit"
 )]
-pub(super) fn stage(dir: &Utf8Path, detail: &str, output: &mut Output<'_>) -> Result<()> {
+pub(super) fn stage(target: &StatusTarget, detail: &str, output: &mut Output<'_>) -> Result<()> {
+    let dir = &target.dir;
     let report = report_path(dir)?;
     let meta = super::meta::read_meta(dir)?;
     ensure!(
@@ -129,7 +136,7 @@ pub(super) fn stage(dir: &Utf8Path, detail: &str, output: &mut Output<'_>) -> Re
         "skill {} has no stage configuration; report done",
         meta.skill
     );
-    let mut state = locked_state(dir)?;
+    let mut state = locked_state(target)?;
     let limit = limit(&meta);
     ensure!(
         state.count < limit,
@@ -144,8 +151,9 @@ pub(super) fn stage(dir: &Utf8Path, detail: &str, output: &mut Output<'_>) -> Re
         .gates
         .as_ref()
         .map_or(&[][..], |gates| gates.post.as_slice());
+    let number = state.rounds.len() + 1;
     for gate in gates {
-        if !super::gates::run(gate, meta.agent_dir(), dir, state.rounds.len() + 1, output)? {
+        if !super::gates::run(gate, meta.agent_dir(), target, number, output)? {
             round.failed.push(gate.name.clone());
         }
     }
@@ -155,6 +163,7 @@ pub(super) fn stage(dir: &Utf8Path, detail: &str, output: &mut Output<'_>) -> Re
         (false, true) => "pass",
         (false, false) => "fail",
     };
+    let launch = target.lock()?;
     state.rounds.push(round);
     store::write_json(&dir.join("gates.json"), &state.rounds)?;
     append_line(
@@ -164,6 +173,7 @@ pub(super) fn stage(dir: &Utf8Path, detail: &str, output: &mut Output<'_>) -> Re
             &format!("{detail}; gates: {outcome}; report: {report}"),
         ),
     )?;
+    drop(launch);
     for skill in skills {
         writeln!(output.out, "on_stage_skill: {skill}\n{}", skill.body)?;
     }

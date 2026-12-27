@@ -69,7 +69,8 @@ pub(crate) fn run(options: Options) -> Result<()> {
         .start
         .map(|name| {
             let name = super::registry::ProjectName::parse(&name)?;
-            if let Some(existing) = super::registry::find(name.as_str())? {
+            let registration = super::registry::find(name.as_str())?;
+            if let Some(existing) = &registration {
                 ensure!(
                     existing.path == cwd,
                     "project name is already registered elsewhere"
@@ -84,7 +85,7 @@ pub(crate) fn run(options: Options) -> Result<()> {
                     existing.name.as_str()
                 );
             }
-            Ok::<_, anyhow::Error>(name)
+            Ok::<_, anyhow::Error>((name, registration))
         })
         .transpose()?;
     if project.is_some() {
@@ -100,8 +101,8 @@ pub(crate) fn run(options: Options) -> Result<()> {
         "manifest already exists: {path}"
     );
     println!("manifest: {path}");
-    if let Some(name) = project {
-        let entry = match super::registry::find(name.as_str())? {
+    if let Some((name, registration)) = project {
+        let entry = match registration {
             Some(entry) => entry,
             None => super::register::register(name.as_str(), &cwd)?,
         };

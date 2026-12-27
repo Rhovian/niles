@@ -135,7 +135,6 @@ mod herdr_fixture;
 
 #[cfg(test)]
 mod tests {
-    use super::registry::ProjectName;
     use super::*;
     use crate::{herdr::Herdr, store, telemetry::fixtures, test_support};
     use serde_json::{Value, json};
@@ -152,10 +151,7 @@ mod tests {
         let fixture = herdr_fixture::HerdrFixture::new(path.clone());
         fixture.add_lead("demo", project.as_std_path());
         let server = Box::leak(Box::new(Herdr::new(Some(path.as_os_str())).unwrap()));
-        let entry = Entry {
-            name: ProjectName::parse("demo").unwrap(),
-            path: project.to_path_buf(),
-        };
+        let entry = Entry::fixture("demo", project.to_path_buf());
         fixture.add_worker("demo", "linked", project.as_std_path());
         let worker_dir = store::workers_dir(&entry.path).unwrap().join("linked");
         fs::create_dir_all(&worker_dir).unwrap();
@@ -166,7 +162,7 @@ mod tests {
         })).unwrap();
         let project_state = store::paths::project_dir(&entry.path).unwrap();
         let now = Utc::now();
-        let write = |id: &str, pane: &str, link: Option<Value>| {
+        let write = |id: &str, pane: &str, link: Option<Value>, ended: Option<DateTime<Utc>>| {
             let dir = project_state.join("sessions").join(id);
             fs::create_dir_all(&dir).unwrap();
             store::write_json(
@@ -174,7 +170,7 @@ mod tests {
                 &json!({
                     "id": id, "entry_skill": "lead", "agent": "claude",
                     "workspace": entry.path, "brief": dir.join("lead.md"),
-                    "created_at": now, "lead_pane": pane, "session_link": link
+                    "created_at": now, "ended_at": ended, "lead_pane": pane, "session_link": link
                 }),
             )
             .unwrap();
@@ -200,7 +196,7 @@ mod tests {
             .unwrap()
             .unwrap()
         };
-        write("old", "%464", None);
+        write("old", "%464", None, None);
         let before = observe();
         assert!(
             before.lead.is_none(),
@@ -211,11 +207,11 @@ mod tests {
         assert!(agents.windows.first().unwrap().segment.age.is_none());
 
         let link = test_support::telemetry::pi_link(&entry.path.join("transcript"));
-        write("replacement", &fixture.pane(), Some(link));
+        write("replacement", &fixture.pane(), Some(link), None);
         let broken = project_state.join("sessions/superseded");
         fs::create_dir_all(&broken).unwrap();
         store::atomic_write(broken.join("session.json"), "{").unwrap();
-        write("unrelated", "%465", None);
+        write("unrelated", "%465", None, None);
         let after = observe();
         assert_eq!(after.lead.as_ref().unwrap().id, "replacement");
         let (state, agents) = windows::session_agents(&entry, after, now).unwrap();
@@ -231,8 +227,12 @@ mod tests {
             Some("linked")
         );
         assert!(agents.lost.is_empty());
-        write("subsequent", &fixture.pane(), None);
+        write("subsequent", &fixture.pane(), None, None);
         assert_eq!(observe().lead.unwrap().id, "subsequent");
+        for id in ["subsequent", "zzz"] {
+            write(id, &fixture.pane(), None, Some(now));
+            assert!(observe().lead.is_none(), "{id}");
+        }
         assert!(fixture.closed().is_empty());
         test_support::remove_workspace(&entry.path).unwrap();
     }

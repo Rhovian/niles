@@ -44,10 +44,7 @@ fn global_rows_show_builtin_overridden_and_invalid_config() {
     let dir = temp_test_path("config-global");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
-    let registry = [registry::Entry {
-        name: ProjectName::parse("api").unwrap(),
-        path: "/w/api".into(),
-    }];
+    let registry = [registry::Entry::fixture("api", "/w/api".into())];
     assert_rows(
         &items::global(&path, &registry, ("tmux", "builtin")),
         &[

@@ -24,6 +24,21 @@ Niles can start a dedicated Herdr server (0.9.5 or later, protocol 22) with sess
 its session data in its own config directory. After closing your projects, stop this server
 with `HERDR_SOCKET_PATH="$HOME/.niles/herdr.sock" herdr server stop`.
 
+### Recovering an unreadable worker
+
+One unreadable worker blocks `niles wait` for the whole workspace. Run
+`niles workers` to see the error. If you can restore the metadata, retry wait.
+To set the worker aside, run `niles quarantine <id>` from a lead or operator
+shell in the lead’s workspace. Use the exact ID. For a leading hyphen, use
+`niles quarantine -- <id>`. Niles refuses quarantine when `NILES_AGENT_DIR` is
+set, when the worker is readable, or when the directory has no published record.
+
+Quarantine prints the evidence path and leaves the terminal, process and checkout
+alone. Inspect those resources separately. The worker may still be running.
+Retry `niles wait` for the remaining workers. Use a different ID for new work.
+The evidence reserves the original ID and case variants, survives `niles prune`,
+and is separate from the archives searched by `niles report`.
+
 ### Discovering Herdr sockets
 
 Niles automatically checks `~/.niles/herdr.sock` for existing sessions, including

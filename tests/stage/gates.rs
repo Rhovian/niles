@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 fn gated(rounds: u8, post: Value) -> Worker {
     let worker = Worker::new(Some(rounds), &[]);
-    let path = worker.dir.join("meta.json");
-    edit_json(&path, |meta| {
+    edit_json(worker.dir.join("meta.json"), |meta| {
         meta.get_mut("gates")
             .unwrap()
             .as_object_mut()
@@ -130,14 +129,27 @@ fn killed_stage_records_no_round() {
         1,
         json!([{"run":["sh", "-c", "echo started > started; sleep 0.2"]}]),
     );
-    let mut child = worker.command("stage").spawn().unwrap();
+    let generation = uuid::Uuid::new_v4();
+    edit_json(worker.dir.join("meta.json"), |meta| {
+        meta["phase"] = "active".into();
+        meta["generation"] = json!(generation);
+    });
+    let checkin = fs::File::create(worker.dir.join("checkin.lock")).unwrap();
+    let mut child = worker
+        .command("stage")
+        .env("NILES_AGENT_GENERATION", generation.to_string())
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !worker.env.root.join("started").exists() {
         assert!(Instant::now() < deadline);
         thread::yield_now();
     }
+    let available = checkin.try_lock();
     child.kill().unwrap();
     child.wait().unwrap();
+    available.expect("stage gate blocked watcher");
+    drop(checkin);
     assert!(!worker.dir.join("gates.json").exists());
     worker.fails("done", "stage first");
     worker.succeeds("stage");

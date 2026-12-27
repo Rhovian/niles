@@ -1,5 +1,5 @@
-use super::archive::archive_worker_dir;
-use super::meta::{WorkerMeta, report_path, write_meta};
+use super::archive::Archive;
+use super::meta::{LaunchIdentity, LaunchPhase, WorkerMeta, report_path, write_meta};
 use super::resolve::resolve_live_worker_if_exists;
 use super::snapshot::status_log_len;
 use super::validation::{validate_id, validate_task_label};
@@ -59,8 +59,9 @@ pub fn spawn(
         validate_task_label(label)?;
     }
     let project = current_dir_utf8()?;
-    let _project_lock = Scope::Project(&project).reserve()?;
+    let _project_lock = Scope::Project(&project).reserve_shared()?;
     let _worker_lock = Scope::Worker(&project, &id).reserve()?;
+    super::quarantine::ensure_available(&project, &id)?;
 
     let manifest_path = workspace_manifest::manifest_path(&project, selection)?;
     let manifest = workspace_manifest::load(&project, selection).with_context(|| {
@@ -119,15 +120,15 @@ pub fn spawn(
 
     let tree = target_tree
         .as_ref()
-        .map(|tree| tree.path(&project))
+        .map(|tree| tree.resolve(&project))
         .transpose()?;
-    #[expect(clippy::disallowed_methods, reason = "launch cwd")]
-    let agent_dir = tree.as_deref().unwrap_or(project.as_path());
+    let agent_dir = tree.as_ref().map_or(project.as_path(), |tree| tree.path());
     let brief_path = dir.join("brief.md");
-    let brief = worker_brief(&dir, &id, &skill, agent_dir, history, &task)?;
+    let generation = Uuid::new_v4();
+    let brief = worker_brief(&dir, &id, generation, &skill, agent_dir, history, &task)?;
     let _tree_lock = tree
-        .as_deref()
-        .map(|path| Scope::Tree(path).reserve())
+        .as_ref()
+        .map(|tree| Scope::Tree(tree.path()).reserve())
         .transpose()?;
     if let Some(SpawnTree::Worktree { branch, base }) = target_tree {
         let config = manifest.worktree.as_ref();
@@ -143,9 +144,10 @@ pub fn spawn(
     } else if !agent_dir.is_dir() {
         bail!("tree is not a directory: {agent_dir}");
     }
-    invocation
-        .env
-        .push(("NILES_AGENT_DIR".to_owned(), dir.to_string()));
+    invocation.env.extend([
+        ("NILES_AGENT_DIR".to_owned(), dir.to_string()),
+        ("NILES_AGENT_GENERATION".to_owned(), generation.to_string()),
+    ]);
     invocation
         .env
         .extend(mux::environment().map(|(key, value)| (key.to_owned(), value.to_owned())));
@@ -155,8 +157,12 @@ pub fn spawn(
     }
     writeln!(output.out, "skill: {primary_skill}")?;
     write!(output.out, "{}", resolved.provenance)?;
-    archive_worker_dir(&project, &id, &dir, Utc::now())?;
-    fs::create_dir_all(&dir).with_context(|| format!("failed to create {dir}"))?;
+    if dir.try_exists()? {
+        // An interrupted allocation never supersedes a published report.
+        Archive::prepare(&project, None)?.publish(&dir)?;
+    }
+    fs::create_dir_all(store::workers_dir(&project)?)?;
+    fs::create_dir(&dir).with_context(|| format!("failed to create {dir}"))?;
 
     atomic_write(&brief_path, brief)?;
 
@@ -188,7 +194,9 @@ pub fn spawn(
     .map_err(failed)?;
 
     let agent_spec = &invocation.spec;
-    let meta = WorkerMeta {
+    let identity = |phase| Some(LaunchIdentity { generation, phase });
+    let mut meta = WorkerMeta {
+        identity: identity(LaunchPhase::Published),
         setup: setup.map(|file| file.setup.clone()),
         id: id.clone(),
         on_stage: binding.on_stage.clone(),
@@ -212,7 +220,7 @@ pub fn spawn(
     };
     // A fast agent needs metadata to report before launch returns. Keep wait
     // from declaring it gone between publishing the target and creating it.
-    let cursor = cursor::open_lock_file(&cursor::cursor_path(&dir)).map_err(failed)?;
+    let cursor = store::open_lock_file(&cursor::cursor_path(&dir)).map_err(failed)?;
     cursor
         .lock()
         .context("locking worker cursor")
@@ -233,13 +241,15 @@ pub fn spawn(
         }
         return Err(failed(error));
     }
+    meta.identity = identity(LaunchPhase::Active);
+    write_meta(&dir, &meta)?;
     // Send takes the check-in lock before the cursor.
     drop(cursor);
 
     // The lead arms the check-in and is the only one who does: a worker can disarm it by
     // reporting, never by staying quiet about it. The cadence was resolved before the launch —
     // this only writes it.
-    let armed = watch::arm_checkin(&dir, created_at, cadence, armed_len, created_at)?;
+    let armed = watch::arm_checkin(&dir, meta.generation(), cadence, armed_len, created_at)?;
 
     writeln!(output.out, "spawned: {id}")?;
     writeln!(output.out, "window: {}", target.window())?;
@@ -303,6 +313,7 @@ fn print_worker_tier(meta: &WorkerMeta, output: &mut Output<'_>) -> Result<()> {
 fn worker_brief(
     dir: &Utf8Path,
     id: &str,
+    generation: Uuid,
     skill: &SkillName,
     project: &Utf8Path,
     history: Option<History>,
@@ -315,9 +326,8 @@ fn worker_brief(
     };
     let mut brief = format!(
         "# Niles {skill} brief\nYou are niles worker `{id}`. Read the reporting contract in `niles agent status --help`.\n{}\n\n\
-         id: {id}\ngeneration: {}\ntask_label: {label}\nproject: {}\nreport_file: {}\n\n",
+         id: {id}\ngeneration: {generation}\ntask_label: {label}\nproject: {}\nreport_file: {}\n\n",
         skills::COMMANDS,
-        Uuid::new_v4(),
         escape_controls(project.as_str()),
         escape_controls(report.as_str())
     );

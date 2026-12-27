@@ -1,5 +1,5 @@
 use super::*;
-use crate::projects::registry::{Entry, ProjectName};
+use crate::projects::registry::Entry;
 use crate::projects::rows::{Row, State};
 use crate::projects::status::Segment;
 use crate::projects::windows::{SessionAgents, WindowKind};
@@ -21,10 +21,7 @@ pub(in crate::projects::explorer) fn project(
     state: State,
     agents: Option<SessionAgents>,
 ) -> Project {
-    let entry = Entry {
-        name: ProjectName::parse(name).unwrap(),
-        path: "/tmp".into(),
-    };
+    let entry = Entry::fixture(name, "/tmp".into());
     let row = Row { entry, state };
     Project {
         row,

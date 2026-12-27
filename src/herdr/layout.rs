@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 // Layout command panes disappear on exit. Keep the PTY and its scrollback with a
 // recognizable, noninteractive process, including after a failed lead launch.
 // https://github.com/herdrdev/herdr/blob/v0.9.5/src/workspace/tab.rs
-const RUN: &str = r#"unset TMUX TMUX_PANE NILES_SETUP NILES_AGENT_DIR
+const RUN: &str = r#"unset TMUX TMUX_PANE NILES_SETUP NILES_AGENT_DIR NILES_AGENT_GENERATION
 export NILES_BACKEND=herdr
 if [ "$2" != - ] && ! (set -C; : > "$2/claimed"); then
     [ -d "$2" ] || exit 0

@@ -2,7 +2,6 @@ use super::{Billing, Config, Control, DecisionResult, view::View};
 use crate::agents::gateway;
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
 use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
-use crate::wait::cursor::open_lock_file;
 use crate::{agents, store, util, watch};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
@@ -43,7 +42,7 @@ pub(crate) async fn run(
     prompt: String,
     nudges: Option<watch::Nudges>,
 ) -> Result<()> {
-    let lock = open_lock_file(&dir.join("acp.lock"))?;
+    let lock = store::open_lock_file(&dir.join("acp.lock"))?;
     lock.try_lock().context("ACP runner is already active")?;
     let mut config: Config = store::read_optional_json(&dir.join("acp.json"))?
         .context("missing ACP launch configuration")?;

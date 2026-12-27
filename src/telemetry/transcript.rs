@@ -17,7 +17,24 @@ mod project;
 #[derive(Clone, Copy)]
 pub(crate) enum Opening<'a> {
     Brief(&'a str),
+    Generation(uuid::Uuid),
     Path(&'a Utf8Path),
+}
+
+impl<'a> Opening<'a> {
+    pub(crate) fn for_session(generation: Option<uuid::Uuid>, path: &'a Utf8Path) -> Self {
+        generation.map_or(Self::Path(path), Self::Generation)
+    }
+}
+
+pub(crate) fn matches_generation(brief: &str, id: uuid::Uuid) -> bool {
+    // Only the launch header identifies the worker. Handoffs and tasks can quote other briefs.
+    let expected = format!("generation: {id}");
+    brief
+        .lines()
+        .take_while(|line| !line.starts_with("## "))
+        .find(|line| line.starts_with("generation: "))
+        == Some(expected.as_str())
 }
 
 #[cfg(feature = "remote")]
@@ -26,6 +43,7 @@ pub(crate) struct TranscriptSource {
     pub link: Option<SessionLink>,
     pub workspace: Utf8PathBuf,
     pub needle: Utf8PathBuf,
+    pub generation: Option<uuid::Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -36,7 +54,7 @@ impl TranscriptSource {
             Some(link) => TranscriptReader::open(
                 link,
                 &self.workspace,
-                Opening::Path(&self.needle),
+                Opening::for_session(self.generation, &self.needle),
                 self.created_at,
             ),
             None => Ok(None),

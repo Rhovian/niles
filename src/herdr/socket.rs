@@ -80,6 +80,7 @@ impl Herdr {
                 .env_remove("TMUX")
                 .env_remove("TMUX_PANE")
                 .env_remove("NILES_AGENT_DIR")
+                .env_remove("NILES_AGENT_GENERATION")
                 .env_remove("NILES_SETUP")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

@@ -10,8 +10,8 @@ mod panels;
 mod session;
 mod target;
 use crate::mux::{
-    Backend, CursorPosition, Highlight, LeadPane, LeadStart, SessionName, Target, TargetState,
-    UnconfirmedLaunch, Window, WindowTarget, WorkerStart, format_capture,
+    Backend, CursorPosition, Highlight, LeadPane, LeadStart, PaneState, SessionName, Target,
+    TargetState, UnconfirmedLaunch, Window, WindowTarget, WorkerStart, format_capture,
     send::{self, Pane},
 };
 use crate::theme::{StyleRender, Theme};
@@ -252,7 +252,7 @@ impl Backend for Tmux {
         }
         Ok(())
     }
-    fn pane_alive(&self, target: &Target) -> Result<Option<bool>> {
+    fn pane_state(&self, target: &Target) -> Result<PaneState> {
         let target = TmuxTarget::resolve(target);
         let output = self.output(&[
             "display-message",
@@ -265,11 +265,17 @@ impl Backend for Tmux {
         let dead = String::from_utf8_lossy(&output.stdout);
         Ok(if output.status.success() {
             // tmux 3.8 exits 0 with an empty format for a missing pane instead of "can't find pane".
-            Some(!dead.trim().is_empty() && !target::is_dead_pane(&dead))
+            if target::is_dead_pane(&dead) {
+                PaneState::Exited
+            } else if dead.trim().is_empty() {
+                PaneState::Missing
+            } else {
+                PaneState::Live
+            }
         } else if error.contains("can't find pane") || target::is_missing_session_error(&error) {
-            Some(false)
+            PaneState::Missing
         } else {
-            None
+            PaneState::Unknown
         })
     }
 

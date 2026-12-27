@@ -39,13 +39,18 @@ pub(crate) fn archive(
     dir
 }
 
-pub(crate) fn lead(workspace: &Utf8Path, started: &str, link: Value) -> Utf8PathBuf {
+pub(crate) fn lead(
+    workspace: &Utf8Path,
+    started: &str,
+    ended_at: Option<&str>,
+    link: Value,
+) -> Utf8PathBuf {
     let niles = paths::project_dir(workspace).unwrap();
     let at: DateTime<Utc> = started.parse().unwrap();
     let id = util::timestamp_id(&at);
     let dir = niles.join("sessions").join(&id);
     let meta = json!({
-        "id": id, "entry_skill": "coordinator", "agent": "pi:tencent/hy3:high", "created_at": started,
+        "id": id, "entry_skill": "coordinator", "agent": "pi:tencent/hy3:high", "created_at": started, "ended_at": ended_at,
         "workspace": workspace, "brief": dir.join("lead.md"), "session_link": link,
     });
     write(&dir.join("session.json"), &meta.to_string());

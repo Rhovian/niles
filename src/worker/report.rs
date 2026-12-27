@@ -43,6 +43,11 @@ fn print_report(id: &str, dir: &Utf8Path, archived: bool, output: &mut Output<'_
             output.err,
             "serving archived report from {path} (archive: {dir})"
         )?;
+        match super::meta::read_record(dir) {
+            Ok(Some(meta)) if meta.identity.is_some() => {}
+            Ok(_) => writeln!(output.err, "legacy archive, launch identity unknown")?,
+            Err(error) => writeln!(output.err, "archive launch identity unknown: {error:#}")?,
+        }
     }
     write!(output.out, "{body}")?;
     Ok(())
