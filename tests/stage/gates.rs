@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 fn gated(rounds: u8, post: Value) -> Worker {
     let worker = Worker::new(Some(rounds), &[]);
     edit_json(worker.dir.join("meta.json"), |meta| {
-        meta["gates"]["post"] = post
+        meta.get_mut("gates")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("post".into(), post);
     });
     worker.report();
     worker

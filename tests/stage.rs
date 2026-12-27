@@ -154,7 +154,9 @@ fn metadata_rounds_are_parsed_and_metadata_errors_do_not_disable_staging() {
         atomic_write(&path, &original).unwrap();
     }
     for value in [0, 11] {
-        edit_json(&path, |meta| meta["gates"]["rounds"] = value.into());
+        edit_json(&path, |meta| {
+            *meta.pointer_mut("/gates/rounds").unwrap() = value.into();
+        });
         worker.fails("stage", "gates.rounds must be 1..=10");
         worker.fails("done", "gates.rounds must be 1..=10");
     }

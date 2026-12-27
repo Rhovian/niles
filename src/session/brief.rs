@@ -167,6 +167,7 @@ impl SessionMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::session_dirs;
     use crate::test_support::{self, temp_dir, temp_test_path};
 
     #[test]
@@ -203,7 +204,7 @@ mod tests {
         let body = fs::read_to_string(&file).unwrap();
         assert!(!body.contains("lead_pane"), "{body}");
 
-        let mut listed = crate::session::session_dirs(&workspace).unwrap();
+        let mut listed = session_dirs(&workspace).unwrap();
         test_support::remove_workspace(&workspace).unwrap();
         assert!(listed.next().is_none());
     }

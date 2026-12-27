@@ -99,39 +99,6 @@ fn install_panic_hook(log: WatchLog) {
     }));
 }
 
-#[cfg(test)]
-mod panic_tests {
-    use super::*;
-    use crate::test_support::temp_test_path;
-
-    #[test]
-    #[expect(
-        clippy::panic,
-        reason = "inject a thread panic to exercise the panic hook"
-    )]
-    fn a_panicking_watcher_is_recorded_by_its_hook() {
-        let session = temp_test_path("panic-session");
-        fs::create_dir_all(&session).unwrap();
-        let log = WatchLog {
-            path: session.join(WATCH_LOG),
-        };
-        let handle = thread::Builder::new()
-            .name(WATCH_THREAD_NAME.to_owned())
-            .spawn(move || {
-                install_panic_hook(log);
-                panic!("broken watcher");
-            })
-            .unwrap();
-
-        join_watcher(handle);
-
-        let body = fs::read_to_string(session.join(WATCH_LOG)).unwrap();
-        assert!(body.contains("watcher panic:"), "{body}");
-        assert!(body.contains("broken watcher"), "{body}");
-        fs::remove_dir_all(&session).unwrap();
-    }
-}
-
 /// Starts the watcher with the native lead's recorded pane so focus changes cannot redirect nudges.
 pub(crate) fn start(
     session_dir: &Utf8Path,
@@ -461,5 +428,38 @@ impl WatchLog {
             .append(true)
             .open(&self.path)
             .and_then(|mut file| writeln!(file, "{stamp} {line}"));
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use super::*;
+    use crate::test_support::temp_test_path;
+
+    #[test]
+    #[expect(
+        clippy::panic,
+        reason = "inject a thread panic to exercise the panic hook"
+    )]
+    fn a_panicking_watcher_is_recorded_by_its_hook() {
+        let session = temp_test_path("panic-session");
+        fs::create_dir_all(&session).unwrap();
+        let log = WatchLog {
+            path: session.join(WATCH_LOG),
+        };
+        let handle = thread::Builder::new()
+            .name(WATCH_THREAD_NAME.to_owned())
+            .spawn(move || {
+                install_panic_hook(log);
+                panic!("broken watcher");
+            })
+            .unwrap();
+
+        join_watcher(handle);
+
+        let body = fs::read_to_string(session.join(WATCH_LOG)).unwrap();
+        assert!(body.contains("watcher panic:"), "{body}");
+        assert!(body.contains("broken watcher"), "{body}");
+        fs::remove_dir_all(&session).unwrap();
     }
 }
