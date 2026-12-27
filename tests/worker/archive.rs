@@ -117,17 +117,19 @@ fn quarantine_requires_an_unreadable_local_slot_and_unused_evidence_path() {
     fs::create_dir_all(&evidence).unwrap();
     refuse("evidence already exists");
     fs::remove_dir(&evidence).unwrap();
-    for key in [
-        serde_json::json!({"Project": env.root}),
-        serde_json::json!({"Worker": [env.root, "-Job"]}),
-    ] {
-        let lock = reservation_file(&env, key);
-        lock.try_lock().unwrap();
-        refuse("busy");
-    }
+    let project = reservation_file(&env, serde_json::json!({"Project": env.root}));
+    project.try_lock().unwrap();
+    refuse("busy");
+    project.unlock().unwrap();
+    let worker = reservation_file(&env, serde_json::json!({"Worker": [env.root, "-Job"]}));
+    worker.try_lock_shared().unwrap();
+    refuse("busy");
+    drop(worker);
 
     let inode = dir.metadata().unwrap().ino();
+    project.try_lock_shared().unwrap();
     let result = isolate();
+    drop(project);
     assert_success_contains("quarantine", &result, evidence.to_str().unwrap());
     assert!(stdout_of(&result).contains("may still exist"));
     assert!(stderr_of(&result).contains("ownership mismatch"));
