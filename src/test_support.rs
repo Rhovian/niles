@@ -172,4 +172,4 @@ pub(crate) use assertions::*;
 #[cfg(feature = "remote")]
 mod json;
 #[cfg(feature = "remote")]
-pub(crate) use json::json_field;
+pub(crate) use json::{json_field, set_json_field};

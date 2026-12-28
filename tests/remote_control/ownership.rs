@@ -103,7 +103,8 @@ fi"#,
     session(&second, &lead_id, &other.pane(), None, None);
     let mut launches = json!({});
     for id in ["research", "review"] {
-        launches[id] = json!(uuid::Uuid::new_v4());
+        let generation = uuid::Uuid::new_v4();
+        set_json_field(&mut launches, id, json!(generation));
         desk.add_worker("custom", id, &custom);
         let dir = common::state_dir_at(&env.home, &custom)
             .join("worker")
@@ -112,7 +113,7 @@ fi"#,
         atomic_write(
             dir.join("meta.json"),
             json!({
-                "generation": launches[id], "phase": "active", "id": id, "project": custom, "agent": "codex", "skill": "worker", "created_at": now,
+                "generation": generation, "phase": "active", "id": id, "project": custom, "agent": "codex", "skill": "worker", "created_at": now,
                 "window": format!("herdr://{}/custom:niles-{id}", fingerprint(&desk_socket)),
                 "brief": dir.join("brief.md"), "launch": dir.join("launch.sh"),
             })
@@ -198,7 +199,7 @@ fi"#,
                     .find(|link| link.get("id").is_some_and(|id| id == worker))
                     .unwrap();
                 assert_eq!(link.get("lost"), Some(&json!(false)), "{link}");
-                let generation = link["generation"].as_str().unwrap();
+                let generation = json_field(link, "/generation").as_str().unwrap();
                 let mut events = server.socket(
                     "GET",
                     &format!("/api/projects/custom/workers/{worker}/launches/{generation}/events?candidate={ownership}"),

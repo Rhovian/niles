@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde::Serialize;
+use std::str;
 
 /// No legacy cache carries an independently verifiable launch identity.
 pub(crate) enum Prior {
@@ -25,7 +26,7 @@ pub(crate) enum Classification {
 }
 
 pub(crate) fn journal(bytes: &[u8]) -> Result<Option<Buckets>> {
-    telemetry::complete_acp_usage(telemetry::parse_acp_usage(std::str::from_utf8(bytes)?)?)
+    telemetry::complete_acp_usage(telemetry::parse_acp_usage(str::from_utf8(bytes)?)?)
 }
 
 pub(crate) fn classify(prior: Prior, verified: Result<Option<Buckets>>) -> Classification {

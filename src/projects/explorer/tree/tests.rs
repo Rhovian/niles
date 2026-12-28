@@ -4,6 +4,7 @@ use crate::projects::rows::{Row, State};
 use crate::projects::status::Segment;
 use crate::projects::windows::{SessionAgents, WindowKind};
 use crate::theme::State as ThemeState;
+use crate::worker::meta::Generation;
 
 const PANEL_LABELS: [&str; 8] = [
     "CONFIG",
@@ -56,10 +57,10 @@ fn with_panels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     labels.into_iter().chain(PANEL_LABELS).collect()
 }
 
-fn worker(id: &str) -> crate::worker::PublishedWorker {
-    crate::worker::PublishedWorker {
+fn worker(id: &str) -> PublishedWorker {
+    PublishedWorker {
         id: id.into(),
-        generation: crate::worker::meta::Generation::Legacy(DateTime::UNIX_EPOCH),
+        generation: Generation::Legacy(DateTime::UNIX_EPOCH),
         worker_dir: id.into(),
     }
 }

@@ -12,6 +12,7 @@ use crate::mux::{self, Target, WindowTarget};
 use crate::store::Scope;
 use crate::theme::{StyleKey, Theme};
 use crate::util::current_dir_utf8;
+use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use chrono::Utc;
@@ -105,7 +106,7 @@ enum Mode {
 #[derive(Clone, PartialEq, Eq)]
 struct Closing {
     entry: registry::Entry,
-    workers: Vec<crate::worker::PublishedWorker>,
+    workers: Vec<worker::PublishedWorker>,
     selection: Option<String>,
     next_worker: usize,
 }
@@ -377,10 +378,8 @@ fn finish_project_close(
 ) -> Result<String> {
     let _session = Scope::ProjectSession(&entry.path).reserve()?;
     if let Some(owner) = entry.resolve(selection)? {
-        let _project = crate::worker::reserve_empty_session(
-            &entry.path,
-            (owner.server, &entry.name.session()?),
-        )?;
+        let _project =
+            worker::reserve_empty_session(&entry.path, (owner.server, &entry.name.session()?))?;
         // Before the session goes, so its client never moves to another session.
         if mux::same_server(owner.server, mux::backend()) {
             mux::backend().close_view(explorer)?;

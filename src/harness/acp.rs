@@ -4,7 +4,7 @@ use crate::agents::gateway::Route;
 use crate::agents::{AgentSpec, SessionConfig};
 use crate::telemetry::transcript::{Opening, TextBlock, TextRole, TextTurn};
 use crate::worker::meta::{self, Generation};
-use crate::{store, util, wake, watch::Checkin};
+use crate::{mux::OwnershipError, store, util, wake, watch::Checkin};
 use agent_client_protocol::v1::schema::{CreateElicitationResponse, PermissionOptionKind};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -63,7 +63,7 @@ impl SessionDir {
         self.generation
             .map(|generation| {
                 Checkin::lock_current(&self.path, Some(generation))?
-                    .context(crate::mux::OwnershipError::StaleWorker)
+                    .context(OwnershipError::StaleWorker)
             })
             .transpose()
     }
@@ -373,7 +373,7 @@ pub(crate) fn permissions(dir: &Utf8Path, generation: Option<Uuid>) -> Result<Ve
         if let Some(id) = generation {
             ensure!(
                 meta::is_current(dir, Some(Generation::Launch(id)))?,
-                crate::mux::OwnershipError::StaleWorker
+                OwnershipError::StaleWorker
             );
         }
         return Ok(requests);

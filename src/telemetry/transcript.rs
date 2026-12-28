@@ -8,10 +8,10 @@ use project::file_turns;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fmt;
 use std::fs::{File, Metadata};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, MetadataExt};
+use std::{error, fmt};
 
 pub(crate) mod baseline;
 mod commands;
@@ -133,7 +133,7 @@ impl fmt::Display for TranscriptIssue {
     }
 }
 
-impl std::error::Error for TranscriptIssue {}
+impl error::Error for TranscriptIssue {}
 
 /// The selected provider file stays open from identification through consumption.
 pub(crate) struct TranscriptReader {

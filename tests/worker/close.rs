@@ -221,8 +221,8 @@ fn worker_close_zero_match_behaviors_are_distinct() {
 #[test]
 fn worker_close_selection_reports_partial_failures_without_aborting_rest() {
     for (suffix, args) in [
-        ("--task auth", &["close", "--task", "auth"][..]),
-        ("--all", &["close", "--all"][..]),
+        ("--task auth", ["close", "--task", "auth"].as_slice()),
+        ("--all", ["close", "--all"].as_slice()),
     ] {
         let env = TestEnv::new(&format!("niles-close-{suffix}-partial"));
         write_corrupt_worker_fixture(&env.root, "bad-meta");
@@ -238,7 +238,7 @@ fn worker_close_selection_reports_partial_failures_without_aborting_rest() {
             .join("meta.json");
         let pending = env.root.join("replacement");
         let mut replacement = launch::replacement_meta(&path);
-        replacement["task_label"] = "other".into();
+        set_json_field(&mut replacement, "task_label", "other".into());
         atomic_write(&pending, replacement.to_string()).unwrap();
         let close = env
             .niles(&env.root, args)

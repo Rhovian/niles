@@ -284,7 +284,9 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
     let lost = write_worker(&env.root, "lost", "api:gone", None, b"");
     let live_id = launch::publish(&live);
     // The transcript cannot resolve a parent, but the window and launch are known.
-    edit_json(live.join("meta.json"), |meta| meta["brief"] = "/".into());
+    edit_json(live.join("meta.json"), |meta| {
+        *meta.get_mut("brief").unwrap() = "/".into()
+    });
 
     let server = Server::new(&env);
     let path = lost.join("meta.json");
@@ -360,7 +362,7 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
     );
     assert!(live.join("meta.json").exists());
     assert_eq!(read_json(&path), replacement);
-    let current = replacement["generation"].as_str().unwrap();
+    let current = json_field(&replacement, "/generation").as_str().unwrap();
     close(current, 200);
     assert!(!lost.join("meta.json").exists());
     close(current, 404);

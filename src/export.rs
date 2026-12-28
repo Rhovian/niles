@@ -5,7 +5,7 @@ mod verify;
 pub(crate) use verify::Verify;
 
 use crate::store::{self, Publication, paths};
-use crate::{build_info, session, util};
+use crate::{build_info, session, util, worker};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
@@ -258,7 +258,7 @@ impl Bundle {
                         if kind == Kind::Archive
                             && name
                                 .split_once('-')
-                                .is_some_and(|(key, _)| key == crate::worker::UNPUBLISHED)
+                                .is_some_and(|(key, _)| key == worker::UNPUBLISHED)
                         {
                             Exclusion::UnpublishedArchive
                         } else {

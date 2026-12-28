@@ -1,4 +1,5 @@
-use super::{atomic_write, json_field, read_json};
+use super::{atomic_write, json_field, read_json, set_json_field};
+use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -27,7 +28,7 @@ pub fn publish(dir: &Path) -> String {
     let launch = dir.join(&id).join("launch.sh");
     fs::create_dir(dir.join(&id)).unwrap();
     fs::rename(dir.join("launch.sh"), &launch).unwrap();
-    meta["launch"] = serde_json::json!(launch);
+    *meta.get_mut("launch").unwrap() = json!(launch);
     atomic_write(path, serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
     id
 }
@@ -47,7 +48,7 @@ pub fn submit_report(mut command: Command, dir: &Path, body: &str) -> Output {
 
 pub fn replacement_meta(path: &Path) -> serde_json::Value {
     let mut meta = read_json(path);
-    meta["generation"] = serde_json::json!(uuid::Uuid::new_v4());
-    meta["phase"] = "active".into();
+    set_json_field(&mut meta, "generation", json!(uuid::Uuid::new_v4()));
+    set_json_field(&mut meta, "phase", "active".into());
     meta
 }

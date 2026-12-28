@@ -7,6 +7,7 @@ use crate::projects::{
 use crate::selection::cycle;
 use crate::skills::SkillName;
 use crate::theme::Theme;
+use crate::worker::PublishedWorker;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeSet, HashSet};
 use std::mem;
@@ -90,7 +91,7 @@ pub(super) enum Item<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Member<'a> {
     Window(&'a AgentWindow),
-    Lost(&'a crate::worker::PublishedWorker),
+    Lost(&'a PublishedWorker),
 }
 
 /// What the cursor is on, by name, so a refresh that reorders rows keeps the selection.

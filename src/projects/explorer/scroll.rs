@@ -53,7 +53,7 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::{super::*, *};
-    use crate::test_support;
+    use crate::{test_support, worker::meta::Generation};
     use ratatui::crossterm::event::MouseEvent;
     use ratatui::{backend::TestBackend, layout::Rect};
 
@@ -118,8 +118,8 @@ mod tests {
         explorer.key(KeyCode::Enter);
         assert!(matches!(&explorer.mode, Mode::Menu(menu) if menu.labels().eq(["close"])));
         let mut rows = tree::tests::projects();
-        let agents = rows[0].agents.as_mut().unwrap();
-        agents.lost[0].0.generation = crate::worker::meta::Generation::Launch(uuid::Uuid::new_v4());
+        let agents = rows.first_mut().unwrap().agents.as_mut().unwrap();
+        agents.lost.first_mut().unwrap().0.generation = Generation::Launch(uuid::Uuid::new_v4());
         explorer.accept_collection(explorer.collected + super::super::REFRESH, Ok(rows));
         assert!(matches!(explorer.mode, Mode::Browse));
     }

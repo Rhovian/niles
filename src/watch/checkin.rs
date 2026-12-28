@@ -11,7 +11,7 @@ use crate::telemetry::SessionState;
 use crate::wait::cursor::lock_exclusive;
 use crate::worker::meta::Generation;
 use crate::worker::{self, ActionableWake, WorkerSnapshot};
-use crate::{store, util};
+use crate::{store, util, wake};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -116,7 +116,7 @@ impl Checkin {
         use std::os::unix::fs::MetadataExt;
         let lock = Self::lock(dir)?;
         let held = selected.metadata()?;
-        let named = fs::symlink_metadata(crate::wake::status_log_path(dir))?;
+        let named = fs::symlink_metadata(wake::status_log_path(dir))?;
         anyhow::ensure!(
             (held.dev(), held.ino()) == (named.dev(), named.ino()),
             "worker generation changed before status"
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn arm_state_round_trips_and_replaces_whole_files() {
         let dir = temp_dir("round-trip");
-        let log = crate::wake::status_log_path(&dir);
+        let log = wake::status_log_path(&dir);
         atomic_write(&log, "").unwrap();
         let selected = File::open(&log).unwrap();
         atomic_write(&log, "").unwrap();

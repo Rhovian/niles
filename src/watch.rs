@@ -3,7 +3,7 @@
 //! text and consumes nothing. Only `niles wait` delivers and acknowledges wakes.
 //! Diagnostics go to the session's `watch.log`.
 
-use crate::mux::Target;
+use crate::mux::{OwnershipError, Target};
 use crate::wake::WakeKind;
 use crate::worker;
 use crate::worker::meta::Generation;
@@ -224,7 +224,7 @@ pub(crate) fn quiet(id: &str) -> Result<bool> {
         worker::meta::read_meta_if_exists(&worker_dir)?.context("worker metadata missing")?;
     let generation = selected.generation().require_launch()?;
     let _lock = Checkin::lock_current(&worker_dir, Some(Generation::Launch(generation)))?
-        .context(crate::mux::OwnershipError::StaleWorker)?;
+        .context(OwnershipError::StaleWorker)?;
     Checkin::disarm(&worker_dir)
 }
 

@@ -9,7 +9,7 @@ use crate::harness::{
     native::NativeTui,
 };
 use crate::mux::{self, WindowTarget};
-use crate::store::Scope;
+use crate::store::{Lock, Scope};
 use crate::telemetry::SessionLink;
 use crate::wake::{self, FOLLOWUP_STARTED};
 use crate::workspace_manifest::setup::SetupSelection;
@@ -118,7 +118,7 @@ pub fn send(
     Ok(target.id)
 }
 
-fn reserve(id: &str) -> Result<crate::store::Lock> {
+fn reserve(id: &str) -> Result<Lock> {
     worker::validate_id(id)?;
     Scope::Worker(&util::current_dir_utf8()?, id).reserve_shared()
 }

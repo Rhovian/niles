@@ -78,7 +78,9 @@ fn disposal_requires_the_previewed_checkout_and_never_follows_links() {
     assert_failure_contains("stale preview", &apply(&first), "preview again");
     assert_eq!(fs::read_to_string(&file).unwrap(), "edit\n");
     let original = fs::read(&origin).unwrap();
-    edit_json(&origin, |record| record["workspace"] = "/foreign".into());
+    edit_json(&origin, |record| {
+        *record.get_mut("workspace").unwrap() = "/foreign".into()
+    });
     assert_failure_contains("foreign origin", &preview(), "identity changed");
     atomic_write(&origin, original).unwrap();
     let saved = repo.env.root.join("saved");

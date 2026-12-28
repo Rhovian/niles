@@ -4,7 +4,7 @@ use super::{
 };
 use crate::diagnostics::Cause;
 use crate::harness::acp;
-use crate::session::SessionMeta;
+use crate::session::{self, SessionMeta};
 use crate::skills::SkillName;
 use crate::store::ArchiveName;
 use crate::telemetry::transcript::{
@@ -178,7 +178,7 @@ impl<'a> Capture<'a> {
                     && let Some(SessionLink::Acp { dir: recorded }) = meta.session_link
                     && recorded == dir
                 {
-                    self.legacy_header = Some(crate::session::entry_prompt(&recorded));
+                    self.legacy_header = Some(session::entry_prompt(&recorded));
                     self.record.opening = Some(Opening::Lead(recorded));
                 }
                 self.record.id = Some(meta.id);

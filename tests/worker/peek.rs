@@ -4,12 +4,8 @@ use super::support::*;
 fn peek_quiet_disarms_only_after_a_successful_capture() {
     let env = TestEnv::new("niles-worker-peek-quiet");
     let dir = write_worker(&env.root, "worker", "niles:niles-worker", None, b"");
-    for args in [
-        &["close", "worker"][..],
-        &["cancel", "worker"],
-        &["quiet", "worker"],
-    ] {
-        assert_failure_contains(args[0], &env.run(args), "launch UUID");
+    for command in ["close", "cancel", "quiet"] {
+        assert_failure_contains(command, &env.run(&[command, "worker"]), "launch UUID");
     }
     let denied = env.run(&["peek", "worker", "--quiet"]);
     assert_failure_contains("legacy peek", &denied, "launch UUID");
@@ -41,11 +37,11 @@ fn peek_quiet_disarms_only_after_a_successful_capture() {
     let lock = reservation_file(&env, serde_json::json!({"Worker": [env.root, "worker"]}));
     lock.lock().unwrap();
     for args in [
-        &["cancel", "worker"][..],
+        ["cancel", "worker"].as_slice(),
         &["approve", "worker", "100", "yes"],
         &["peek", "worker", "--quiet"],
     ] {
-        assert_failure_contains(args[0], &env.run(args), "is busy");
+        assert_failure_contains(args.first().unwrap(), &env.run(args), "is busy");
     }
     let peek = env.run(&["peek", "worker"]);
     assert_command_success("peek without quiet", &peek);

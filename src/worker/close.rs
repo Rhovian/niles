@@ -5,7 +5,7 @@ use super::validation::{validate_id, validate_task_label};
 use super::worktree;
 use crate::commands::Output;
 use crate::mux::{self, TargetState, WindowTarget};
-use crate::store::Scope;
+use crate::store::{Lock, Scope};
 use crate::util;
 use crate::wake::{self, WakeKind};
 use anyhow::{Context, Result, bail, ensure};
@@ -169,7 +169,7 @@ fn close_worker_once(id: &str, expected: Generation) -> Result<WorkerCloseOutcom
 pub(crate) fn reserve_empty_session(
     project: &Utf8Path,
     scope: (&dyn mux::Backend, &mux::SessionName),
-) -> Result<crate::store::Lock> {
+) -> Result<Lock> {
     let lock = Scope::Project(project).reserve()?;
     for worker in super::snapshot::metadata_snapshot(project)? {
         let unavailable = mux::OwnershipError::WorkerUnavailable;

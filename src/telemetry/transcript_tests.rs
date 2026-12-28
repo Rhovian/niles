@@ -1,7 +1,7 @@
-use super::super::{Blocker, ResolvedSession, claude, codex, pi};
+use super::super::{Blocker, ResolvedSession, claude, codex, fixtures, pi};
 use super::*;
-use crate::store::atomic_write;
 use crate::test_support::{self, array, only};
+use crate::{store::atomic_write, watch::Checkin};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -208,7 +208,7 @@ fn opening_readers_require_unique_provider_identity() {
     let worker = pi_turn(&format!("# Niles worker brief\ngeneration: {id}"));
     let dir = home.as_str();
     let lead = pi_turn(&format!("# Niles start session\nsession_dir: {dir}\n"));
-    atomic_write(&extra, crate::telemetry::fixtures::PI).unwrap();
+    atomic_write(&extra, fixtures::PI).unwrap();
     let open_lead = || resolve(&Opening::Lead(home.to_owned())).unwrap().unwrap();
     test_support::assert_err_contains(open_lead().historical_usage(&home), "ambiguous");
     atomic_write(&extra, &lead).unwrap();
@@ -478,7 +478,7 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     assert!(resolve(current).is_err());
     assert!(!codex::Pin::location(current, &home).unwrap().exists());
     launch(uuid::Uuid::nil());
-    let busy = crate::watch::Checkin::lock(&home).unwrap();
+    let busy = Checkin::lock(&home).unwrap();
     assert_eq!(open().path, plain);
     assert!(!codex::Pin::location(current, &home).unwrap().exists());
     drop(busy);

@@ -3,7 +3,10 @@ use crate::config::user::FileMcp;
 use crate::harness::{acp::socket_dir, permission_peer};
 use crate::remote::oidc::tests::{RESOURCE, body, call, fixture_process, register, web_verifier};
 use crate::store::{Scope, workers_dir};
-use crate::test_support::{array, home_dir, only, replace_generation, write_worker_meta};
+use crate::test_support::{
+    array, home_dir, only, replace_generation, set_json_field, write_worker_meta,
+};
+use crate::worker::{PublishedWorker, chat_target};
 use camino::Utf8Path;
 use std::os::unix::net::UnixListener;
 use std::thread;
@@ -69,20 +72,20 @@ async fn worker_messages_reserve_only_existing_workers_before_lookup() {
     })
     .unwrap();
     assert!(lookup.exists());
-    let selected = crate::worker::PublishedWorker::find(&project, "session", generation)
+    let selected = PublishedWorker::find(&project, "session", generation)
         .unwrap()
         .unwrap();
     replace_generation(&selected.worker_dir, "active");
-    let stale = crate::worker::chat_target(&selected, &project, None);
+    let stale = chat_target(&selected, &project, None);
     assert!(
-        matches!(stale, Err(error) if matches!(error.downcast_ref::<crate::mux::OwnershipError>(), Some(crate::mux::OwnershipError::StaleWorker)))
+        matches!(stale, Err(error) if matches!(error.downcast_ref::<OwnershipError>(), Some(OwnershipError::StaleWorker)))
     );
 
     assert_eq!(send("session", generation).await, StatusCode::CONFLICT);
     for tool in ["close_worker", "message_worker"] {
         let mut args = json!({"project":"project","worker_id":"session","generation":generation});
         if tool == "message_worker" {
-            args["text"] = "late".into();
+            set_json_field(&mut args, "text", "late".into());
         }
         let result = body(call(&app, bearer, tool, args).await).await;
         assert_eq!(
@@ -121,7 +124,7 @@ async fn permissions_follow_live_requests_even_when_the_peer_reuses_an_id() {
     let turns = fs::read_to_string(&journal).unwrap();
     let (first, rest) = turns.split_once('\n').unwrap();
     let mut opening: Value = serde_json::from_str(first).unwrap();
-    opening["binding"]["generation"] = json!(generation);
+    *opening.pointer_mut("/binding/generation").unwrap() = json!(generation);
     atomic_write(journal, format!("{opening}\n{rest}")).unwrap();
     let fixture = Fixture::new(0);
     let observer = &fixture.state.push_observer;

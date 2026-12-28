@@ -158,7 +158,9 @@ fn metadata_rounds_are_parsed_and_metadata_errors_do_not_disable_staging() {
     let path = worker.dir.join("meta.json");
     let original = fs::read(&path).unwrap();
     for field in ["generation", "phase"] {
-        edit_json(&path, |meta| meta[field] = serde_json::Value::Null);
+        edit_json(&path, |meta| {
+            *meta.get_mut(field).unwrap() = serde_json::Value::Null
+        });
         worker.fails("done", "incomplete worker launch identity");
         atomic_write(&path, &original).unwrap();
     }

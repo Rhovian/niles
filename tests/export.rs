@@ -2,8 +2,9 @@
 mod common;
 
 use common::{
-    TestEnv, assert_command_success, assert_failure_contains, atomic_write, edit_json, launch,
-    read_json, register_project, state_dir, stdout_of, write_worker,
+    TestEnv, assert_command_success, assert_failure_contains, assert_fields, atomic_write,
+    edit_json, json_field as field, launch, read_json, register_project, set_json_field, state_dir,
+    stdout_of, write_worker,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,7 @@ fn row<'a>(records: &'a Value, source: &str) -> &'a Value {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["source"] == source)
+        .find(|r| field(r, "/source") == source)
         .unwrap()
 }
 
@@ -47,7 +48,8 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     register_project(&env, "empty", &env.root);
     let state = state_dir(&workspace);
     let stamp = "20000101T000000000000000Z";
-    let archived = state.join(format!("worker/archive/a-{stamp}"));
+    let old_name = "a-20000101T000000000000000Z";
+    let archived = state.join("worker/archive").join(old_name);
     fs::create_dir_all(archived.parent().unwrap()).unwrap();
     fs::rename(write_worker(&workspace, "a", "w", None, b""), &archived).unwrap();
     let archive = archived.parent().unwrap();
@@ -55,9 +57,9 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     let wave = write_worker(&workspace, "a", "w", None, b"");
     let wave_id = uuid::Uuid::new_v4();
     edit_json(wave.join("meta.json"), |m| {
-        m["generation"] = json!(wave_id);
-        m["session_link"] = json!({"family":"acp","dir":wave});
-        m["phase"] = json!("active");
+        set_json_field(m, "generation", json!(wave_id));
+        set_json_field(m, "session_link", json!({"family":"acp","dir":wave}));
+        set_json_field(m, "phase", json!("active"));
     });
     atomic_write(wave.join("report.md"), "shared").unwrap();
     fs::create_dir(wave.join(wave_id.to_string())).unwrap();
@@ -67,13 +69,13 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     let prior_id = launch::publish(&prior);
     let script = launch::script(&prior);
     edit_json(prior.join("meta.json"), |m| {
-        m["session_link"] = json!({"family":"acp","dir":prior})
+        set_json_field(m, "session_link", json!({"family":"acp","dir":prior}))
     });
     let journal = |dir: &Path, binding: Option<Value>, text: String, tail: &str| {
         atomic_write(dir.join("acp-state.json"), r#"{"session":"s","assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":"Running"}}"#).unwrap();
         let mut opening = json!({"role":"user","timestamp":"2026-10-01T08:00:00Z","content":{"type":"text","text":text}});
         if let Some(binding) = binding {
-            opening["binding"] = binding;
+            set_json_field(&mut opening, "binding", binding);
         }
         atomic_write(dir.join("transcript.jsonl"), format!("{opening}\n")).unwrap();
         let usage =
@@ -109,7 +111,7 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     fs::rename(&prior, &relocated).unwrap();
     let unknown = write_worker(&workspace, "a", "w", None, b"");
     edit_json(unknown.join("meta.json"), |meta| {
-        meta["launch"] = "/foreign/launch.sh".into()
+        *meta.get_mut("launch").unwrap() = "/foreign/launch.sh".into()
     });
     symlink("/absent", unknown.join("report.md")).unwrap();
     fs::rename(&unknown, archive.join("a-20000104T000000000000000Z")).unwrap();
@@ -122,10 +124,8 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     atomic_write(&report, "current").unwrap();
     atomic_write(current.join("report.md"), "stray").unwrap();
     edit_json(current.join("meta.json"), |meta| {
-        meta["gates"] = json!({"post":[
-            {"name":"check","run":["true"]},
-            {"name":"lint","run":["true"]}
-        ]});
+        let post = ["check", "lint"].map(|name| json!({"name":name,"run":["true"]}));
+        set_json_field(meta, "gates", json!({"post":post}));
     });
     atomic_write(current.join("gates.json"), r#"[{"log_len":0,"failed":[]}]"#).unwrap();
     for log in ["gate-1-check.log", "gate-2-lint.log", "gate-1-other.log"] {
@@ -154,8 +154,8 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         let mut meta = json!({"id":id,"workspace":workspace,"agent":"agent","entry_skill":"lead",
             "created_at":"2000-01-01T00:00:00Z","brief":dir.join("lead.md")});
         if let Some(tail) = tail {
-            meta["ended_at"] = "2026-10-02T00:00:00Z".into();
-            meta["session_link"] = json!({"family":"acp","dir":dir});
+            set_json_field(&mut meta, "ended_at", "2026-10-02T00:00:00Z".into());
+            set_json_field(&mut meta, "session_link", json!({"family":"acp","dir":dir}));
             atomic_write(dir.join("usage.json"), saved).unwrap();
             journal(&dir, None, lead(&dir), tail);
         } else {
@@ -288,7 +288,7 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         fs::create_dir(&dir).unwrap();
         let id = uuid::Uuid::new_v4();
         let mut meta = read_json(foreign.join("meta.json"));
-        meta["generation"] = json!(id);
+        *meta.get_mut("generation").unwrap() = json!(id);
         atomic_write(dir.join("meta.json"), meta.to_string()).unwrap();
         let binding = match case {
             "null" => Some(Value::Null),
@@ -301,7 +301,7 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         journal(&dir, binding, header, "");
         if case == "unsubmitted" {
             edit_json(dir.join("acp-state.json"), |m| {
-                m["assignment_submitted"] = false.into()
+                *m.get_mut("assignment_submitted").unwrap() = false.into()
             });
         }
         disputed.push(name);
@@ -310,11 +310,8 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     assert_private_inputs_excluded(&env.root.join("duplicate"));
     let duplicates = read_json(env.root.join("duplicate/inventory.json"));
     let ambiguous = |name: &str| {
-        assert_eq!(
-            row(&duplicates, name)["historical_usage"]["status"],
-            "ambiguous",
-            "{name}"
-        );
+        let status = field(row(&duplicates, name), "/historical_usage/status");
+        assert_eq!(status, "ambiguous", "{name}");
     };
     for name in disputed {
         ambiguous(&name);
@@ -325,10 +322,9 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     }
     ambiguous("20000103T000000000000000Z");
     ambiguous("20000104T000000000000000Z");
-    assert_eq!(
-        row(&duplicates, "a-20000106T000000000000000Z")["historical_usage"],
-        json!({"status":"gap","value":"read_limit"})
-    );
+    let limited_row = row(&duplicates, "a-20000106T000000000000000Z");
+    let gap = json!({"status":"gap","value":"read_limit"});
+    assert_eq!(field(limited_row, "/historical_usage"), &gap);
     fs::remove_dir_all(duplicate).unwrap();
     fs::remove_dir_all(limited).unwrap();
     fs::remove_file(foreign.join("usage.jsonl")).unwrap();
@@ -348,32 +344,29 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     assert!(!relocated.join("usage-v2.json").exists());
     fs::remove_dir_all(state).unwrap();
     let manifest = read_json(copy.join("manifest.json"));
-    assert_eq!(manifest["mode"], "regular");
     assert!(manifest.get("legacy_usage").is_none());
-    assert_eq!(manifest["excluded"]["usage_cache"], 5);
-    assert_eq!(manifest["excluded"]["legacy_report"], 5);
-    assert_eq!(manifest["excluded"]["unpublished_archive"], 1);
+    assert_fields(
+        &manifest,
+        json!({"/mode":"regular", "/excluded/usage_cache":5,
+        "/excluded/legacy_report":5, "/excluded/unpublished_archive":1}),
+    );
     let initial = env.root.join("initial");
     assert_private_inputs_excluded(&initial);
     let first = read_json(initial.join("manifest.json"));
-    assert_eq!(first["mode"], "baseline");
-    assert_eq!(first["excluded"]["credentials"], 2);
-    assert_eq!(first["excluded"]["environment"], 3);
-    assert_eq!(first["excluded"]["configuration"], 5);
-    let caches = first["legacy_usage"].as_array().unwrap();
+    assert_fields(
+        &first,
+        json!({"/mode":"baseline", "/excluded/credentials":2,
+        "/excluded/environment":3, "/excluded/configuration":5}),
+    );
+    let caches = field(&first, "/legacy_usage").as_array().unwrap();
     assert_eq!(caches.len(), 5);
     let cache_path = |name: &str| {
         let item = caches
             .iter()
-            .find(|c| c["name"] == name && c["kind"] == "archive")
+            .find(|c| field(c, "/name") == name && field(c, "/kind") == "archive")
             .unwrap();
-        assert_eq!(item["project"], "demo");
-        assert_eq!(item["kind"], "archive");
-        assert_eq!(
-            item["source"],
-            archived.file_name().unwrap().to_str().unwrap()
-        );
-        initial.join(item["path"].as_str().unwrap())
+        assert_fields(item, json!({"/project":"demo","/source":old_name}));
+        initial.join(field(item, "/path").as_str().unwrap())
     };
     let cache = cache_path("usage.json");
     assert_eq!(fs::read(&cache).unwrap(), b"legacy\n");
@@ -395,54 +388,53 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         &verify(),
         "manifest integrity mismatch",
     );
-    assert_ne!(manifest["export_id"], first["export_id"]);
-    let projects = first["projects"].as_array().unwrap();
+    assert_ne!(field(&manifest, "/export_id"), field(&first, "/export_id"));
+    let projects = field(&first, "/projects").as_array().unwrap();
     assert_eq!(projects.len(), 2);
-    let empty = projects.iter().find(|p| p["alias"] == "empty").unwrap();
+    let empty = projects
+        .iter()
+        .find(|p| field(p, "/alias") == "empty")
+        .unwrap();
     assert_eq!(
-        empty["directories"],
-        json!({"sessions":null,"worker":null,"worker/archive":null})
+        field(empty, "/directories"),
+        &json!({"sessions":null,"worker":null,"worker/archive":null})
     );
-    assert_eq!(manifest["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(field(&manifest, "/projects").as_array().unwrap().len(), 1);
     assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o700);
-    for file in manifest["files"].as_array().unwrap() {
-        let path = copy.join(file["path"].as_str().unwrap());
+    for file in field(&manifest, "/files").as_array().unwrap() {
+        let path = copy.join(field(file, "/path").as_str().unwrap());
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
         let bytes = fs::read(path).unwrap();
         assert_ne!(bytes, b"launch");
         assert_ne!(bytes, b"legacy\n");
-        assert_eq!(file["sha256"], hex::encode(Sha256::digest(bytes)));
+        let hash = hex::encode(Sha256::digest(bytes));
+        assert_eq!(field(file, "/sha256"), hash.as_str());
     }
     let records_json = read_json(copy.join("inventory.json"));
     let records = records_json.as_array().unwrap();
     assert_eq!(records.len(), 9);
-    assert_eq!(
-        records
-            .iter()
-            .filter(|r| r["files"]["decisions.log"]["state"] == "included")
-            .count(),
-        2
+    let decision = "/files/decisions.log/state";
+    let has_decision = |r: &&Value| r.pointer(decision).and_then(Value::as_str) == Some("included");
+    assert_eq!(records.iter().filter(has_decision).count(), 2);
+    assert!(field(row(&records_json, stamp), "/ended_at").is_null());
+    let worker = row(&records_json, "a");
+    assert_fields(
+        worker,
+        json!({
+            "/kind":"worker", "/launch_phase":"active", "/launch_id":generation,
+            "/missing_gate_logs":1, "/files/status.log/state":"partial"
+        }),
     );
-    assert!(row(&records_json, stamp)["ended_at"].is_null());
-    let worker = records.iter().find(|r| r["kind"] == "worker").unwrap();
-
-    assert_eq!(worker["launch_phase"], "active");
-    assert_eq!(worker["launch_id"], json!(generation));
-    assert_eq!(worker["missing_gate_logs"], 1);
-    assert_eq!(worker["files"]["status.log"]["state"], "partial");
-    let old_name = "a-20000101T000000000000000Z";
     let shared = "a-20000102T000000000000000Z";
     let recent = "a-20000103T000000000000000Z";
     for (root, rows) in [(&copy, &records_json), (&initial, &baseline_records)] {
         let check = |name: &str, source: &str, expected: &str| {
             let record = row(rows, name);
-            let report = &record["files"]["report.md"];
-            assert_eq!(record["report_source"], source);
-            assert_eq!(report["state"], "included");
-            assert_eq!(
-                fs::read_to_string(root.join(report["path"].as_str().unwrap())).unwrap(),
-                expected
-            );
+            let report = field(record, "/files/report.md");
+            assert_eq!(field(record, "/report_source"), source);
+            assert_eq!(field(report, "/state"), "included");
+            let path = root.join(field(report, "/path").as_str().unwrap());
+            assert_eq!(fs::read_to_string(path).unwrap(), expected);
         };
         check("a", &format!("{generation}/report.md"), "current");
         check(recent, &format!("{prior_id}/report.md"), "archived UUID");
@@ -451,43 +443,34 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
             check(shared, "report.md", "shared");
         }
     }
-    assert_eq!(
-        row(&records_json, shared)["files"]["report.md"]["state"],
-        "unresolved"
-    );
+    let unknown = row(&baseline_records, "a-20000104T000000000000000Z");
+    for record in [row(&records_json, shared), unknown] {
+        assert_eq!(field(record, "/files/report.md/state"), "unresolved");
+    }
     let old = row(&records_json, old_name);
-    assert!(old["launch_id"].is_null());
-    assert_eq!(old["files"]["report.md"]["state"], "unresolved");
-    assert!(
-        row(&baseline_records, old_name)["files"]
-            .get("usage.json")
-            .is_none()
+    assert_fields(
+        old,
+        json!({"/launch_id":null, "/files/report.md/state":"unresolved",
+        "/missing_gate_logs":0,"/id":"a","/archived_at":"2000-01-01T00:00:00Z"}),
     );
-    assert_eq!(old["missing_gate_logs"], 0);
-    assert_eq!(old["id"], "a");
-    assert_eq!(old["archived_at"], "2000-01-01T00:00:00Z");
-    assert_eq!(
-        fs::read(copy.join(old["files"]["gate-1-check.log"]["path"].as_str().unwrap())).unwrap(),
-        b"passed"
-    );
-    assert_eq!(
-        row(&baseline_records, "a-20000104T000000000000000Z")["files"]["report.md"]["state"],
-        "unresolved"
-    );
-    let outcome = |source| &row(&baseline_records, source)["historical_usage"];
-    assert_eq!(outcome(stamp)["status"], "ambiguous");
-    assert_eq!(outcome("20000102T000000000000000Z")["status"], "gap");
-    assert_eq!(
-        outcome("20000103T000000000000000Z"),
-        &json!({"status":"retained","value":{"2026-10-01T08:00:00Z":13}})
-    );
-    let torn = "20000104T000000000000000Z";
-    assert_eq!(outcome(torn)["status"], "gap");
+    let files = field(row(&baseline_records, old_name), "/files");
+    assert!(files.get("usage.json").is_none());
+    let gate = field(old, "/files/gate-1-check.log/path").as_str().unwrap();
+    assert_eq!(fs::read(copy.join(gate)).unwrap(), b"passed");
+    let outcome = |source| field(row(&baseline_records, source), "/historical_usage");
+    for source in [stamp, old_name] {
+        assert_eq!(field(outcome(source), "/status"), "ambiguous");
+    }
+    for source in ["20000102T000000000000000Z", "20000104T000000000000000Z"] {
+        assert_eq!(field(outcome(source), "/status"), "gap");
+    }
     assert!(worker.get("historical_usage").is_none());
-    assert_eq!(outcome(old_name)["status"], "ambiguous");
-    assert_eq!(outcome(shared), outcome(recent));
-    assert_eq!(
-        outcome(recent),
-        &json!({"status":"recalculated","value":{"2026-10-01T08:00:00Z":13}})
-    );
+    for (source, status) in [
+        ("20000103T000000000000000Z", "retained"),
+        (shared, "recalculated"),
+        (recent, "recalculated"),
+    ] {
+        let expected = json!({"status":status,"value":{"2026-10-01T08:00:00Z":13}});
+        assert_eq!(outcome(source), &expected, "{source}");
+    }
 }

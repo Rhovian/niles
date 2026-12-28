@@ -2,6 +2,7 @@
 //! rustix 1.1.5 fs::{openat, statat, unlinkat} operate on individual names.
 //! A recursive remove_dir_all would also delete newly arrived, unreviewed children.
 
+use crate::util;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use rustix::io::{self, Errno};
@@ -60,7 +61,7 @@ pub(super) fn require_detached(files: &File) -> Result<()> {
 }
 
 pub(super) fn retired(project: &str) -> Result<Option<File>> {
-    let mut dir = File::open(crate::util::home_dir()?)?;
+    let mut dir = File::open(util::home_dir()?)?;
     for name in [".niles", "checkouts", project, "retired"] {
         dir = match directory(&dir, &CString::new(name)?) {
             Ok(child) => child,

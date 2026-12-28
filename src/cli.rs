@@ -1,4 +1,5 @@
 use crate::commands::{Approve, Close, Message, Peek, SendArgs, SpawnArgs, Target, Wait};
+use crate::export;
 use crate::harness::LaunchArgs;
 use crate::models::ModelsCommand;
 use crate::projects::onboard::unattended::Options;
@@ -76,9 +77,9 @@ impl MessageInput {
 #[derive(Debug, Subcommand)]
 pub enum CommandName {
     /// Export retained Niles records privately. Content may contain secrets.
-    Export(crate::export::Options),
+    Export(export::Options),
     /// Verify a transferred bundle against its original manifest digest offline.
-    VerifyExport(crate::export::Verify),
+    VerifyExport(export::Verify),
     /// Serve the configured remote listeners (requires --features remote).
     #[command(args_conflicts_with_subcommands = true)]
     Remote {

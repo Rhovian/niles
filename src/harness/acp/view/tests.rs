@@ -60,13 +60,13 @@ async fn withdrawal_beats_a_selection_before_the_notification_is_processed() {
 
 #[test]
 fn stale_attention_cannot_change_worker_state_or_wake_the_lead() {
-    use crate::{agents, test_support};
+    use crate::{agents, harness::SessionId, test_support};
     use std::fs;
     let project = test_support::temp_test_path("attention");
     let profile = agents::profile_for("claude").unwrap().acp.unwrap();
     let mut view = View::open(SessionDir::fixture(&project), profile).unwrap();
     test_support::replace_generation(&view.dir.path, "active");
-    view.state.session = Some(crate::harness::SessionId::new("old".into()).unwrap());
+    view.state.session = Some(SessionId::new("old".into()).unwrap());
     assert!(view.start("late").is_err());
     assert!(!view.dir.path.join("transcript.jsonl").exists());
     let result = view.attention("late".into());
