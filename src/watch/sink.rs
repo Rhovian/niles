@@ -49,7 +49,7 @@ impl Nudge {
         let snapshot = self.scope.snapshot(|line| self.log.note(line))?;
         let mut pending = snapshot
             .iter()
-            .filter_map(|w| decide::report(w, Default::default(), true));
+            .filter_map(|w| decide::report(w, Default::default()));
         Ok(self
             .items
             .iter()
@@ -63,6 +63,11 @@ pub(super) enum Delivery {
     Sent(String),
 }
 
+pub(super) struct VisiblePane {
+    pub id: String,
+    pub screen: String,
+}
+
 /// The edge: read worker panes, send lead nudges, and record diagnostics without using stdout.
 pub(super) trait Sink {
     fn activity(
@@ -74,7 +79,7 @@ pub(super) trait Sink {
     }
     fn nudge(&mut self, items: &[Item]) -> Result<Delivery>;
     fn has_draft(&mut self) -> Result<bool>;
-    fn capture_visible(&mut self, target: &Target) -> Result<String>;
+    fn capture_visible(&mut self, worker: &worker::WorkerSnapshot) -> Result<VisiblePane>;
     fn note(&mut self, line: &str);
 }
 
@@ -128,8 +133,18 @@ impl Sink for WatchSink<'_> {
         }
     }
 
-    fn capture_visible(&mut self, target: &Target) -> Result<String> {
-        self.scope.server.capture_visible_pane(target)
+    fn capture_visible(&mut self, worker: &worker::WorkerSnapshot) -> Result<VisiblePane> {
+        let server = self.scope.server;
+        let meta = worker.metadata()?;
+        meta.require_execution()?;
+        let (state, _) = meta.resolve_on(server)?;
+        let pane = state
+            .pane()
+            .with_context(|| format!("worker {} pane unavailable: {state}", worker.id))?;
+        Ok(VisiblePane {
+            id: pane.id.escape_default().to_string(),
+            screen: server.capture_visible_pane(&pane.target())?,
+        })
     }
 
     fn note(&mut self, line: &str) {
@@ -168,7 +183,7 @@ mod tests {
             tick_started: now,
             items: worker::worker_snapshot(&root)?
                 .iter()
-                .filter_map(|w| decide::report(w, Default::default(), true))
+                .filter_map(|w| decide::report(w, Default::default()))
                 .collect(),
             scope: scope(&root),
             log: WatchLog {

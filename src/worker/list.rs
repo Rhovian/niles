@@ -1,11 +1,12 @@
 use super::meta::LaunchPhase;
+use super::resolve::Inventories;
 use super::snapshot::{WorkerSnapshot, worker_snapshot};
 use crate::commands::Output;
 use crate::mux::TargetState;
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
 use crate::util::current_dir_utf8;
-use crate::{wake, watch};
+use crate::watch;
 use anyhow::{Context, Result};
 use camino::Utf8PathBuf;
 use chrono::{DateTime, Utc};
@@ -28,9 +29,10 @@ pub fn workers(output: &mut Output<'_>) -> Result<WorkersOutput> {
             )?;
         }
     }
+    let mut inventories = Inventories::default();
     let workers = snapshots
         .iter()
-        .map(WorkerOutput::read)
+        .map(|worker| WorkerOutput::read(worker, &mut inventories))
         .collect::<Result<Vec<_>>>()?;
     Ok(WorkersOutput { workers })
 }
@@ -76,10 +78,10 @@ enum Phase {
 }
 
 impl WorkerOutput {
-    fn read(worker: &WorkerSnapshot) -> Result<Self> {
+    fn read(worker: &WorkerSnapshot, inventories: &mut Inventories) -> Result<Self> {
         let meta = worker.meta.as_ref();
         let wake = match meta {
-            Some(_) if has_pending_wake(worker) => Some(WakeState::Pending),
+            Some(_) if worker.has_pending_wake() => Some(WakeState::Pending),
             Some(_) => Some(WakeState::Clear),
             None => None,
         };
@@ -92,11 +94,15 @@ impl WorkerOutput {
                 deadline: checkin.deadline,
             });
 
+        let window = meta.map(|meta| inventories.state(meta));
         let (state, error) = match meta {
             None => (None, worker.read_error.clone()),
-            Some(_) => match super::worker_session(worker, Utc::now()) {
+            Some(meta) => match super::usage::meta_session(meta, Utc::now(), window.as_ref()) {
                 Ok(activity) => (
-                    Some(activity.state.displayed()),
+                    Some(super::usage::displayed_state(
+                        activity.state,
+                        meta.execution,
+                    )),
                     worker
                         .read_error
                         .clone()
@@ -123,9 +129,9 @@ impl WorkerOutput {
                 .map(|tree| tree.path().to_owned()),
             task_label: meta.and_then(|meta| meta.task_label.clone()),
             started_at: meta.map(|meta| meta.created_at),
-            window: meta.map(super::resolve::window_state),
+            window,
             wake,
-            last_status: meta.and(worker.last_status_line()),
+            last_status: meta.and(worker.last_status.clone()),
             state,
             checkin,
             error,
@@ -143,17 +149,4 @@ enum WakeState {
 #[derive(Serialize)]
 struct CheckinOutput {
     deadline: DateTime<Utc>,
-}
-
-/// Whether this worker is holding a wake the lead has not collected.
-///
-/// `niles wait` records how far into the status log it has delivered, so everything past that
-/// cursor is owed. Only actionable lines count: a trailing `working:` line wakes nobody, and
-/// reporting it as pending would send the lead into a `wait` that blocks.
-fn has_pending_wake(worker: &WorkerSnapshot) -> bool {
-    worker.undelivered().is_some_and(|undelivered| {
-        String::from_utf8_lossy(undelivered)
-            .lines()
-            .any(wake::is_actionable_wake)
-    })
 }

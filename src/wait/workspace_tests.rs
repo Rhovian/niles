@@ -128,7 +128,7 @@ fn skipped_closed_lines_neither_consume_a_cursor_nor_hide_a_later_report() {
 #[test]
 fn an_idle_unreported_worker_is_recorded_once_after_the_grace() {
     for restarted in [false, true] {
-        let mut f = fixture("wait-idle-gone", "working: busy\nattention: approve\n");
+        let mut f = fixture("wait-idle-gone", "attention: approve\n");
         let sessions = f.dir.join("sessions");
         fs::create_dir(&sessions).unwrap();
         atomic_write(sessions.join("session.jsonl"), "{\"type\":\"message\",\"timestamp\":\"2026-10-01T16:00:00Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}\n").unwrap();
@@ -218,7 +218,7 @@ fn a_later_probe_error_leaves_the_whole_batch_unacknowledged() {
 }
 
 #[test]
-fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
+fn receipts_preserve_advances_and_ignore_replacement_before_snapshot_or_refresh() {
     enum Change {
         AdvanceCursor,
         ReplaceLog,
@@ -235,6 +235,8 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
         let (_, receipt) = batch.pop().unwrap();
         let generation = receipt.generation;
         let path = f.dir.join("status.cursor");
+        let batch_path = Batch::path(&f.workspace).unwrap();
+        let token = Batch::publish(&batch_path, vec![receipt]).unwrap();
         match change {
             Change::AdvanceCursor => {
                 let connect = || {
@@ -246,7 +248,22 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
                 wait::prepare_send("worker", &f.dir, generation, |_| Ok(()), connect).unwrap();
             }
             Change::ReplaceLog => {
+                let snapshot = || {
+                    worker::worker_snapshot(&f.workspace)
+                        .unwrap()
+                        .pop()
+                        .unwrap()
+                };
+                let mut original = snapshot();
+                assert_eq!(original.delivered(), 15);
                 atomic_write(f.dir.join("status.log"), "done: replacement\n").unwrap();
+                original.refresh_log().unwrap();
+                assert_eq!(
+                    original.delivered(),
+                    0,
+                    "replacement between snapshot and refresh"
+                );
+                assert_eq!(snapshot().delivered(), 0);
             }
             Change::ReplaceWorker => {
                 // Keep the log inode to model inode reuse by the replacement worker.
@@ -260,7 +277,7 @@ fn receipts_preserve_later_advances_and_apply_only_to_matching_generations() {
             }
         }
         let expected = fs::read_to_string(&path).unwrap();
-        receipt.acknowledge(&f.workspace).unwrap();
+        Batch::acknowledge(&batch_path, &f.workspace, &token).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), expected);
     }
 }

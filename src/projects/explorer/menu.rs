@@ -1,9 +1,10 @@
 use super::tree::{Item, Member};
 use super::{
-    Closing, Explorer, LEAD_WINDOW, Mode, State, StyleKey, Target, Theme, lifecycle, mux, registry,
-    shown, start_project,
+    Closing, Explorer, Mode, State, StyleKey, Target, Theme, View, lifecycle, mux, registry, shown,
+    start_project,
 };
 use crate::projects::ownership::Candidate;
+use crate::projects::windows::WindowIssue;
 use crate::store::Scope;
 use crate::worker::PublishedWorker;
 use anyhow::Context;
@@ -17,7 +18,7 @@ const DEREGISTER: &str = "deregister";
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Action {
-    View(registry::Entry, String, Option<String>),
+    View(registry::Entry, View, Option<String>),
     Select(registry::Entry, Candidate),
     Open(registry::Entry),
     Close(Closing),
@@ -35,15 +36,21 @@ impl Action {
                 .as_ref()
                 .map(|candidate| candidate.id.clone())
         };
-        let view = |window: &str| Self::View(entry.clone(), window.to_owned(), selection());
+        let view = |worker| Self::View(entry.clone(), worker, selection());
         let deregister = || Self::Deregister(entry.clone(), selection());
         if let Item::Member(_, _, member) = item {
-            let (worker, window) = match member {
-                Member::Lost(worker) => (worker, None),
-                Member::Window(window) => (window.kind.worker()?, Some(window.name.as_str())),
+            let close = |worker: &PublishedWorker| {
+                Self::CloseWorker(worker.clone(), entry.clone(), selection())
             };
-            let close = Self::CloseWorker(worker.clone(), entry.clone(), selection());
-            return Some(window.into_iter().map(view).chain([close]).collect());
+            return Some(match member {
+                Member::Unplaced(_, WindowIssue::Unavailable) => return None,
+                Member::Unplaced(worker, WindowIssue::Lost | WindowIssue::Pending) => {
+                    vec![close(worker)]
+                }
+                Member::Window(worker, _) => {
+                    vec![view(View::Worker(worker.clone())), close(worker)]
+                }
+            });
         }
         if !matches!(item, Item::Project(_)) {
             return None;
@@ -60,7 +67,7 @@ impl Action {
             State::NotRunning => vec![Self::Open(entry.clone()), deregister()],
             State::Running | State::Starting | State::Waiting(_) => {
                 let close = Self::Close(Closing::project(project)?);
-                vec![view(LEAD_WINDOW), close, deregister()]
+                vec![view(View::Lead), close, deregister()]
             }
         })
     }
@@ -225,8 +232,8 @@ impl Explorer {
             Action::CloseWorker(worker, entry, selection) => {
                 lifecycle::close_entry_worker(entry, worker, selection.as_deref())
             }
-            Action::View(entry, window, selection) => entry
-                .local_target(window, selection.as_deref())
+            Action::View(entry, worker, selection) => entry
+                .local_target(&worker, selection.as_deref())
                 .and_then(view),
             Action::Select(entry, candidate) => self.select_candidate(entry, candidate),
             Action::Open(entry) => start_project(entry, &self.theme)

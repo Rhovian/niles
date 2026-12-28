@@ -1,6 +1,7 @@
 use super::sessions_dir;
 use super::startup::startup_context;
 use crate::agents::gateway::Route;
+use crate::harness::Execution;
 use crate::skills::SkillName;
 use crate::store::{self, atomic_write};
 use crate::telemetry::SessionLink;
@@ -21,6 +22,8 @@ pub(crate) struct SessionMeta {
     pub agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) route: Option<Route>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<Execution>,
     pub entry_skill: SkillName,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_family: Option<String>,
@@ -52,11 +55,13 @@ pub(super) struct ManagerSession {
 
 pub(super) fn prepare_manager_session(
     workspace: &Utf8Path,
-    agent: &agents::AgentSpec,
+    invocation: &agents::AgentInvocation,
+    execution: Execution,
     skill: &SkillName,
     source: Option<&workspace_manifest::setup::SetupFile>,
     template: &str,
 ) -> Result<ManagerSession> {
+    let agent = &invocation.spec;
     let now = Utc::now();
     let id = timestamp_id(&now);
     let dir = sessions_dir(workspace)?.join(&id);
@@ -67,7 +72,8 @@ pub(super) fn prepare_manager_session(
         setup: source.map(|file| file.setup.clone()),
         id: id.clone(),
         agent: agent.canonical(),
-        route: None,
+        route: invocation.route.clone(),
+        execution: Some(execution),
         entry_skill: skill.clone(),
         agent_family: Some(agent.family().to_owned()),
         model: Some(agent.model().to_owned()),
@@ -85,7 +91,7 @@ pub(super) fn prepare_manager_session(
                     .map_err(|_| anyhow::anyhow!("invalid lead launch ID"))
             })
             .transpose()?,
-        session_link: agents::session_link(agent.family(), &dir),
+        session_link: execution.session_link(agent, &dir),
     };
     Ok(ManagerSession {
         meta,
@@ -189,6 +195,7 @@ mod tests {
             mux_socket: None,
             lead_launch: None,
             route: None,
+            execution: None,
             session_link: None,
         };
         let file = session_meta_path(&workspace, &meta.id).unwrap();

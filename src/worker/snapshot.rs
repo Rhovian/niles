@@ -1,6 +1,6 @@
 use super::meta::{Generation, LaunchPhase, WorkerMeta, read_meta_if_exists};
-use super::resolve::action_window;
-use crate::mux::{self, Backend, SessionName, TargetState, WindowTarget};
+use crate::mux::{self, Backend, SessionName, WindowTarget};
+use crate::wait::Identity;
 use crate::wait::cursor::{cursor_path, parse_cursor, wait_running};
 use crate::wait::delivery::Batch;
 use crate::wake::{self, WakeKind};
@@ -8,8 +8,8 @@ use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, TimeDelta, Utc};
-use std::fs;
-use std::io::ErrorKind;
+use std::borrow::Cow;
+use std::io::Read;
 
 /// The last actionable line in a worker's status log, with the byte offset just past it.
 ///
@@ -31,10 +31,9 @@ pub(crate) struct WorkerSnapshot {
     /// `None` when `meta.json` is missing or unreadable; `read_error` then says which of the two.
     pub(crate) meta: Option<WorkerMeta>,
     pub(crate) read_error: Option<String>,
-    /// The status log's bytes, or `None` while there is no log to read.
-    pub(super) log: Option<Vec<u8>>,
-    /// Byte length of `log`. Report detection keys on the length rather than the state word, so
-    /// `done:` → follow-up → `done:` counts as two reports.
+    pub(super) last_status: Option<String>,
+    log_identity: Option<Identity>,
+    /// Observed status log length in bytes, including any uncommitted tail.
     pub(crate) log_len: u64,
     pub(crate) last_report: Option<ActionableWake>,
     pub(crate) last_answer: Option<ActionableWake>,
@@ -42,7 +41,7 @@ pub(crate) struct WorkerSnapshot {
     /// The wake cursor: how far `niles wait` has delivered. No cursor means no wait has ever
     /// consumed a line, which is position zero.
     cursor: u64,
-    /// End of the latest published receipt for this worker generation, or zero without one.
+    /// End of the published receipt matching this generation and log inode, or zero without one.
     published_end: u64,
     /// Whether a workspace `niles wait` was running when the snapshot was taken.
     pub(crate) wait_running: bool,
@@ -68,13 +67,14 @@ impl WorkerSnapshot {
     }
 
     /// Snapshots a worker's status log. The display fields are the reader's to fill.
-    pub(crate) fn new(id: String, worker_dir: Utf8PathBuf, log: Option<Vec<u8>>) -> Self {
+    pub(crate) fn new(id: String, worker_dir: Utf8PathBuf, log: &[u8]) -> Self {
         let mut snapshot = Self {
             id,
             worker_dir,
             meta: None,
             read_error: None,
-            log: None,
+            last_status: None,
+            log_identity: None,
             log_len: 0,
             last_report: None,
             last_answer: None,
@@ -99,25 +99,56 @@ impl WorkerSnapshot {
         })
     }
 
-    fn set_log(&mut self, log: Option<Vec<u8>>) {
-        self.log_len = log.as_ref().map_or(0, |log| log.len() as u64);
-        (self.last_report, self.last_answer, self.exited) =
-            log.as_deref().map_or((None, None, false), last_wakes);
-        self.log = log;
+    fn set_log(&mut self, bytes: &[u8]) {
+        self.last_report = None;
+        self.last_answer = None;
+        self.exited = false;
+        self.log_len = bytes.len() as u64;
+        let mut last = None;
+        for record in wake::records(bytes) {
+            if !record.line.trim().is_empty() {
+                last = Some(record.line);
+            }
+            let Some(kind) = record.kind else { continue };
+            let event = kind.event();
+            if let Some(exited) = event.exited() {
+                self.exited = exited;
+            }
+            let wake = Some(ActionableWake {
+                end: record.end as u64,
+                kind,
+            });
+            if event.wakes() {
+                self.last_report = wake;
+            }
+            if event.answers_checkin() {
+                self.last_answer = wake;
+            }
+        }
+        self.last_status = last.map(Cow::into_owned);
     }
 
     pub(crate) fn refresh_log(&mut self) -> Result<()> {
-        self.set_log(status_log(&self.worker_dir)?);
+        let mut bytes = Vec::new();
+        let identity =
+            if let Some(mut file) = wake::open_reader(&wake::status_log_path(&self.worker_dir))? {
+                file.read_to_end(&mut bytes)?;
+                Some(Identity::from(&file.metadata()?))
+            } else {
+                None
+            };
+        if self.log_identity != identity {
+            self.published_end = 0;
+            self.log_identity = identity;
+        }
+        self.set_log(&bytes);
         Ok(())
     }
 
-    /// The last non-empty status line, as `niles workers` renders it.
-    pub(super) fn last_status_line(&self) -> Option<String> {
-        String::from_utf8_lossy(self.log.as_deref()?)
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map(str::to_owned)
+    /// Publication suppresses duplicate nudges, but only a cursor advance prevents replay.
+    pub(super) fn has_pending_wake(&self) -> bool {
+        self.last_report
+            .is_some_and(|wake| wake.end > self.bounded_end(self.cursor))
     }
 
     /// How far into this log `niles wait` has delivered, including the latest published receipt.
@@ -131,30 +162,19 @@ impl WorkerSnapshot {
         if end <= self.log_len { end } else { 0 }
     }
 
-    /// The bytes still eligible for replay.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::indexing_slicing,
-        reason = "the cursor is bounded by log_len, derived from this owned log's usize length"
-    )]
-    pub(super) fn undelivered(&self) -> Option<&[u8]> {
-        let log = self.log.as_deref()?;
-        Some(&log[self.bounded_end(self.cursor) as usize..])
-    }
-
-    /// The recorded pane and workspace while an otherwise-silent worker is still starting.
-    pub(crate) fn startup_target(
+    /// The workspace while an otherwise-silent worker is still starting.
+    pub(crate) fn startup_project(
         &self,
         now: DateTime<Utc>,
         window: TimeDelta,
-    ) -> Option<(&str, &Utf8Path)> {
+    ) -> Option<&Utf8Path> {
         if self.log_len != 0 {
             return None;
         }
         let meta = self.meta.as_ref()?;
         let created_at = meta.created_at;
         let age = now.signed_duration_since(created_at);
-        (age >= TimeDelta::zero() && age <= window).then_some((&meta.window, meta.agent_dir()))
+        (age >= TimeDelta::zero() && age <= window).then_some(meta.agent_dir())
     }
 }
 
@@ -168,7 +188,7 @@ pub(crate) fn metadata_snapshot(workspace: &Utf8Path) -> Result<Vec<WorkerSnapsh
             Ok(None) => continue,
             Err(err) => (None, Some(format!("{err:#}"))),
         };
-        let mut snapshot = WorkerSnapshot::new(entry.id, entry.worker_dir, None);
+        let mut snapshot = WorkerSnapshot::new(entry.id, entry.worker_dir, &[]);
         snapshot.meta = meta;
         snapshot.read_error = read_error;
         workers.push(snapshot);
@@ -187,7 +207,7 @@ pub(crate) fn worker_snapshot_for(
     mut note: impl FnMut(&str),
 ) -> Result<Vec<WorkerSnapshot>> {
     snapshot_with(workspace, |worker| {
-        match belongs_to(workspace, worker, server, session) {
+        match belongs_to(worker, server, session) {
             Ok(belongs) => belongs,
             Err(err) => {
                 note(&format!("watcher skipped worker {}: {err:#}", worker.id));
@@ -198,7 +218,6 @@ pub(crate) fn worker_snapshot_for(
 }
 
 fn belongs_to(
-    workspace: &Utf8Path,
     worker: &WorkerSnapshot,
     server: &dyn Backend,
     session: &SessionName,
@@ -207,8 +226,10 @@ fn belongs_to(
     let Some(meta) = &worker.meta else {
         return Ok(false);
     };
-    if !WindowTarget::parse_on(server, &meta.window).is_ok_and(|target| target.session() == session)
-    {
+    let Ok(recorded) = WindowTarget::parse_on(server, &meta.window) else {
+        return Ok(false);
+    };
+    if recorded.session() != session {
         return Ok(false);
     }
     if let Some(id) = meta.mux_socket.as_deref() {
@@ -217,13 +238,27 @@ fn belongs_to(
     if server.recorded_socket_id().is_none() || mux::tmux_connections()?.nth(1).is_none() {
         return Ok(true);
     }
-    let (owner, state, recorded) = action_window(meta, workspace, &worker.id)?;
-    let target = if let TargetState::OrphanRecovered { actual } = &state {
-        actual
-    } else {
-        &recorded
-    };
-    Ok(owner.recorded_socket_id() == server.recorded_socket_id() && target.session() == session)
+    // Legacy log attribution cannot authorize pane access. Resolve only
+    // UUID-marked launches and require one claimant across the catalog.
+    let mut owner = None;
+    for candidate in mux::tmux_connections()? {
+        let state = candidate.target_state(&recorded, meta.owner()?)?;
+        if let mux::TargetState::Unknown { error } = state {
+            anyhow::bail!("{error}");
+        }
+        if state.pane().is_some() {
+            anyhow::ensure!(
+                owner.is_none(),
+                "ambiguous tmux ownership for worker {}",
+                worker.id
+            );
+            owner = Some(
+                mux::same_server(server, candidate)
+                    && state.location(&recorded).session() == session,
+            );
+        }
+    }
+    owner.with_context(|| format!("missing tmux socket ownership for worker {}", worker.id))
 }
 
 fn snapshot_with(
@@ -243,11 +278,14 @@ fn snapshot_with(
         let Some(generation) = snapshot.generation() else {
             continue;
         };
-        snapshot.set_log(status_log(&snapshot.worker_dir)?);
+        snapshot.refresh_log()?;
         snapshot.cursor = read_wake_cursor(&snapshot.worker_dir)?;
         snapshot.published_end = batch
             .as_ref()
-            .map_or(0, |batch| batch.published_end(&snapshot.id, generation));
+            .zip(snapshot.log_identity)
+            .map_or(0, |(batch, identity)| {
+                batch.published_end(&snapshot.id, generation, identity)
+            });
         snapshot.wait_running = wait_running;
     }
     Ok(workers)
@@ -263,46 +301,10 @@ fn read_wake_cursor(worker_dir: &Utf8Path) -> Result<u64> {
 
 /// How long a worker's status log is, in bytes, without reading it twice.
 pub(crate) fn status_log_len(worker_dir: &Utf8Path) -> Result<u64> {
-    Ok(status_log(worker_dir)?.map_or(0, |log| log.len() as u64))
-}
-
-pub(super) fn status_log(worker_dir: &Utf8Path) -> Result<Option<Vec<u8>>> {
-    let status_path = wake::status_log_path(worker_dir);
-    match fs::read(&status_path) {
-        Ok(body) => Ok(Some(body)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err).with_context(|| format!("failed to read {status_path}")),
+    match wake::open_reader(&wake::status_log_path(worker_dir))? {
+        Some(log) => Ok(log.metadata()?.len()),
+        None => Ok(0),
     }
-}
-
-/// Exit markers answer check-ins but wait skips them. Attention needs a lead
-/// turn but does not answer an assignment.
-fn last_wakes(log: &[u8]) -> (Option<ActionableWake>, Option<ActionableWake>, bool) {
-    let mut exited = false;
-    let mut found = None;
-    let mut answer = None;
-    for (end, line) in wake::complete_lines(log) {
-        let Some(kind) = WakeKind::parse_line(&line) else {
-            continue;
-        };
-        // A generated gone wake must not erase the launcher's durable exit marker.
-        if !matches!(kind, WakeKind::Attention | WakeKind::Gone) {
-            exited = kind == WakeKind::Closed;
-        }
-        if kind.wakes() {
-            let wake = Some(ActionableWake {
-                end: end as u64,
-                kind,
-            });
-            if kind != WakeKind::Closed {
-                found = wake;
-            }
-            if kind != WakeKind::Attention {
-                answer = wake;
-            }
-        }
-    }
-    (found, answer, exited)
 }
 
 #[cfg(test)]
@@ -310,21 +312,17 @@ mod tests {
     use super::*;
 
     fn snapshot(id: &str, log: &str) -> WorkerSnapshot {
-        WorkerSnapshot::new(
-            id.to_owned(),
-            Utf8PathBuf::from("/w"),
-            Some(log.as_bytes().to_vec()),
-        )
+        WorkerSnapshot::new(id.to_owned(), Utf8PathBuf::from("/w"), log.as_bytes())
     }
 
     #[test]
     fn log_length_is_the_byte_length() {
         assert_eq!(snapshot("impl", "done: x\n").log_len, 8);
         assert_eq!(snapshot("impl", "working: café\n").log_len, 15);
-        let empty = WorkerSnapshot::new("impl".to_owned(), Utf8PathBuf::from("/w"), None);
+        let empty = WorkerSnapshot::new("impl".to_owned(), Utf8PathBuf::from("/w"), &[]);
         assert_eq!(empty.log_len, 0);
         assert_eq!(empty.last_report, None);
-        assert_eq!(empty.last_status_line(), None);
+        assert_eq!(empty.last_status, None);
     }
 
     #[test]
@@ -355,14 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_status_line_ignores_trailing_blanks() {
-        let worker = snapshot("impl", "working: launch\ndone: shipped\n\n");
-
-        assert_eq!(worker.last_status_line().as_deref(), Some("done: shipped"));
-    }
-
-    #[test]
-    fn undelivered_slices_from_the_cursor_and_falls_back_to_the_whole_log() {
+    fn pending_uses_the_cursor_even_after_publication_or_truncation() {
         let mut worker = snapshot("impl", "done: one\ndone: two\n");
 
         worker.cursor = 10;
@@ -370,12 +361,12 @@ mod tests {
         assert_eq!(worker.delivered(), 10);
         worker.published_end = 20;
         assert_eq!(worker.delivered(), 20);
-        assert_eq!(worker.undelivered(), Some(&b"done: two\n"[..]));
+        assert!(worker.has_pending_wake());
+        worker.cursor = 20;
+        assert!(!worker.has_pending_wake());
         worker.published_end = 0;
-        worker.cursor = 0;
-        assert_eq!(worker.undelivered(), Some(&b"done: one\ndone: two\n"[..]));
         worker.cursor = 200;
         assert_eq!(worker.delivered(), 0);
-        assert_eq!(worker.undelivered(), Some(&b"done: one\ndone: two\n"[..]));
+        assert!(worker.has_pending_wake());
     }
 }

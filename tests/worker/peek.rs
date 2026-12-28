@@ -11,26 +11,18 @@ fn peek_quiet_disarms_only_after_a_successful_capture() {
     assert_failure_contains("legacy peek", &denied, "launch UUID");
     assert!(stdout_of(&denied).is_empty());
     launch::publish(&dir);
-    let checkin = state_dir(&env.root).join("worker/worker/checkin");
+    let checkin = dir.join("checkin");
     let arm = "deadline=2026-01-01T00:00:00Z\ndelay=300\nrecheck=backoff\narmed_len=0\n";
-    let default_peek = env.niles(&env.root, &["peek", "worker"]).output().unwrap();
-    assert_command_success("default peek", &default_peek);
-
-    let full_history_peek = env
-        .niles(&env.root, &["peek", "worker", "--lines", "0"])
-        .output()
-        .unwrap();
-    assert_command_success("full-history peek", &full_history_peek);
+    let peek = |args: &[&str]| env.run(&[&["peek", "worker"][..], args].concat());
+    assert_command_success("default peek", &peek(&[]));
+    assert_command_success("full-history peek", &peek(&["--lines", "0"]));
 
     let log = env.tmux_log();
     assert!(
         log.lines()
-            .any(|line| line == "capture-pane -p -t =niles:=niles-worker -S -200")
+            .any(|line| line == "capture-pane -p -t %1 -S -200")
     );
-    assert!(
-        log.lines()
-            .any(|line| line == "capture-pane -p -t =niles:=niles-worker -S -")
-    );
+    assert!(log.lines().any(|line| line == "capture-pane -p -t %1 -S -"));
 
     atomic_write(&checkin, arm).unwrap();
 
@@ -43,8 +35,7 @@ fn peek_quiet_disarms_only_after_a_successful_capture() {
     ] {
         assert_failure_contains(args.first().unwrap(), &env.run(args), "is busy");
     }
-    let peek = env.run(&["peek", "worker"]);
-    assert_command_success("peek without quiet", &peek);
+    assert_failure_contains("capture during replacement", &peek(&[]), "is busy");
     assert_eq!(fs::read_to_string(&checkin).unwrap(), arm);
 
     drop(lock);
@@ -52,18 +43,18 @@ fn peek_quiet_disarms_only_after_a_successful_capture() {
     let before = locks();
     assert_failure_contains("invalid", &env.run(&["cancel", "bad!"]), "worker id");
     assert_eq!(locks(), before);
-    let quiet = env.run(&["peek", "worker", "--quiet"]);
+    let quiet = peek(&["--quiet"]);
     assert_command_success("peek quiet", &quiet);
     assert_eq!(stdout_of(&quiet), "pane output\n");
     assert_eq!(stderr_of(&quiet), "quiet: worker\n");
     assert!(!checkin.exists());
 
-    let repeated = env.run(&["peek", "worker", "--quiet"]);
+    let repeated = peek(&["--quiet"]);
     assert_command_success("peek already quiet", &repeated);
     assert!(stderr_of(&repeated).contains("no check-in armed"));
 
     fs::create_dir(&checkin).unwrap();
-    let failed_disarm = env.run(&["peek", "worker", "--quiet"]);
+    let failed_disarm = peek(&["--quiet"]);
     assert!(!failed_disarm.status.success());
     assert_eq!(stdout_of(&failed_disarm), "pane output\n");
     assert!(stderr_of(&failed_disarm).contains("failed to remove"));
@@ -74,7 +65,7 @@ fn peek_quiet_disarms_only_after_a_successful_capture() {
         &env.bin.join("tmux"),
         "#!/bin/sh\nprintf 'capture failed' >&2\nexit 1\n",
     );
-    let failed = env.run(&["peek", "worker", "--quiet"]);
+    let failed = peek(&["--quiet"]);
     assert!(!failed.status.success());
     assert!(stderr_of(&failed).contains("capture failed"));
     assert_eq!(fs::read_to_string(&checkin).unwrap(), arm);

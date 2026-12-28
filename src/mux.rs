@@ -4,12 +4,13 @@ use camino::Utf8Path;
 use ratatui::style::Style;
 use serde::{Deserialize, Serialize};
 use std::{env, error, fmt, iter, sync::OnceLock, time::Duration};
+use uuid::Uuid;
 
 mod connections;
 pub(crate) mod send;
 mod target;
 pub(crate) use connections::{connections, owner, tmux_connections};
-pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, local_name, recorded};
+pub(crate) use target::{SessionName, Target, TargetState, WindowTarget, local_name};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -134,9 +135,34 @@ impl fmt::Display for UnconfirmedLaunch {
     }
 }
 
+pub(crate) type WorkerLookup<'a> =
+    dyn Fn(&WindowTarget, WorkerOwner<'_>) -> Result<TargetState> + 'a;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkerPane {
+    pub id: String,
+    pub window_id: String,
+    pub activity_root: Option<u32>,
+}
+
+impl WorkerPane {
+    pub fn target(&self) -> Target {
+        Target::Pane(self.id.clone())
+    }
+}
+
 pub(crate) struct Window {
+    pub id: String,
     pub index: u32,
     pub name: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WorkerOwner<'a> {
+    pub project: &'a Utf8Path,
+    pub id: &'a str,
+    pub generation: Uuid,
+    pub launcher: &'a Utf8Path,
 }
 
 pub(crate) const LEAD_LAUNCH_ENV: &str = "NILES_LEAD_LAUNCH";
@@ -166,10 +192,18 @@ pub(crate) fn socket_matches(server: &dyn Backend, socket: Option<&str>) -> bool
     socket.is_none_or(|id| server.recorded_socket_id() == Some(id))
 }
 
+pub(crate) type ServerKey<'a> = (&'static str, &'a str, Option<&'a str>);
+
+pub(crate) fn server_key(server: &dyn Backend) -> ServerKey<'_> {
+    (
+        server.binary(),
+        server.namespace(),
+        server.recorded_socket_id(),
+    )
+}
+
 pub(crate) fn same_server(left: &dyn Backend, right: &dyn Backend) -> bool {
-    left.binary() == right.binary()
-        && left.namespace() == right.namespace()
-        && left.recorded_socket_id() == right.recorded_socket_id()
+    server_key(left) == server_key(right)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -233,35 +267,24 @@ pub(crate) trait Backend: Sync {
     ) -> Result<()>;
     fn windows(&self, session: &SessionName) -> Result<Option<Vec<Window>>>;
     fn can_relaunch(&self, state: &TargetState) -> bool {
-        matches!(state, TargetState::PaneExited)
+        matches!(state, TargetState::PaneExited { .. })
     }
     fn launch_worker(
         &self,
         target: &WindowTarget,
         cwd: &Utf8Path,
         command: &str,
-        project: &Utf8Path,
-        id: &str,
+        owner: WorkerOwner<'_>,
         start: WorkerStart,
     ) -> Result<()>;
-    fn close_worker_window(&self, target: &WindowTarget) -> Result<Option<String>>;
-    fn target_state(
-        &self,
-        target: &WindowTarget,
-        project: &Utf8Path,
-        id: &str,
-    ) -> Result<TargetState>;
-    fn action_target_state(
-        &self,
-        target: &WindowTarget,
-        project: &Utf8Path,
-        id: &str,
-    ) -> Result<TargetState> {
-        self.target_state(target, project, id)
+    fn close_worker_pane(&self, pane: &WorkerPane) -> Result<Option<String>>;
+    /// Share one inventory within a display refresh. Actions always take a fresh snapshot.
+    fn worker_lookup(&self) -> Box<WorkerLookup<'_>>;
+    fn target_state(&self, target: &WindowTarget, owner: WorkerOwner<'_>) -> Result<TargetState> {
+        self.worker_lookup()(target, owner)
     }
     fn pane_state(&self, target: &Target) -> Result<PaneState>;
-    fn pane_process_root(&self, target: &Target, worker_launcher: Option<&Utf8Path>)
-    -> Result<u32>;
+    fn pane_process_root(&self, target: &Target) -> Result<u32>;
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String>;
     fn capture_visible_pane(&self, target: &Target) -> Result<String>;
     fn composer(&self, target: &Target) -> Result<(String, CursorPosition)>;

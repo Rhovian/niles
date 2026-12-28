@@ -88,26 +88,6 @@ impl TmuxServer {
         format!("{},0,0", self.socket.display())
     }
 
-    pub(crate) fn new_window(&self, name: &str) {
-        self.new_window_running(name, None);
-    }
-
-    /// `command` runs in the window instead of the default shell, for tests that need a pane
-    /// which reacts to keystrokes in a particular way.
-    pub(crate) fn new_window_running(&self, name: &str, command: Option<&str>) {
-        // Explicit index: tmux's auto-indexing collides when base-index != 0 and more than one
-        // window is created in a session (it keeps re-choosing the same index). Names are what
-        // `wait` matches on, so the index is arbitrary as long as it is unique.
-        static NEXT: AtomicU64 = AtomicU64::new(10);
-        let index = NEXT.fetch_add(1, Ordering::Relaxed);
-        let target = format!("{}:{}", self.session, index);
-        let mut args = vec!["new-window", "-d", "-t", &target, "-n", name];
-        if let Some(command) = command {
-            args.push(command);
-        }
-        self.run(&args);
-    }
-
     /// Whatever tmux says about this server right now, for failure messages.
     pub(crate) fn diagnostics(&self) -> String {
         let sessions = self.output(&["list-sessions"]);
@@ -190,18 +170,40 @@ impl Lab {
     }
 
     pub(crate) fn worker(&self, id: &str, task_label: Option<&str>, status: &[u8]) -> PathBuf {
-        launch::worker(
-            &self.workspace,
-            id,
-            &format!("{}:niles-{id}", self.server.session),
-            task_label,
-            status,
-        )
+        let window = format!("{}:niles-{id}", self.server.session);
+        let dir = launch::worker(&self.workspace, id, &window, task_label, status);
+        edit_json(dir.join("meta.json"), |meta| {
+            launch::socket(meta, &self.server.socket)
+        });
+        dir
     }
 
-    pub(crate) fn worker_window(&self, id: &str, status: &[u8]) -> PathBuf {
-        self.server.new_window(&format!("niles-{id}"));
-        self.worker(id, None, status)
+    pub(crate) fn worker_window(&self, id: &str, status: &[u8], command: &str) -> PathBuf {
+        let dir = self.worker(id, None, status);
+        let meta = read_json(dir.join("meta.json"));
+        let generation = json_field(&meta, "/generation").as_str().unwrap();
+        let target = format!("{}:10", self.server.session);
+        self.server.run(&[
+            "new-window",
+            "-d",
+            "-t",
+            &target,
+            "-n",
+            &format!("niles-{id}"),
+            "env",
+            &format!("NILES_WORKER_LAUNCH={generation}"),
+            "sh",
+            "-c",
+            command,
+        ]);
+        for (key, value) in [
+            ("@niles-project", self.workspace.to_str().unwrap()),
+            ("@niles-worker-id", id),
+        ] {
+            self.server
+                .run(&["set-option", "-p", "-t", &target, key, value]);
+        }
+        dir
     }
 }
 

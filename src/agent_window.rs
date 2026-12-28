@@ -3,11 +3,7 @@ use crate::store::atomic_write;
 use crate::{agents, util, wake};
 use anyhow::Result;
 use camino::Utf8Path;
-use std::{
-    fs::File,
-    io::{self, Write},
-    os::fd::AsFd,
-};
+use std::{fs::File, io, os::fd::AsFd};
 
 pub(crate) fn worker_window_name(id: &str) -> String {
     format!("niles-{id}")
@@ -26,7 +22,7 @@ pub(crate) fn prepare_worker(
     let mut body = format!(
         "#!/bin/sh\nset -eu\ncd -P {}\n\
          test -f {} || {{ echo 'stale worker launch' >&2; exit 1; }}\n\
-         brief=$(cat brief.md)\nexec 3>>status.log\ncd - >/dev/null\nset -- \"$brief\"\nunset brief\n",
+         brief=$(cat brief.md)\ntest -f status.log && test ! -L status.log || exit 1\nexec 3<>status.log\ncd - >/dev/null\nset -- \"$brief\"\nunset brief\n",
         shell_quote(dir.as_str()),
         shell_quote(launch.strip_prefix(dir)?.as_str())
     );
@@ -62,12 +58,9 @@ pub(crate) fn prepare_worker(
 }
 
 pub(crate) fn report_exit(code: u8) -> Result<()> {
-    let mut log = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    // Wait out a close holding this log so its capacity check stays exact.
-    log.lock()?;
+    let log = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     let detail = format!("agent exited (status {code})");
-    writeln!(log, "{}", wake::line(wake::WakeKind::Closed, &detail))?;
-    Ok(())
+    wake::Writer::append_pinned(log, &wake::line(wake::WakeKind::Closed, &detail))
 }
 
 pub(crate) fn shell_quote(value: &str) -> String {

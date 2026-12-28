@@ -155,12 +155,12 @@ case "$1" in
     echo "can't find session" >&2; exit 1
   fi ;;
   display) project=${4#=}; printf '%s/%s\n' "$NILES_MCP_TEST_FIXTURES" "${project%:}" ;;
-  list-panes) project=${4#=}; launch=$(cat "$NILES_MCP_TEST_FIXTURES/${project%:}/live") || exit 1
+  list-panes) if [ "$2" = -a ]; then touch "$NILES_MCP_TEST_FIXTURES/looked-up"; cat "$NILES_MCP_TEST_FIXTURES/panes"; exit; fi
+    project=${4#=}; launch=$(cat "$NILES_MCP_TEST_FIXTURES/${project%:}/live") || exit 1
     printf 'niles\t%%0\t0\t0\t1\t2\t@0\tenv NILES_LEAD_LAUNCH=%s niles start\n' "$launch" ;;
   list-windows) touch "$NILES_MCP_TEST_FIXTURES/looked-up"; case "$4$5" in
-    *niles-worker-id*) printf 'project:renamed\t%s/project\tsession\t0\n' "$NILES_MCP_TEST_FIXTURES" ;;
     *pane_dead*) printf 'niles\t0\n' ;;
-    *) printf '0\tniles\n' ;;
+    *) printf '0\t@0\tniles\n' ;;
   esac ;;
   *) exit 1 ;;
 esac

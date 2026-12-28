@@ -15,6 +15,7 @@ struct FixturePane {
     window: String,
     project: PathBuf,
     terminal: String,
+    ticket: Option<PathBuf>,
 }
 
 pub struct HerdrFixture {
@@ -59,9 +60,13 @@ impl HerdrFixture {
                             .split_once("\"#;")
                             .unwrap()
                             .0;
+                        let (role, ticket) = match pane.ticket.as_deref() {
+                            Some(path) => ("niles-pane", path),
+                            None => ("niles-start", Path::new("-")),
+                        };
                         let tag = json!({"session":pane.session, "window":pane.window, "project":pane.project});
                         json!({"layout":{"root":{"type":"pane","pane_id":pane.name,
-                            "command":["sh","-c",run,"niles-start",tag.to_string(),"-","niles","start"]}}})
+                            "command":["sh","-c",run,role,tag.to_string(),ticket,"niles","start"]}}})
                     }
                     "pane.process_info" => {
                         assert!(panes.iter().any(|pane| Some(pane.name.as_str()) == id));
@@ -97,15 +102,22 @@ impl HerdrFixture {
     }
 
     pub fn add_lead(&self, name: &str, project: &Path) {
-        self.add_pane(name, name, "niles", project);
+        self.add_pane(name, name, "niles", project, None);
     }
 
-    pub fn add_worker(&self, session: &str, id: &str, project: &Path) {
+    pub fn add_worker(&self, session: &str, id: &str, project: &Path, ticket: Option<PathBuf>) {
         let name = format!("niles-{id}");
-        self.add_pane(&name, session, &name, project);
+        self.add_pane(&name, session, &name, project, ticket);
     }
 
-    fn add_pane(&self, name: &str, session: &str, window: &str, project: &Path) {
+    fn add_pane(
+        &self,
+        name: &str,
+        session: &str,
+        window: &str,
+        project: &Path,
+        ticket: Option<PathBuf>,
+    ) {
         let mut panes = self.panes.lock().unwrap();
         let terminal = if panes.is_empty() {
             "same-terminal"
@@ -118,6 +130,7 @@ impl HerdrFixture {
             window: window.to_owned(),
             project: project.to_owned(),
             terminal: terminal.to_owned(),
+            ticket,
         });
     }
 

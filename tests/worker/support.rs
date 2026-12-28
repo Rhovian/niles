@@ -1,5 +1,4 @@
 pub(crate) use crate::common::*;
-use std::process::Output;
 pub(crate) use std::{
     fs,
     path::{Path, PathBuf},
@@ -10,6 +9,20 @@ pub(crate) fn reservation_file(env: &TestEnv, key: serde_json::Value) -> fs::Fil
     let locks = env.home.join(".niles/locks");
     fs::create_dir_all(&locks).unwrap();
     fs::File::create(locks.join(hex::encode(Sha256::digest(key.to_string())))).unwrap()
+}
+
+pub(crate) fn assert_no_controls(env: &TestEnv, id: &str) {
+    for (args, capability) in [
+        (&["cancel", id][..], "cancel"),
+        (&["resume", id][..], "resume"),
+        (&["approve", id, "100", "yes"][..], "attention"),
+    ] {
+        assert_failure_contains(
+            capability,
+            &env.run(args),
+            &format!("harness does not support {capability}"),
+        );
+    }
 }
 
 pub(crate) fn headless_by_default(env: &TestEnv) {
@@ -62,17 +75,4 @@ pub(crate) fn assert_archived_with_closed_sentinel(workspace: &Path, id: &str) {
             .contains(&format!("closed: {id}")),
         "{label}"
     );
-}
-
-pub(crate) fn close_auth_fix(
-    env: &TestEnv,
-    window: &str,
-    status: &[u8],
-    envs: &[(&str, &str)],
-) -> Output {
-    launch::worker(&env.root, "auth-fix", window, None, status);
-    env.niles(&env.root, &["close", "auth-fix"])
-        .envs(envs.iter().copied())
-        .output()
-        .unwrap()
 }

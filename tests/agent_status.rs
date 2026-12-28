@@ -20,7 +20,7 @@ fn kinds_details_reports_and_partial_lines() {
     let env = TestEnv::new("niles-agent-status");
     let dir = write_worker(&env.root, "test", "@1", None, b"");
     let log = dir.join("status.log");
-    atomic_write(&log, "working: partial").unwrap();
+    atomic_write(&log, "done: partial").unwrap();
     assert_failure_contains(
         "unbound worker",
         &status(&env, &dir, "failed", &["late"]),
@@ -57,11 +57,13 @@ fn kinds_details_reports_and_partial_lines() {
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
         format!(
-            "working: partial\nworking: first second\nblocked: first second\nneeds-decision: first second\nfailed: first second\ndone: ready; report: {}/report.md\n",
+            "done: partial\0\nworking: first second\nblocked: first second\nneeds-decision: first second\nfailed: first second\ndone: ready; report: {}/report.md\n",
             launch.display()
         )
     );
     assert!(!dir.join("stage.lock").exists());
+    let wait = env.run(&["wait", "--timeout", "0"]);
+    assert!(stdout_of(&wait).starts_with("test blocked: first second\nack: "));
 }
 
 #[test]

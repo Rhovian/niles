@@ -3,7 +3,7 @@
 //! Worker cursor locks serialize acknowledgement with `send`.
 
 use crate::duration::parse_duration;
-use crate::wake::{self, WakeKind};
+use crate::wake;
 use crate::watch::Checkin;
 use crate::worker::meta::Generation;
 use crate::{store, util};
@@ -11,8 +11,8 @@ use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Metadata};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 pub(crate) mod cursor;
 pub(crate) mod delivery;
@@ -39,11 +39,11 @@ struct Target {
     status: Utf8PathBuf,
     scanned: u64,
     identity: Option<Identity>,
-    unreported: bool,
+    reported: bool,
     liveness: liveness::Liveness,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-struct Identity(u64, u64);
+pub(crate) struct Identity(u64, u64);
 
 impl From<&Metadata> for Identity {
     fn from(metadata: &Metadata) -> Self {
@@ -67,7 +67,7 @@ impl Target {
             status,
             scanned: 0,
             identity: None,
-            unreported: false,
+            reported: false,
             liveness: liveness::Liveness::default(),
         }
     }
@@ -82,19 +82,11 @@ impl Target {
     fn scan(
         &mut self,
         persisted: u64,
-        mut select: impl FnMut(WakeKind, &str) -> bool,
+        mut select: impl FnMut(&str) -> bool,
     ) -> Result<Option<Report>> {
         self.scanned = self.scanned.max(persisted);
-        let mut file = match fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.status)
-        {
-            Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(err).with_context(|| format!("failed to read {}", self.status));
-            }
+        let Some(mut file) = wake::open_reader(&self.status)? else {
+            return Ok(None);
         };
 
         let metadata = file
@@ -106,21 +98,19 @@ impl Target {
             if self.identity.is_some() {
                 self.scanned = persisted;
             }
-            self.unreported = false;
             let mut delivered = Vec::new();
             (&mut file).take(persisted).read_to_end(&mut delivered)?;
-            for (_, line) in wake::complete_lines(&delivered) {
-                if let Some(kind) = WakeKind::parse_line(&line) {
-                    self.observe(kind);
-                }
-            }
+            self.reported = wake::records(&delivered)
+                .filter_map(|record| record.kind?.event().reported())
+                .last()
+                == Some(true);
         }
         self.identity = Some(identity);
         let len = metadata.len();
         // Observed truncation also invalidates the remembered offset in the same inode.
         if len < self.scanned {
             self.scanned = 0;
-            self.unreported = false;
+            self.reported = false;
         }
         if len == self.scanned {
             return Ok(None);
@@ -138,14 +128,17 @@ impl Target {
             .with_context(|| format!("failed to read {}", self.status))?;
 
         let mut complete = 0;
-        for (end, line) in wake::complete_lines(&appended) {
+        for wake::Record { end, line, kind } in wake::records(&appended) {
             complete = end;
             if line == wake::FOLLOWUP_STARTED {
                 self.liveness.reset();
             }
-            if let Some(kind) = WakeKind::parse_line(&line) {
-                self.observe(kind);
-                if kind.wakes() && select(kind, &line) {
+            if let Some(kind) = kind {
+                let event = kind.event();
+                if let Some(reported) = event.reported() {
+                    self.reported = reported;
+                }
+                if event.wakes() && select(&line) {
                     return Ok(Some(Report {
                         line: render(&line),
                         end: self.scanned + end as u64,
@@ -159,14 +152,8 @@ impl Target {
         Ok(None)
     }
 
-    fn observe(&mut self, kind: WakeKind) {
-        if !matches!(kind, WakeKind::Closed | WakeKind::Attention) {
-            self.unreported = !kind.wakes();
-        }
-    }
-
     fn next_report(&mut self, persisted: u64) -> Result<Option<Report>> {
-        self.scan(persisted, |kind, _| kind != WakeKind::Closed)
+        self.scan(persisted, |_| true)
     }
 }
 
@@ -195,7 +182,7 @@ pub(crate) fn prepare_send<T>(
             let persisted = cursor
                 .as_mut()
                 .map_or(Ok(0), |file| read_cursor(file, &path))?;
-            let found = target.scan(persisted, |_, line| {
+            let found = target.scan(persisted, |line| {
                 lines.push(render(line));
                 false
             })?;

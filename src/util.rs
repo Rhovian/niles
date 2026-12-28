@@ -5,7 +5,7 @@ use crate::test_support;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, NaiveDateTime, Utc};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Command;
@@ -143,12 +143,23 @@ pub(crate) fn truncate_utf8(text: &mut String, mut bytes: usize) {
 }
 
 pub(crate) fn open_regular_file(path: &Utf8Path) -> Result<fs::File> {
-    let file = fs::File::options()
-        .read(true)
+    open_regular_with(path, fs::File::options().read(true))
+        .with_context(|| format!("failed to open {path}"))
+}
+
+pub(crate) fn open_regular_with(
+    path: &Utf8Path,
+    options: &mut fs::OpenOptions,
+) -> io::Result<fs::File> {
+    let file = options
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .with_context(|| format!("failed to open {path}"))?;
-    anyhow::ensure!(file.metadata()?.is_file(), "not a regular file: {path}");
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
     Ok(file)
 }
 
@@ -180,50 +191,21 @@ pub(crate) fn dated_directories<T>(
     Ok(directories)
 }
 
-fn append_record(path: &Utf8Path, line: &str) -> Result<(fs::File, String)> {
+pub fn append_line(path: &Utf8Path, line: &str) -> Result<()> {
+    let context = || format!("failed to append to {path}");
     let mut file = fs::OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    // O_APPEND chooses the end at write time. Keep it stable from the
-    // newline and capacity checks through the write, including teardown.
-    // https://doc.rust-lang.org/1.89.0/std/fs/struct.File.html#method.lock
-    file.lock()?;
+        .open(path)
+        .with_context(context)?;
+    file.lock().with_context(context)?;
     let mut record = format!("{line}\n");
-    if needs_leading_newline(&mut file)? {
+    if needs_leading_newline(&mut file).with_context(context)? {
         record.insert(0, '\n');
     }
-    Ok((file, record))
-}
-
-pub fn append_line(path: &Utf8Path, line: &str) -> Result<()> {
-    let context = || format!("failed to append to {path}");
-    let (mut file, record) = append_record(path, line).with_context(context)?;
     file.write_all(record.as_bytes()).with_context(context)
-}
-
-// A live log is append-only. Even temporary padding changes the offsets
-// used by wait and the watcher. Probe growth at the same offset on the
-// same volume without copying the log or touching its readers and writers.
-// https://docs.rs/tempfile/3.27.0/tempfile/fn.tempfile_in.html
-pub(crate) fn append_on_success<T>(
-    path: &Utf8Path,
-    line: &str,
-    action: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    let context = || format!("failed to append to {path}");
-    let (mut file, record) = append_record(path, line).with_context(context)?;
-    let dir = path.parent().context("log has no parent directory")?;
-    let mut probe = tempfile::tempfile_in(dir).with_context(context)?;
-    probe.seek(SeekFrom::Start(file.metadata()?.len()))?;
-    probe.write_all(record.as_bytes()).with_context(context)?;
-    probe.sync_data().with_context(context)?;
-    let value = action()?;
-    drop(probe);
-    file.write_all(record.as_bytes()).with_context(context)?;
-    Ok(value)
 }
 
 pub fn render_template(template: &str, replacements: &[(&str, &str)]) -> String {
@@ -250,8 +232,8 @@ pub fn render_template(template: &str, replacements: &[(&str, &str)]) -> String 
     rendered
 }
 
-fn needs_leading_newline(file: &mut fs::File) -> Result<bool> {
-    if file.metadata()?.len() == 0 {
+pub(crate) fn needs_leading_newline(file: &mut fs::File) -> Result<bool> {
+    if file.seek(SeekFrom::End(0))? == 0 {
         return Ok(false);
     }
 

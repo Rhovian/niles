@@ -135,8 +135,8 @@ pub(in crate::telemetry) fn matches_opening(
         if let Some(fields) = line.as_object_mut() {
             fields.remove("timestamp");
         }
-        for turn in file_turns(family, line, None)? {
-            if !turn.context_before_brief(family) {
+        for turn in file_turns(family, line)? {
+            if turn.role != TextRole::Injected {
                 if let (TextRole::User, TextBlock::Text { text }) = (turn.role, turn.content) {
                     if let (Family::Pi, Opening::Worker(None, dir)) = (family, opening)
                         && let Some(saved) = util::read_optional_string(&dir.join("brief.md"))?

@@ -15,24 +15,24 @@ fn workers_prints_complete_json_for_readable_and_unreadable_workers() {
         "deadline=2026-02-03T04:05:06Z\ndelay=300\nrecheck=backoff\narmed_len=0\n",
     )
     .unwrap();
-    let log = b"closed: exited\n";
+    let log = b"closed: exited\n\ndone: partial";
     let clear = write_worker(&env.root, "b-clear", "old:niles-b-clear", None, log);
-    atomic_write(clear.join("status.cursor"), log.len().to_string()).unwrap();
     let broken = write_corrupt_worker_fixture(&env.root, "z-unreadable");
 
-    let recovered = format!(
-        "recovered:niles-renamed\t{}\tb-clear\t0",
-        env.root.display()
+    let a = launch::publish(&readable);
+    let b = launch::publish(&clear);
+    let root = env.root.display();
+    let panes = format!(
+        "niles\tniles-a-readable\t%1\t0\t{root}\ta-readable\tenv NILES_WORKER_LAUNCH={a} sh\t@1\t11\nold\tmoved\t%2\t0\t{root}\tb-clear\tenv NILES_WORKER_LAUNCH={b} sh\t@2\t12"
     );
     let output = env
         .niles(&env.root, &["workers"])
-        .env("TMUX_WINDOWS", "niles-a-readable\t0")
-        .env("TMUX_MISSING_SESSION", "old")
-        .env("TMUX_TAGGED_WINDOWS", recovered)
+        .env("TMUX_PANES", panes)
         .output()
         .unwrap();
 
     assert_command_success("workers", &output);
+    assert_eq!(env.tmux_log().matches("list-panes -a").count(), 1);
     let metadata_path = broken.join("meta.json");
     let context = format!("failed to parse {}", metadata_path.display());
     let cause = "missing field `skill` at line 4 column 1";
@@ -49,7 +49,7 @@ fn workers_prints_complete_json_for_readable_and_unreadable_workers() {
     assert_eq!(
         stdout_of(&output),
         format!(
-            "{{\"workers\":[{{\"id\":\"a-readable\",\"generation\":null,\"phase\":\"legacy\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":\"json\",\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"live\"}},\"wake\":\"pending\",\"last_status\":\"done: complete\",\"state\":\"waiting\",\"checkin\":{{\"deadline\":\"2026-02-03T04:05:06Z\"}},\"error\":null}},{{\"id\":\"b-clear\",\"generation\":null,\"phase\":\"exited\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":null,\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"orphan-recovered\",\"target\":\"recovered:niles-renamed\"}},\"wake\":\"clear\",\"last_status\":\"closed: exited\",\"state\":\"waiting\",\"checkin\":null,\"error\":null}},{{\"id\":\"z-unreadable\",\"generation\":null,\"phase\":\"unreadable\",\"skill\":null,\"agent\":null,\"tree\":null,\"task_label\":null,\"started_at\":null,\"window\":null,\"wake\":null,\"last_status\":null,\"state\":null,\"checkin\":null,\"error\":{error}}}]}}\n"
+            "{{\"workers\":[{{\"id\":\"a-readable\",\"generation\":\"{a}\",\"phase\":\"active\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":\"json\",\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"live\"}},\"wake\":\"pending\",\"last_status\":\"done: complete\",\"state\":\"waiting\",\"checkin\":{{\"deadline\":\"2026-02-03T04:05:06Z\"}},\"error\":null}},{{\"id\":\"b-clear\",\"generation\":\"{b}\",\"phase\":\"exited\",\"skill\":\"worker\",\"agent\":\"codex\",\"tree\":null,\"task_label\":null,\"started_at\":\"2026-01-02T03:04:05Z\",\"window\":{{\"state\":\"orphan-recovered\",\"target\":\"old:moved\"}},\"wake\":\"clear\",\"last_status\":\"closed: exited\",\"state\":\"waiting\",\"checkin\":null,\"error\":null}},{{\"id\":\"z-unreadable\",\"generation\":null,\"phase\":\"unreadable\",\"skill\":null,\"agent\":null,\"tree\":null,\"task_label\":null,\"started_at\":null,\"window\":null,\"wake\":null,\"last_status\":null,\"state\":null,\"checkin\":null,\"error\":{error}}}]}}\n"
         )
     );
     atomic_write(broken.join("report.md"), "ready").unwrap();

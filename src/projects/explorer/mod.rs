@@ -4,7 +4,7 @@ use self::tree::{Item, Member, Project, Tree};
 use super::lifecycle;
 use super::panels::{self, Panel};
 use super::register;
-use super::registry;
+use super::registry::{self, View};
 use super::rows::State;
 use super::windows::LEAD_WINDOW;
 use crate::config::user::{self, UserConfig};
@@ -118,7 +118,7 @@ impl Closing {
             .windows
             .iter()
             .filter_map(|window| window.kind.worker())
-            .chain(agents.lost.iter().map(|(worker, _)| worker))
+            .chain(agents.unplaced.iter().map(|(worker, _, _)| worker))
             .cloned()
             .collect();
         Some(Self {
@@ -278,7 +278,7 @@ impl Explorer {
                 }
                 State::Running | State::Starting | State::Waiting(_) => {
                     project.row.entry.local_target(
-                        LEAD_WINDOW,
+                        &View::Lead,
                         project
                             .candidate
                             .as_ref()
@@ -286,15 +286,15 @@ impl Explorer {
                     )?
                 }
             },
-            Item::Member(project, _, Member::Window(window)) => project.row.entry.local_target(
-                &window.name,
+            Item::Member(project, _, Member::Window(worker, _)) => project.row.entry.local_target(
+                &View::Worker(worker.clone()),
                 project
                     .candidate
                     .as_ref()
                     .map(|candidate| candidate.id.as_str()),
             )?,
-            Item::Member(_, _, Member::Lost(worker)) => {
-                return Ok(Some(format!("{}: window lost", worker.id)));
+            Item::Member(_, _, Member::Unplaced(worker, issue)) => {
+                return Ok(Some(format!("{}: {}", worker.id, issue.label())));
             }
         };
         mux::backend()

@@ -17,6 +17,12 @@ fn headless_lead_wakes_once_for_reports_still_pending_after_a_turn() {
     wait_until(&probe, || probe.exists().then_some(()));
     let mut sessions = fs::read_dir(state.join("sessions")).unwrap();
     let session = sessions.next().unwrap().unwrap().path();
+    let lead_meta = read_json(session.join("session.json"));
+    assert_eq!(json_field(&lead_meta, "/execution/billing"), "subscription");
+    assert_eq!(
+        json_field(&lead_meta, "/execution/capabilities/attention"),
+        true
+    );
     // Check-ins are read after the snapshot at every worker age. Hold EOF
     // on a one-shot pipe until the turn or concurrent wait has completed.
     fs::remove_file(&probe).unwrap();
@@ -79,11 +85,15 @@ fn headless_lead_wakes_once_for_reports_still_pending_after_a_turn() {
     let ack = batch(&[], &["job done", "read done"]);
     report_while_busy("a");
     report_while_busy("b");
-    // The silent ACP probe is past startup and Waiting when the check-in falls due.
-    edit_json(workers.join("probe/meta.json"), |meta| {
-        meta["created_at"] = json!("2020-01-01T00:00:00Z");
-        meta["session_link"] = json!({"family": "acp", "dir": session});
-    });
+    // Give the silent probe its own idle conversation before the due check-in.
+    let slot = workers.join("probe");
+    let mut record = read_json(slot.join("meta.json"));
+    *record.get_mut("execution").unwrap() = json_field(&lead_meta, "/execution").clone();
+    let generation = json_field(&record, "/generation");
+    let opening = json!({"role":"user","binding":{"session":"probe","generation":generation},"content":{"type":"text","text":"task"}});
+    atomic_write(slot.join("transcript.jsonl"), format!("{opening}\n")).unwrap();
+    atomic_write(slot.join("acp-state.json"), r#"{"session":"probe","assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":{"Idle":"EndTurn"}}}"#).unwrap();
+    atomic_write(slot.join("meta.json"), record.to_string()).unwrap();
     let busy = pause();
     report("late");
     writeln!(lead.0.stdin.as_mut().unwrap(), "ordinary\n:approve 100 yes").unwrap();
@@ -103,6 +113,9 @@ fn headless_lead_wakes_once_for_reports_still_pending_after_a_turn() {
         &["a done", "b done", "late done", "next done"],
     );
     assert_eq!(wait(&["--ack", &ack]).status.code(), Some(22));
+    // Closure requests a liveness check. The independent pane scan confirms the exit.
+    let inventory = env.root.join("tmux.log.replaced");
+    atomic_write(&inventory, "other\tshell\t%0\t0\t\t\t\t@0\t1\n").unwrap();
     append_status(&workers.join("next/status.log"), b"closed: exited\n");
     append_status(
         &workers.join("lost/status.log"),
@@ -129,5 +142,6 @@ fn headless_lead_wakes_once_for_reports_still_pending_after_a_turn() {
             "niles: lost reported (gone) — check workers",
         ]
     );
+    fs::remove_file(inventory).unwrap();
     batch(&[], &["lost gone"]);
 }

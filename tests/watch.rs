@@ -22,6 +22,8 @@ case "$1" in
   display-message) printf 'niles-test-session\n'; exit 0 ;;
   display)
     if [ "$2" = "-pt" ]; then printf '/tmp/test-socket:%%9\n'; else printf '0 0 1\n'; fi ;;
+  new-window) echo %1 ;;
+  list-panes) exec python3 "$TEST_PANES" ;;
   list-windows)
     if [ "$2" = "-a" ]; then
       exit 0
@@ -193,7 +195,7 @@ fn the_checkin_flag_arms_the_delay_it_was_given() {
     // The flag came after the worker id here too, so the message that was typed is the message.
     let log = fixture.env.tmux_log();
     assert!(
-        log.contains("send-keys -t =niles-test-session:=niles-impl -l \x1b[200~again"),
+        log.contains("send-keys -t %1 -l \x1b[200~again"),
         "the flag must not reach the worker as message text:\n{log}"
     );
 
@@ -231,7 +233,7 @@ fn a_report_during_the_send_still_answers_the_assignment_it_belongs_to() {
         fixture
             .env
             .tmux_log()
-            .contains("send-keys -t =niles-test-session:=niles-impl -l \x1b[200~continue")
+            .contains("send-keys -t %1 -l \x1b[200~continue")
     );
 
     // The report did land while the send was in flight, and it is past the baseline.

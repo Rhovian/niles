@@ -50,12 +50,6 @@ case "$1" in
       printf 'server unreachable\nretry later\n' >&2
       exit 1
     fi
-    if [ "$2" = "-a" ]; then
-      if [ -n "${TMUX_TAGGED_WINDOWS:-}" ]; then
-        printf '%s\n' "$TMUX_TAGGED_WINDOWS"
-      fi
-      exit 0
-    fi
     if [ -n "${TMUX_MISSING_SESSION:-}" ] && [ "$3" = "=${TMUX_MISSING_SESSION}" ]; then
       printf "can't find session: %s\n" "$TMUX_MISSING_SESSION" >&2
       exit 1
@@ -65,15 +59,20 @@ case "$1" in
     fi
     exit 0
     ;;
+  list-panes)
+    if [ -f "$TMUX_LOG.replaced" ]; then cat "$TMUX_LOG.replaced"; exit 0; fi
+    exec python3 "$TEST_PANES" ;;
   new-window)
     [ -z "${TMUX_NEW_WINDOW_HOOK:-}" ] || sh -c "$TMUX_NEW_WINDOW_HOOK"
     if [ "${TMUX_FAIL_NEW_WINDOW:-}" = 1 ]; then
       printf 'create window failed: index 1 in use\n' >&2
       exit 1
     fi
+    echo %1
     exit 0 ;;
   set-option) if [ "${TMUX_FAIL_TAG:-}" = "$5" ]; then echo 'tag failed' >&2; exit 1; fi ;;
   capture-pane)
+    if [ -n "$REPLACE_ON_CAPTURE" ]; then python3 "$TEST_PANES" | LC_ALL=C sed "$REPLACE_ON_CAPTURE" > "$TMUX_LOG.replaced"; fi
     if [ "${TMUX_CAPTURE_EMPTY:-}" = 1 ]; then
       exit 0
     fi
@@ -83,7 +82,7 @@ case "$1" in
     fi
     exit 0
     ;;
-  kill-window)
+  kill-pane)
     [ -z "${TMUX_KILL_HOOK:-}" ] || sh -c "$TMUX_KILL_HOOK"
     if [ "${TMUX_FAIL_KILL_WINDOW:-}" = 1 ]; then printf 'kill-window failed\n' >&2; exit 1; fi
     exit 0 ;;
@@ -151,6 +150,11 @@ impl TestEnv {
             .env_remove("NILES_EXPECT_TOKEN")
             .env_remove("EXPECT_GATEWAY")
             .env_remove("NILES_SETUP")
+            .env("TEST_WORKERS", state_dir_at(&self.home, cwd).join("worker"))
+            .env(
+                "TEST_PANES",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/panes.py"),
+            )
             .env("TMUX_LOG", &self.tmux_log)
             .env("TMUX", "/tmp/niles-test-tmux,0,0");
         command

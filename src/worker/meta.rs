@@ -1,4 +1,5 @@
 use crate::agents::gateway::Route;
+use crate::harness::Execution;
 use crate::mux::{self, WindowTarget};
 use crate::skills::SkillName;
 use crate::store;
@@ -97,6 +98,8 @@ pub(crate) struct WorkerMeta {
     pub(crate) agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) route: Option<Route>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) execution: Option<Execution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agent_family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +126,15 @@ pub(crate) struct WorkerMeta {
 }
 
 impl WorkerMeta {
+    pub(crate) fn require_execution(&self) -> Result<(Uuid, Execution)> {
+        Ok((
+            self.generation().require_launch()?,
+            self.execution.context(
+                "worker lacks resolved execution mode. See docs/setup.md#worker-cutover",
+            )?,
+        ))
+    }
+
     pub(crate) fn generation(&self) -> Generation {
         self.launch_id()
             .map_or(Generation::Legacy(self.created_at), Generation::Launch)
@@ -178,14 +190,18 @@ impl WorkerMeta {
         self.captured_report_path()
     }
 
-    pub(super) fn local_window(&self) -> Result<WindowTarget> {
-        self.check_local_socket()?;
-        WindowTarget::parse(&self.window)
+    pub(super) fn window_on(&self, server: &dyn mux::Backend) -> Result<WindowTarget> {
+        self.check_socket(server)?;
+        WindowTarget::parse_on(server, &self.window)
     }
 
-    pub(super) fn check_local_socket(&self) -> Result<()> {
+    pub(super) fn check_socket(&self, server: &dyn mux::Backend) -> Result<()> {
         ensure!(
-            mux::socket_matches(mux::backend(), self.mux_socket.as_deref()),
+            mux::has_recorded_connection(&self.window, self.mux_socket.as_deref()),
+            "worker socket ownership unavailable"
+        );
+        ensure!(
+            server.recorded_socket_id() == self.mux_socket.as_deref(),
             "worker target belongs to another multiplexer socket"
         );
         Ok(())

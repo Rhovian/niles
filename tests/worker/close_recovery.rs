@@ -2,95 +2,78 @@ use super::support::*;
 
 #[test]
 fn worker_close_recovers_or_reaps_each_window_state() {
-    for (label, window, missing, tagged, expected, log_checks) in [
-        (
-            "worker_close_recovers_renamed_orphan_by_matching_tags",
-            "old:niles-auth-fix",
-            "old",
-            "new:niles-renamed\t{root}\tauth-fix\t0",
-            "window state: orphan-recovered:old:niles-auth-fix->new:niles-renamed",
-            Some(&[
-                ("capture-pane -p -t =new:=niles-renamed -S -2000", true),
-                ("kill-window -t =new:=niles-renamed", true),
-            ] as &[(&str, bool)]),
-        ),
-        (
-            "worker_close_ignores_same_id_tag_from_other_workspace",
-            "old:niles-auth-fix",
-            "old",
-            "other:niles-auth-fix\t{other}\tauth-fix\t0",
-            "window state: orphan-gone",
-            Some(&[("kill-window", false)]),
-        ),
-        (
-            "worker_close_multiple_tag_matches_reaps_without_kill",
-            "old:niles-auth-fix",
-            "old",
-            "one:niles-auth-fix\t{root}\tauth-fix\t0\ntwo:niles-auth-fix\t{root}\tauth-fix\t0",
-            "window state: unknown:multiple tmux windows carry worker tags",
-            Some(&[("kill-window", false)]),
-        ),
-        (
-            "worker_close_recovers_window_missing_by_matching_tags",
-            "home:niles-auth-fix",
-            "",
-            "other:niles-renamed\t{root}\tauth-fix\t0",
-            "window state: orphan-recovered:home:niles-auth-fix->other:niles-renamed",
-            Some(&[
-                ("list-windows -t =home -F #{window_name}", true),
-                ("capture-pane -p -t =other:=niles-renamed -S -2000", true),
-                ("kill-window -t =other:=niles-renamed", true),
-            ]),
-        ),
-        (
-            "worker_close_window_missing_without_tag_is_window_dead",
-            "home:niles-auth-fix",
-            "",
-            "",
-            "window state: window-dead",
-            Some(&[("kill-window", false)]),
-        ),
-        (
-            "worker_close_reaps_unparseable_meta_window_as_unknown",
-            "niles-auth-fix",
-            "",
-            "",
-            "window state: unknown:worker auth-fix metadata has invalid tmux window target",
-            None,
-        ),
-        (
-            "worker_close_reaps_session_gone_orphan_without_tmux_error",
-            "old:niles-auth-fix",
-            "old",
-            "",
-            "window state: orphan-gone",
-            Some(&[("kill-window", false)]),
-        ),
+    let occupant = "home\tniles-auth-fix\t%2\t0\t\t\t\t@2\t";
+    let owned =
+        "other\trenamed\t%8\t0\t{root}\tauth-fix\tenv NILES_WORKER_LAUNCH={launch} sh\t@8\t48";
+    let retained = owned.trim_end_matches("48").replace("%8\t0", "%8\t1");
+    let malformed = "malformed tmux worker pane";
+    let unproven = "window state: unknown:unproven";
+    let missing = occupant.replace("niles-auth-fix", "shell");
+    let duplicate = format!("{owned}\n{}", owned.replace("%8", "%9"));
+    let foreign = owned
+        .replace("{root}", "/other")
+        .replace("{launch}", "other");
+    let untagged = owned.replace("{root}\tauth-fix", "\t");
+    let partial = format!("{owned}\n{}", missing.replace("%2\t0", "%2\t?"));
+    let ambiguous = "window state: unknown:multiple tmux panes";
+    let invalid = "window state: unknown:worker auth-fix metadata has invalid tmux window target";
+    let recovered = "window state: orphan-recovered:home:niles-auth-fix->other:renamed";
+    for (label, panes, expected) in [
+        ("reuse", format!("{occupant}\n{owned}"), recovered),
+        ("retained", retained, recovered),
+        ("gone", "no server".into(), "window state: orphan-gone"),
+        ("foreign", foreign, "window state: orphan-gone"),
+        ("duplicate", duplicate, ambiguous),
+        ("tabs", owned.replace("{root}", "/a\tb"), malformed),
+        ("partial", partial, malformed),
+        ("empty", String::new(), malformed),
+        ("stale", owned.replace("{launch}", "stale"), unproven),
+        ("untagged", untagged, unproven),
+        ("unowned", occupant.to_owned(), unproven),
+        ("missing", missing, "window state: window-dead"),
+        ("invalid", String::new(), invalid),
     ] {
         let env = TestEnv::new(label);
-        let other = env.root.join("other-project");
-        fs::create_dir(&other).unwrap();
-        let tagged = tagged
-            .replace("{root}", env.root.to_str().unwrap())
-            .replace("{other}", other.to_str().unwrap());
-        let close = close_auth_fix(
-            &env,
-            window,
-            b"working: close requested",
-            &[
-                ("TMUX_MISSING_SESSION", missing),
-                ("TMUX_TAGGED_WINDOWS", &tagged),
-            ],
-        );
-        assert_success_contains(label, &close, expected);
-        assert!(!stdout_of(&close).contains("can't find session"), "{label}");
-        if let Some(checks) = log_checks {
-            let log = env.tmux_log();
-            for (needle, present) in checks {
-                assert_eq!(log.contains(needle), *present, "{label}: {needle}: {log}");
-            }
+        let window = if label == "invalid" {
+            "niles-auth-fix"
         } else {
-            assert!(!env.tmux_log.exists(), "{label}");
+            "home:niles-auth-fix"
+        };
+        let dir = write_worker(&env.root, "auth-fix", window, None, b"");
+        let panes = panes
+            .replace("{root}", env.root.to_str().unwrap())
+            .replace("{launch}", &launch::publish(&dir));
+        let run = |args: &[&str]| {
+            env.niles(&env.root, args)
+                .env("TMUX_PANES", &panes)
+                .env("TMUX_PANE_FILE", env.root.join("pane"))
+                .output()
+                .unwrap()
+        };
+        if matches!(label, "reuse" | "unowned") {
+            for args in [&["peek", "auth-fix"][..], &["send", "auth-fix", "again"]] {
+                let success = run(args).status.success();
+                assert_eq!(success, label == "reuse", "{label}: {args:?}");
+            }
+        }
+        let close = run(&["close", "auth-fix"]);
+        if expected == malformed {
+            assert_failure_contains(label, &close, expected);
+            assert!(dir.exists());
+            continue;
+        }
+        assert_success_contains(label, &close, expected);
+        if label == "invalid" {
+            assert!(!env.tmux_log.exists());
+        } else {
+            let log = env.tmux_log();
+            for action in ["capture-pane", "kill-pane", "send-keys"] {
+                let calls: Vec<_> = log.lines().filter(|l| l.starts_with(action)).collect();
+                let expected_call =
+                    expected == recovered && (action != "send-keys" || label == "reuse");
+                assert_eq!(!calls.is_empty(), expected_call, "{label}: {action}: {log}");
+                assert!(calls.iter().all(|line| line.contains("-t %8")), "{log}");
+            }
         }
         assert_archived_with_closed_sentinel(&env.root, "auth-fix");
     }

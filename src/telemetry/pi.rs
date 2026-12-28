@@ -1,86 +1,42 @@
-use super::{StopReason, TokenCounts, Turn, TurnState, Usage, parse_lines};
+use super::{SessionFailure, StopReason, TokenCounts, TurnState, event::Fact};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::Value;
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum PiLine {
-    Message {
-        timestamp: DateTime<Utc>,
-        message: PiMessage,
-    },
-    #[serde(other)]
-    Other,
-}
-#[derive(Deserialize)]
-#[serde(tag = "role", rename_all = "camelCase")]
-enum PiMessage {
-    Assistant {
+// pi-ai 1.2.0 AssistantMessage.stopReason/errorMessage in dist/types.d.ts.
+// pi-coding-agent session-manager.js assigns IDs to journal entries.
+pub(super) fn assistant(line: Value, id: Option<&str>, at: Option<DateTime<Utc>>) -> Result<Fact> {
+    #[derive(Deserialize)]
+    struct Entry {
+        message: Assistant,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Assistant {
         usage: Option<TokenCounts>,
-        #[serde(rename = "stopReason")]
         stop_reason: String,
-        #[serde(rename = "errorMessage")]
         error_message: Option<String>,
-    },
-    User,
-    ToolResult,
-    #[serde(other)]
-    Other,
-}
-// pi-ai 1.2.0 AssistantMessage.stopReason/errorMessage in dist/types.d.ts;
-// pi-coding-agent session-manager.js persists these fields, not inferred prose.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "invalid usage rejects the transcript at its parse boundary"
-)]
-pub(super) fn pi_session(body: &str) -> Option<super::SessionRecord> {
-    let mut usage = Usage::default();
-    let lines = parse_lines::<PiLine>(body)?;
-    if lines.is_empty() {
-        return None;
     }
-    let mut turn = None;
-    let mut started_at = None;
-    for line in lines {
-        let PiLine::Message { timestamp, message } = line else {
-            continue;
-        };
-        if matches!(message, PiMessage::User) {
-            started_at = Some(timestamp);
-        }
-        turn = match &message {
-            PiMessage::Other => continue,
-            PiMessage::User | PiMessage::ToolResult => Some(TurnState::Running),
-            PiMessage::Assistant {
-                stop_reason,
-                error_message,
-                ..
-            } => match stop_reason.as_str() {
-                "stop" => Some(TurnState::Idle(StopReason::EndTurn)),
-                "length" => Some(TurnState::Idle(StopReason::MaxTokens)),
-                "aborted" => Some(TurnState::Idle(StopReason::Cancelled)),
-                "pending" | "toolUse" | "deferred" => Some(TurnState::Running),
-                "error" => Some(TurnState::Idle(StopReason::Error(super::SessionFailure {
-                    at: timestamp,
-                    message: match error_message {
-                        Some(message) => message.clone(),
-                        None => "provider error (no message recorded)".into(),
-                    },
-                }))),
-                _ => None,
-            },
-        };
-        if let PiMessage::Assistant {
-            usage: Some(counts),
-            ..
-        } = message
-        {
-            usage.prompt_tokens = Some(counts.prompt().ok()?);
-            usage.accumulate(timestamp, &counts).ok()?;
-        }
-    }
-    usage.total_tokens().ok()?;
-    let usage = usage.last_turn_at.map(|_| usage);
-    let turn = turn.map(|state| Turn { state, started_at });
-    Some(super::SessionRecord { turn, usage })
+    let Entry { message } = serde_json::from_value(line)?;
+    let reason = message.stop_reason.as_str();
+    let state = match reason {
+        "stop" => Some(TurnState::Idle(StopReason::EndTurn)),
+        "length" => Some(TurnState::Idle(StopReason::MaxTokens)),
+        "aborted" => Some(TurnState::Idle(StopReason::Cancelled)),
+        "pending" | "toolUse" | "deferred" => Some(TurnState::Running),
+        "error" => Some(TurnState::Idle(StopReason::Error(SessionFailure {
+            at: at.context("missing Pi failure timestamp")?,
+            message: message
+                .error_message
+                .unwrap_or_else(|| "provider error (no message recorded)".into()),
+        }))),
+        _ => None,
+    };
+    Ok(Fact::Assistant {
+        billing_id: id.map(str::to_owned),
+        complete: !matches!(reason, "pending" | "deferred"),
+        state,
+        usage: message.usage.map(|counts| (counts, None)),
+    })
 }

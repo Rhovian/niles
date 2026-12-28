@@ -13,7 +13,7 @@ impl Herdr {
     pub(super) fn close_matching(
         &self,
         check: impl FnOnce(&Layout) -> Result<()>,
-        matches: impl Fn(&WindowTarget) -> bool,
+        matches: impl Fn(&Managed) -> bool,
     ) -> Result<()> {
         let lock = Scope::Pane(&self.namespace).reserve()?;
         let layout = self.layout()?;
@@ -22,8 +22,8 @@ impl Herdr {
         let restore_help = layout
             .find(&tree)
             .and_then(|e| layout.beside(e))
-            .is_some_and(|m| matches(&m.target));
-        for m in layout.0.iter().filter(|m| matches(&m.target)) {
+            .is_some_and(|m| matches(m));
+        for m in layout.0.iter().filter(|m| matches(m)) {
             m.pane.close(self)?;
         }
         drop(lock);

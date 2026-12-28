@@ -222,7 +222,7 @@ pub(crate) fn quiet(id: &str) -> Result<bool> {
     let worker_dir = worker::worker_dir(id)?;
     let selected =
         worker::meta::read_meta_if_exists(&worker_dir)?.context("worker metadata missing")?;
-    let generation = selected.generation().require_launch()?;
+    let (generation, _) = selected.require_execution()?;
     let _lock = Checkin::lock_current(&worker_dir, Some(Generation::Launch(generation)))?
         .context(OwnershipError::StaleWorker)?;
     Checkin::disarm(&worker_dir)
@@ -276,9 +276,7 @@ fn tick(
         .snapshot(|line| sink.note(line))
         .context("failed to read the workspace")?;
     for worker in &mut snapshot {
-        if memory.reports_only || worker.published_only() {
-            wait::check_exit(&scope.workspace, worker)?;
-        }
+        wait::check_exit(&scope.workspace, worker)?;
     }
     trust::inspect_starting_workers(&snapshot, now, sink);
     let mut checkins = read_checkins(&snapshot, sink);

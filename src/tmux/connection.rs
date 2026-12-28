@@ -1,6 +1,6 @@
 use super::{
-    CursorPosition, SessionName, Tmux, TmuxTarget, WindowPresence, WindowTarget, capture_start,
-    format_capture, normalize_stderr,
+    CursorPosition, SessionName, Target, Tmux, TmuxTarget, WindowPresence, WindowTarget,
+    capture_start, format_capture, normalize_stderr,
     target::{self, LIVE_WINDOW_FORMAT, window_presence},
 };
 use crate::util;
@@ -120,7 +120,7 @@ impl Tmux {
         let output = self.output(args)?;
         if !output.status.success() {
             let error = normalize_stderr(&output.stderr);
-            if target::is_missing_session_error(&error) {
+            if output.stdout.is_empty() && target::is_missing_session_error(&error) {
                 return Ok(None);
             }
             bail!("tmux {} failed: {error}", args.join(" "));
@@ -209,8 +209,8 @@ impl Tmux {
         Ok(window_presence(&output.stdout, window))
     }
 
-    pub(super) fn kill_window(&self, target: &WindowTarget) -> Result<()> {
-        self.run(&["kill-window", "-t", &target.target_arg()])
+    pub(super) fn kill_pane(&self, target: &Target) -> Result<()> {
+        self.run(&["kill-pane", "-t", TmuxTarget::resolve(target).as_str()])
     }
 
     pub(super) fn set_window_option(

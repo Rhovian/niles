@@ -1,11 +1,10 @@
-use super::{SessionLink, codex};
+pub(crate) use super::event::{TextBlock, TextRole, TextTurn};
+use super::{SessionLink, codex, decode, event::Family, session};
 use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
 use crate::{store, util, worker::meta};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
-use project::file_turns;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{File, Metadata};
@@ -14,10 +13,12 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::{error, fmt};
 
 pub(crate) mod baseline;
-mod commands;
 mod handoff;
 pub(crate) use handoff::History;
-mod project;
+
+fn file_turns(family: Family, line: Value) -> Result<Vec<TextTurn>> {
+    Ok(decode::record(family, line, None)?.turns().collect())
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Opening {
@@ -26,7 +27,7 @@ pub(crate) enum Opening {
 }
 
 impl Opening {
-    pub(super) fn dir(&self) -> &Utf8Path {
+    pub(crate) fn dir(&self) -> &Utf8Path {
         match self {
             Self::Lead(dir) | Self::Worker(_, dir) => dir,
         }
@@ -74,48 +75,6 @@ impl TranscriptSource {
             None => Ok(None),
         }
     }
-}
-
-/// One visible text/tool block, in persisted order. Identical blocks remain distinct.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct TextTurn {
-    pub(crate) role: TextRole,
-    pub(crate) timestamp: Option<DateTime<Utc>>,
-    pub(crate) content: TextBlock,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TextRole {
-    User,
-    Injected,
-    Assistant,
-}
-
-impl TextRole {
-    fn parse(role: &str) -> Option<Self> {
-        match role {
-            "user" => Some(Self::User),
-            "assistant" => Some(Self::Assistant),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum TextBlock {
-    Text { text: String },
-    ToolUse { name: String, input: Value },
-    CommandOutcome { title: String, failed: bool },
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Family {
-    Claude,
-    Codex,
-    Pi,
-    Acp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,19 +296,26 @@ impl TranscriptReader {
             .map(|usage| usage.buckets))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "unparseable native records give the live resolver no turn or usage evidence"
+    )]
     pub(super) fn session(self, workspace: &Utf8Path) -> Result<Option<super::SessionRecord>> {
         let family = self.family;
         self.capture(|path, file| {
-            let body = || super::read_open_transcript(path, file);
-            match family {
-                Family::Claude => super::claude::read_claude(path, &body()?),
-                Family::Pi => Ok(super::pi::pi_session(&body()?)),
-                Family::Codex => Ok(codex::codex_session(&body()?)),
+            let subagents = match family {
+                Family::Claude => super::claude::subagents(path)?,
+                Family::Pi | Family::Codex => Vec::new(),
                 Family::Acp => {
-                    super::acp_session(path.parent().context("missing ACP directory")?, workspace)
-                        .map(Some)
+                    return super::acp_session(
+                        path.parent().context("missing ACP directory")?,
+                        workspace,
+                    )
+                    .map(Some);
                 }
-            }
+            };
+            let body = super::read_open_transcript(path, file)?;
+            Ok(session(family, &body, &subagents).ok())
         })
     }
 
@@ -371,7 +337,7 @@ impl TranscriptReader {
         let mut turns = Vec::new();
         let family = self.family;
         self.visit(|line| {
-            turns.extend(file_turns(family, line, None)?);
+            turns.extend(file_turns(family, line)?);
             Ok(())
         })?;
         if let TranscriptFile::Cold(source) = &mut self.file {
@@ -394,15 +360,6 @@ impl TranscriptReader {
                 Ok(())
             }
         }
-    }
-}
-
-impl TextTurn {
-    fn context_before_brief(&self, family: Family) -> bool {
-        self.role == TextRole::Injected
-            || (matches!(family, Family::Codex)
-                && self.role == TextRole::User
-                && matches!(&self.content, TextBlock::Text { text } if text.starts_with("# AGENTS.md instructions")))
     }
 }
 

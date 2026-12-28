@@ -25,10 +25,17 @@ impl Batch {
         store::read_optional_json(&Self::path(workspace)?)
     }
 
-    pub(crate) fn published_end(&self, id: &str, generation: Generation) -> u64 {
+    pub(crate) fn published_end(
+        &self,
+        id: &str,
+        generation: Generation,
+        identity: Identity,
+    ) -> u64 {
         self.receipts
             .iter()
-            .find(|receipt| receipt.id == id && receipt.generation == generation)
+            .find(|receipt| {
+                receipt.id == id && receipt.generation == generation && receipt.identity == identity
+            })
             .map_or(0, |receipt| receipt.end)
     }
 

@@ -107,7 +107,11 @@ protocol. Correct a rejected submission and resubmit; a rejected command doesn't
 
 `done`, `failed`, `blocked` and `needs-decision` wake the entry agent. `working` and `stage`
 don't. `done` hands back the dispatch; the worker stays live for `niles send` until closed.
-Niles owns `closed` and `gone`; `gone` signals exit or idle without a report.
+Niles records exit or closure as `closed`, which ends a check-in and carries no wake.
+A `gone` wake signals exit or idle without a report. An `attention` wake asks for operator
+input, including workspace trust, and leaves the assignment open. Only newline-terminated
+records count. Workers with a published wake remain pending until acknowledgement or
+a follow-up that skips it.
 `niles wait` prints wake lines and a final `ack: <token>` line to stdout, with diagnostics
 on stderr. Pass the token to the next wait with `niles wait --ack <token>`. Only the latest
 batch token can be acknowledged, and unacknowledged wakes can replay. Wait exits 0 for

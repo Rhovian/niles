@@ -1,13 +1,17 @@
 //! The original argv identifies a Niles pane. Herdr keeps the terminal ID and
 //! PTY when a pane moves, even when its public pane ID changes.
 //! https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api/layouts.rs
+use super::worker_ticket;
 use super::{Herdr, SessionName, Target, WindowTarget, config::HomeLayout, explorer};
-use crate::mux::UnconfirmedLaunch;
+use crate::{
+    agent_window,
+    mux::{TargetState, UnconfirmedLaunch, WorkerLookup, WorkerOwner, WorkerPane},
+};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{cell::LazyCell, collections::BTreeMap, sync::Mutex};
 
 // Layout command panes disappear on exit. Keep the PTY and its scrollback with a
 // recognizable, noninteractive process, including after a failed lead launch.
@@ -105,7 +109,7 @@ impl Node {
 pub(super) struct Managed {
     pub target: WindowTarget,
     pub project: Utf8PathBuf,
-    ticket: Option<Utf8PathBuf>,
+    pub ticket: Option<Utf8PathBuf>,
     pub pane: Pane,
 }
 
@@ -158,6 +162,56 @@ impl Layout {
 }
 
 impl Herdr {
+    pub(super) fn worker_inventory(&self) -> Box<WorkerLookup<'_>> {
+        let snapshot = LazyCell::new(|| self.layout());
+        Box::new(move |target, owner| {
+            let WorkerOwner { project, id, .. } = owner;
+            ensure!(
+                target.window() == agent_window::worker_window_name(id),
+                "Herdr worker tag mismatch for {target}"
+            );
+            // A claim during discovery must never look like a confirmed absence.
+            let ticket = worker_ticket(owner)?;
+            let pending = match &ticket {
+                Some(path) => {
+                    !path.join("claimed").try_exists()? && !path.join("confirmed").try_exists()?
+                }
+                None => false,
+            };
+            let layout = snapshot
+                .as_ref()
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            if let Some(m) = layout.find(target) {
+                ensure!(
+                    m.project == project && ticket.is_some() && m.ticket == ticket,
+                    "Herdr worker tag mismatch for {target}"
+                );
+                let process = m.pane.process(self)?;
+                let pane = WorkerPane {
+                    id: m.pane.terminal_id.clone(),
+                    window_id: m.pane.terminal_id.clone(),
+                    activity_root: Some(process.activity_root(Some(owner.launcher))),
+                };
+                return Ok(if process.exited() {
+                    TargetState::PaneExited {
+                        pane,
+                        actual: target.clone(),
+                    }
+                } else {
+                    TargetState::Live { pane }
+                });
+            }
+            if let Some(ticket) = ticket.filter(|_| pending) {
+                return Ok(TargetState::LaunchPending { ticket });
+            }
+            Ok(if layout.session(target.session()).next().is_some() {
+                TargetState::WindowDead
+            } else {
+                TargetState::OrphanGone
+            })
+        })
+    }
+
     pub(super) fn layout(&self) -> Result<Layout> {
         #[derive(Deserialize)]
         struct Panes {
@@ -197,7 +251,13 @@ impl Herdr {
                     .remove(&pane.pane_id)
                     .context("Herdr layout changed during lookup")?
             };
-            current.insert(pane.terminal_id.clone(), tag.clone());
+            ensure!(
+                !pane.terminal_id.is_empty()
+                    && current
+                        .insert(pane.terminal_id.clone(), tag.clone())
+                        .is_none(),
+                "missing or duplicate Herdr terminal identity"
+            );
             if let Some(tag) = tag {
                 // A cancelled command can briefly have a pane. Its generation
                 // must still exist before it can satisfy any lookup.

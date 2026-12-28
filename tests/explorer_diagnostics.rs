@@ -169,7 +169,7 @@ exec "$TMUX_REAL" -u -S "$TMUX_SOCKET" "$@"
     let herdr = herdr::HerdrFixture::new(herdr_socket.clone());
     herdr.add_lead("conflict", &conflict);
     herdr.add_lead("healthy", &conflict);
-    herdr.add_worker("healthy", "mistagged", &env.root);
+    herdr.add_worker("healthy", "mistagged", &env.root, None);
 
     let start = |pane| {
         let mut command = env.niles(&env.root, &["explorer"]);

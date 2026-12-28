@@ -23,16 +23,15 @@ pub(super) async fn launch_foreground_agent(
     };
     let mut invocation = agents::invocation(agent, agents::InvocationDefaults::Foreground)?;
     let primary = skills::resolve(&manifest.entry, workspace, &skills::global_dir()?)?;
-    launch.qualify(&invocation)?;
+    let execution = launch.qualify(&invocation)?;
     let mut prepared = prepare_manager_session(
         workspace,
-        &invocation.spec,
+        &invocation,
+        execution,
         &manifest.entry,
         manifest.source.as_ref(),
         primary.primary_body()?,
     )?;
-    prepared.meta.route = invocation.route.clone();
-    prepared.meta.session_link = launch.session_link(&invocation.spec, &prepared.dir);
     invocation.pass_primary(&prepared.brief)?;
     if let Some(file) = &manifest.source {
         invocation.env.push((

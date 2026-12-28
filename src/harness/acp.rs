@@ -1,7 +1,8 @@
 use super::operations::{InputDisposition, PermissionAnswer};
-use super::{Adapter, Capabilities, Prompt, SessionId, Turn};
+use super::{Adapter, Capabilities, Execution, Mode, Prompt, SessionId, Turn};
 use crate::agents::gateway::Route;
 use crate::agents::{AgentSpec, SessionConfig};
+use crate::session::SessionMeta;
 use crate::telemetry::transcript::{Opening, TextBlock, TextRole, TextTurn};
 use crate::worker::meta::{self, Generation};
 use crate::{mux::OwnershipError, store, util, wake, watch::Checkin};
@@ -195,6 +196,42 @@ struct Config {
     #[serde(flatten)]
     session: SessionConfig,
 }
+
+impl Config {
+    fn open(dir: &SessionDir) -> Result<(Self, Execution)> {
+        let (execution, agent, route) = if let Some(generation) = dir.generation {
+            generation.require_launch()?;
+            let meta =
+                meta::read_meta_if_exists(&dir.path)?.context("missing ACP worker metadata")?;
+            ensure!(meta.generation() == generation, OwnershipError::StaleWorker);
+            (meta.execution, meta.agent, meta.route)
+        } else {
+            let meta: SessionMeta = store::read_optional_json(&dir.path.join("session.json"))?
+                .context("missing ACP lead metadata")?;
+            (meta.execution, meta.agent, meta.route)
+        };
+        let execution = execution
+            .filter(|record| record.mode == Mode::Headless)
+            .context("ACP requires a headless launch")?;
+        execution.check_headless_billing(route.as_ref())?;
+        let config: Self = store::read_optional_json(&dir.path.join("acp.json"))?
+            .context("missing ACP launch configuration")?;
+        let spec = AgentSpec::parse(&agent)?;
+        let matches = match &config.billing {
+            Billing::Subscription => route.is_none(),
+            Billing::Gateway {
+                agent,
+                route: saved,
+            } => *agent == spec.canonical() && route.as_ref() == Some(saved),
+        };
+        ensure!(
+            config.family == spec.family() && matches,
+            "ACP configuration disagrees with launch"
+        );
+        Ok((config, execution))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct State {
     session: Option<SessionId>,

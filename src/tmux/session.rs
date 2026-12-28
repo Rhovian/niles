@@ -144,7 +144,7 @@ pub(crate) fn windows(server: &Tmux, session: &SessionName) -> Result<Option<Vec
         "-t",
         target.as_str(),
         "-F",
-        "#{window_index}\t#{window_name}",
+        "#{window_index}\t#{window_id}\t#{window_name}",
     ])?
     else {
         return Ok(None);
@@ -153,10 +153,11 @@ pub(crate) fn windows(server: &Tmux, session: &SessionName) -> Result<Option<Vec
     let windows = body
         .lines()
         .map(|line| {
-            let [index, name] = line.split('\t').collect::<Vec<_>>()[..] else {
+            let [index, id, name] = line.splitn(3, '\t').collect::<Vec<_>>()[..] else {
                 bail!("invalid tmux window line {line:?}");
             };
             Ok(Window {
+                id: id.to_owned(),
                 index: index
                     .parse()
                     .with_context(|| format!("invalid window index {index:?}"))?,

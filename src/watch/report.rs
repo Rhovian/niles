@@ -1,5 +1,3 @@
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
-
 use anyhow::{Context, Result};
 use chrono::TimeDelta;
 
@@ -50,22 +48,17 @@ pub(super) fn report(
             )
         }
     };
-    let line = format!("blocked: {body}\n");
     let Some(_lock) = Checkin::lock_current(&worker.worker_dir, worker.generation())? else {
         return Ok(false);
     };
     if Checkin::read(&worker.worker_dir)? != Some(planned) {
         return Ok(false);
     }
-    let mut status = fs::OpenOptions::new()
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(wake::status_log_path(&worker.worker_dir))?;
-    status.lock()?;
-    if status.metadata()?.len() != worker.log_len {
+    let path = wake::status_log_path(&worker.worker_dir);
+    let line = wake::line(wake::WakeKind::Blocked, &body);
+    if !wake::Writer::open(&path)?.append_if_len(worker.log_len, &line)? {
         return Ok(false);
     }
-    status.write_all(line.as_bytes())?;
     worker.refresh_log()?;
     Ok(true)
 }

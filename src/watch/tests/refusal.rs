@@ -28,7 +28,7 @@ fn terminal_normal_and_stale_completions_disarm_and_nudge_once() {
             "provider-refusal",
             Some("Refused\nDetails"),
             at(1100),
-            "blocked: provider refused (pi:tencent/hy3): Refused\n",
+            "working: partial\0\nblocked: provider refused (pi:tencent/hy3): Refused\n",
             reported("impl", "blocked"),
         ),
         (
@@ -59,6 +59,7 @@ fn terminal_normal_and_stale_completions_disarm_and_nudge_once() {
             meta.created_at = at(1);
             store::write_json(&dir.join("meta.json"), &meta).unwrap();
             sink.activity = None;
+            append_log(&project, "impl", "working: partial");
         }
         during_close(&worker_dir(&project, "impl"), || {
             tick(&project, at(1300), &mut memory, &mut sink, &running()).unwrap();

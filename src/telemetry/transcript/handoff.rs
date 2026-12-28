@@ -1,6 +1,6 @@
 use super::{
-    Family, SessionLink, TextBlock, TextRole, TranscriptFile, TranscriptReader, commands::Commands,
-    file_turns,
+    Family, SessionLink, TextBlock, TextRole, TranscriptFile, TranscriptReader,
+    decode::{self, Commands},
 };
 use crate::{harness::acp, util};
 use anyhow::{Context, Result, bail, ensure};
@@ -64,18 +64,15 @@ impl TranscriptReader {
         self.visit(|line| {
             number = number.checked_add(1).context("transcript line overflow")?;
             let started = !history.records.is_empty();
-            if started
-                && matches!(provider, Family::Claude)
-                && let Some((at, title, failed)) = commands.claude_background(&line, number)
-            {
-                history.command(at, &title, failed)?;
-            }
-            let turns = file_turns(provider, line, started.then_some(&mut commands))
+            let event = decode::record(provider, line, started.then_some((&mut commands, number)))
                 .map_err(|_| anyhow::anyhow!("invalid transcript record at line {number}"))?;
-            for turn in turns {
+            if let Some(outcome) = &event.background {
+                history.command(outcome.line, &outcome.title, outcome.failed)?;
+            }
+            for turn in event.turns() {
                 // Providers can persist project instructions before the opening brief.
                 if history.records.is_empty() {
-                    if turn.context_before_brief(provider) {
+                    if turn.role == TextRole::Injected {
                         continue;
                     }
                     ensure!(

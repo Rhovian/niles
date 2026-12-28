@@ -145,7 +145,8 @@ fn persisted_round_without_status_is_counted_and_reset_by_done() {
     let worker = Worker::new(Some(1), &["reviewer"]);
     worker.report();
     worker.succeeds("stage");
-    atomic_write(worker.dir.join("status.log"), "").unwrap();
+    atomic_write(worker.dir.join("status.log"), "done: partial").unwrap();
+    worker.succeeds("working");
     worker.fails("stage", "round limit");
     worker.succeeds("done");
     worker.succeeds("stage");
@@ -157,11 +158,16 @@ fn metadata_rounds_are_parsed_and_metadata_errors_do_not_disable_staging() {
     worker.report();
     let path = worker.dir.join("meta.json");
     let original = fs::read(&path).unwrap();
-    for field in ["generation", "phase"] {
+    let identity = "incomplete worker launch identity";
+    for (field, error) in [
+        ("generation", identity),
+        ("phase", identity),
+        ("execution", "lacks resolved execution"),
+    ] {
         edit_json(&path, |meta| {
             *meta.get_mut(field).unwrap() = serde_json::Value::Null
         });
-        worker.fails("done", "incomplete worker launch identity");
+        worker.fails("done", error);
         atomic_write(&path, &original).unwrap();
     }
     for value in [0, 11] {

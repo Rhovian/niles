@@ -172,6 +172,7 @@ mod tests {
         ]
         .map(|key| theme.style(key).tmux());
         let session = |tokens: Option<u64>, window_gone: bool| SessionUsage {
+            execution: None,
             route: None,
             id: "w".into(),
             skill: "worker".parse().unwrap(),

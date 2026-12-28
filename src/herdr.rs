@@ -1,8 +1,8 @@
 use crate::{
-    agent_window,
     mux::{
         self, Backend, CursorPosition, Highlight, LeadPane, LeadStart, PaneLaunch, PaneState,
-        SessionName, Target, TargetState, Window, WindowTarget, WorkerStart, send,
+        SessionName, Target, TargetState, Window, WindowTarget, WorkerLookup, WorkerOwner,
+        WorkerPane, WorkerStart, send,
     },
     store::{self, Scope},
     theme::Theme,
@@ -40,6 +40,23 @@ fn explorer() -> Result<WindowTarget> {
 
 fn launches(project: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
     Ok(store::workers_dir(project)?.join(id).join("launching"))
+}
+
+fn worker_ticket(owner: WorkerOwner<'_>) -> Result<Option<Utf8PathBuf>> {
+    let mut tickets = util::read_dir_utf8_paths(&launches(owner.project, owner.id)?)?;
+    ensure!(tickets.len() <= 1, "multiple launches for {}", owner.id);
+    let ticket = tickets.pop();
+    if let Some(path) = &ticket {
+        let prefix = format!("{}.", owner.generation);
+        ensure!(
+            path.file_name()
+                .and_then(|name| name.strip_prefix(&prefix))
+                .is_some_and(|nonce| Uuid::parse_str(nonce).is_ok()),
+            "foreign launch for {}",
+            owner.id
+        );
+    }
+    Ok(ticket)
 }
 
 // A partial recursive deletion must never turn a claimed ticket back into
@@ -191,7 +208,7 @@ impl Backend for Herdr {
                 );
                 Ok(())
             },
-            |target| target.session() == session,
+            |m| m.target.session() == session,
         )
     }
 
@@ -202,6 +219,7 @@ impl Backend for Herdr {
             .enumerate()
             .map(|(index, m)| {
                 Ok(Window {
+                    id: m.pane.terminal_id.clone(),
                     index: u32::try_from(index)?,
                     name: m.target.window().to_owned(),
                 })
@@ -219,11 +237,16 @@ impl Backend for Herdr {
         target: &WindowTarget,
         cwd: &Utf8Path,
         command: &str,
-        project: &Utf8Path,
-        id: &str,
+        owner: WorkerOwner<'_>,
         start: WorkerStart,
     ) -> Result<()> {
         let _lock = Scope::Pane(&self.namespace).reserve()?;
+        let WorkerOwner {
+            project,
+            id,
+            generation,
+            ..
+        } = owner;
         let mut layout = self.layout()?;
         ensure!(
             layout
@@ -237,7 +260,9 @@ impl Backend for Herdr {
             && let Some(m) = layout.find(target)
         {
             ensure!(
-                m.pane.process(self)?.exited(),
+                m.ticket == worker_ticket(owner)?
+                    && m.ticket.is_some()
+                    && m.pane.process(self)?.exited(),
                 "Herdr worker {target} is still live"
             );
             let tree = explorer()?;
@@ -260,7 +285,7 @@ impl Backend for Herdr {
         // Separate connections can overtake a queued apply. Either the shell
         // or the apply reply makes this generation nonempty, excluding rmdir.
         // https://github.com/herdrdev/herdr/blob/v0.9.5/src/api/server.rs#L110-L138
-        let ticket = root.join(Uuid::new_v4().to_string());
+        let ticket = root.join(format!("{generation}.{}", Uuid::new_v4()));
         fs::create_dir_all(&ticket)?;
         if let Err(error) = self.launch(
             &layout,
@@ -283,49 +308,16 @@ impl Backend for Herdr {
         Ok(())
     }
 
-    fn close_worker_window(&self, target: &WindowTarget) -> Result<Option<String>> {
-        self.close_matching(|_| Ok(()), |window| window == target)?;
+    fn close_worker_pane(&self, pane: &WorkerPane) -> Result<Option<String>> {
+        self.close_matching(
+            |layout| layout.resolve(&pane.target()).map(|_| ()),
+            |m| m.pane.terminal_id == pane.id,
+        )?;
         Ok(None)
     }
 
-    fn target_state(
-        &self,
-        target: &WindowTarget,
-        project: &Utf8Path,
-        id: &str,
-    ) -> Result<TargetState> {
-        ensure!(
-            target.window() == agent_window::worker_window_name(id),
-            "Herdr worker tag mismatch for {target}"
-        );
-        // A claim during discovery must never look like a confirmed absence.
-        let mut tickets = util::read_dir_utf8_paths(&launches(project, id)?)?;
-        ensure!(tickets.len() <= 1, "multiple launches for {target}");
-        if let Some(ticket) = tickets.last()
-            && (ticket.join("claimed").try_exists()? || ticket.join("confirmed").try_exists()?)
-        {
-            tickets.clear();
-        }
-        let layout = self.layout()?;
-        if let Some(m) = layout.find(target) {
-            ensure!(
-                m.project == project,
-                "Herdr worker tag mismatch for {target}"
-            );
-            return Ok(if m.pane.process(self)?.exited() {
-                TargetState::PaneExited
-            } else {
-                TargetState::Live
-            });
-        }
-        if let Some(ticket) = tickets.pop() {
-            return Ok(TargetState::LaunchPending { ticket });
-        }
-        Ok(if layout.session(target.session()).next().is_some() {
-            TargetState::WindowDead
-        } else {
-            TargetState::OrphanGone
-        })
+    fn worker_lookup(&self) -> Box<WorkerLookup<'_>> {
+        self.worker_inventory()
     }
 
     fn pane_state(&self, target: &Target) -> Result<PaneState> {
@@ -336,13 +328,9 @@ impl Backend for Herdr {
         })
     }
 
-    fn pane_process_root(
-        &self,
-        target: &Target,
-        worker_launcher: Option<&Utf8Path>,
-    ) -> Result<u32> {
+    fn pane_process_root(&self, target: &Target) -> Result<u32> {
         let process = self.layout()?.resolve(target)?.pane.process(self)?;
-        Ok(process.activity_root(worker_launcher))
+        Ok(process.activity_root(None))
     }
 
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String> {

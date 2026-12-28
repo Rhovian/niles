@@ -152,14 +152,22 @@ mod tests {
         fixture.add_lead("demo", project.as_std_path());
         let server = Box::leak(Box::new(Herdr::new(Some(path.as_os_str())).unwrap()));
         let entry = Entry::fixture("demo", project.to_path_buf());
-        fixture.add_worker("demo", "linked", project.as_std_path());
         let worker_dir = store::workers_dir(&entry.path).unwrap().join("linked");
-        fs::create_dir_all(&worker_dir).unwrap();
+        let generation = uuid::Uuid::new_v4();
+        let ticket = worker_dir.join(format!("launching/{generation}.{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&ticket).unwrap();
+        fixture.add_worker(
+            "demo",
+            "linked",
+            project.as_std_path(),
+            Some(ticket.into_std_path_buf()),
+        );
         store::write_json(&worker_dir.join("meta.json"), &json!({
-            "id": "linked", "project": entry.path, "agent": "codex", "skill": "worker", "created_at": Utc::now(),
+            "generation":generation, "phase":"active", "id": "linked", "project": entry.path, "agent": "codex", "skill": "worker", "created_at": Utc::now(),
             "window": format!("{}demo:niles-linked", server.namespace()),
             "brief": worker_dir.join("brief.md"), "launch": worker_dir.join("launch.sh")
         })).unwrap();
+        fs::create_dir(worker_dir.join("launching/second")).unwrap();
         let project_state = store::paths::project_dir(&entry.path).unwrap();
         let now = Utc::now();
         let write = |id: &str, pane: &str, link: Option<Value>, ended: Option<DateTime<Utc>>| {
@@ -206,28 +214,31 @@ mod tests {
         assert!(matches!(state, State::Starting));
         assert!(agents.windows.first().unwrap().segment.age.is_none());
 
+        assert_eq!(
+            agents.unplaced.first().unwrap().2,
+            windows::WindowIssue::Unavailable
+        );
+        fs::remove_dir(worker_dir.join("launching/second")).unwrap();
         let link = test_support::telemetry::pi_link(&entry.path.join("transcript"));
         write("replacement", &fixture.pane(), Some(link), None);
         let broken = project_state.join("sessions/superseded");
         fs::create_dir_all(&broken).unwrap();
         store::atomic_write(broken.join("session.json"), "{").unwrap();
         write("unrelated", "%465", None, None);
-        let after = observe();
+        let mut after = observe();
+        // Both panes now share the lead window.
+        let joined = after.windows.pop().unwrap();
+        after.windows.first_mut().unwrap().id = joined.id;
         assert_eq!(after.lead.as_ref().unwrap().id, "replacement");
         let (state, agents) = windows::session_agents(&entry, after, now).unwrap();
         assert!(matches!(state, State::Waiting(_)));
-        let segment = &agents.windows.first().unwrap().segment;
+        let [lead, worker] = test_support::array(&agents.windows);
+        assert!(matches!(lead.kind, windows::WindowKind::Lead));
+        let segment = &lead.segment;
         assert_eq!(segment.age.as_deref(), Some("0m"));
         assert_eq!(segment.tokens, Some(fixtures::pi().total_tokens().unwrap()));
-        assert_eq!(
-            agents
-                .windows
-                .iter()
-                .find_map(|window| window.kind.worker())
-                .map(|w| w.id.as_str()),
-            Some("linked")
-        );
-        assert!(agents.lost.is_empty());
+        assert_eq!(worker.kind.worker().unwrap().id, "linked");
+        assert!(agents.unplaced.is_empty());
         write("subsequent", &fixture.pane(), None, None);
         assert_eq!(observe().lead.unwrap().id, "subsequent");
         for id in ["subsequent", "zzz"] {

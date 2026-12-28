@@ -1,5 +1,5 @@
 use super::{registry::Entry, rows::State, snapshot::LiveProject, status::Segment};
-use crate::mux::{self, Backend, LeadPane, PaneLaunch, SessionName};
+use crate::mux::{self, Backend, LeadPane, PaneLaunch, SessionName, TargetState};
 use crate::skills::SkillName;
 use crate::telemetry::{SessionState, Usage};
 use crate::{session, theme, worker};
@@ -71,31 +71,44 @@ pub(super) fn matches_lead(
 pub(super) enum WindowKind {
     Lead,
     Worker(worker::PublishedWorker, SkillName),
-    Plain,
 }
 
 impl WindowKind {
     pub(super) fn worker(&self) -> Option<&worker::PublishedWorker> {
         match self {
             Self::Worker(worker, _) => Some(worker),
-            Self::Lead | Self::Plain => None,
+            Self::Lead => None,
         }
     }
 }
 
-/// One window of a session and the agent it holds. The status bar and the explorer both read
-/// windows through this, so they can't disagree about what a window is.
+/// Explorer row for one agent. Several panes can share a window.
 pub(super) struct AgentWindow {
-    pub name: String,
     pub kind: WindowKind,
     /// Labelled by skill alone; each reader adds its own context.
     pub segment: Segment,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum WindowIssue {
+    Lost,
+    Pending,
+    Unavailable,
+}
+
+impl WindowIssue {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Lost => "window lost",
+            Self::Pending => "launch pending",
+            Self::Unavailable => "worker target is unavailable",
+        }
+    }
+}
+
 pub(super) struct SessionAgents {
     pub windows: Vec<AgentWindow>,
-    /// Live workers whose recorded window is not in the session.
-    pub lost: Vec<(worker::PublishedWorker, SkillName)>,
+    pub unplaced: Vec<(worker::PublishedWorker, SkillName, WindowIssue)>,
 }
 
 pub(super) fn session_agents(
@@ -104,62 +117,74 @@ pub(super) fn session_agents(
     now: DateTime<Utc>,
 ) -> Result<(State, SessionAgents)> {
     let session = entry.name.session()?;
-    let workers = worker::status_workers(&entry.path)?
-        .into_iter()
-        .filter_map(|worker| {
-            let window = worker.window_in(live.server, &session)?;
-            Some((worker, window))
-        })
-        .collect::<Vec<_>>();
+    let workers = worker::status_workers(&entry.path, live.server, &session)?;
     let state = live.state(
         workers
             .iter()
-            .any(|(worker, _)| worker.state == SessionState::Working),
+            .any(|worker| worker.state == SessionState::Working),
     );
     let windows = live.windows;
-    let lost = workers
+    let unplaced = workers
         .iter()
-        .filter(|(_, target)| !windows.iter().any(|window| target.window() == window.name))
-        .map(|(worker, _)| (worker.launch.clone(), worker.skill.clone()))
-        .collect();
-    let windows = windows
-        .into_iter()
-        .map(|window| {
-            let (kind, state, tokens, age) = if window.name == LEAD_WINDOW {
-                let activity = live.activity.as_ref();
-                let lead_state = activity.map_or(SessionState::Starting, |record| record.state);
-                let usage = activity.and_then(|record| record.usage.as_ref());
-                let (state, tokens) = usage_fields(lead_state, usage)?;
-                let runtime = live.lead.as_ref().map(|lead| age(now, lead.created_at));
-                (WindowKind::Lead, state, tokens, runtime)
-            } else if let Some((worker, _)) = workers
-                .iter()
-                .find(|(_, target)| target.window() == window.name)
-            {
-                let (state, tokens) = usage_fields(worker.state, worker.usage.as_ref())?;
-                (
-                    WindowKind::Worker(worker.launch.clone(), worker.skill.clone()),
-                    state,
-                    tokens,
-                    Some(age(now, worker.created_at)),
-                )
-            } else {
-                (WindowKind::Plain, None, None, None)
+        .filter_map(|worker| {
+            let issue = match &worker.target {
+                TargetState::WindowDead | TargetState::OrphanGone => WindowIssue::Lost,
+                TargetState::LaunchPending { .. } => WindowIssue::Pending,
+                TargetState::Unknown { .. } => WindowIssue::Unavailable,
+                TargetState::Live { pane }
+                | TargetState::PaneExited { pane, .. }
+                | TargetState::OrphanRecovered { pane, .. } => {
+                    if windows.iter().any(|w| w.id == pane.window_id) {
+                        return None;
+                    }
+                    WindowIssue::Unavailable
+                }
             };
-            let label = window_label(&window.name, true, kind.worker().map(|w| w.id.as_str()));
-            Ok(AgentWindow {
-                name: window.name,
-                kind,
+            Some((worker.launch.clone(), worker.skill.clone(), issue))
+        })
+        .collect();
+    let mut rows = Vec::new();
+    for window in windows {
+        if window.name == LEAD_WINDOW {
+            let activity = live.activity.as_ref();
+            let lead_state = activity.map_or(SessionState::Starting, |record| record.state);
+            let usage = activity.and_then(|record| record.usage.as_ref());
+            let (state, tokens) = usage_fields(lead_state, usage)?;
+            rows.push(AgentWindow {
+                kind: WindowKind::Lead,
                 segment: Segment {
-                    label,
+                    label: "start".into(),
                     state,
                     tokens,
-                    age,
+                    age: live.lead.as_ref().map(|lead| age(now, lead.created_at)),
                 },
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok((state, SessionAgents { windows, lost }))
+            });
+        }
+        for worker in workers.iter().filter(|worker| {
+            worker
+                .target
+                .pane()
+                .is_some_and(|pane| pane.window_id == window.id)
+        }) {
+            let (state, tokens) = usage_fields(worker.state, worker.usage.as_ref())?;
+            rows.push(AgentWindow {
+                kind: WindowKind::Worker(worker.launch.clone(), worker.skill.clone()),
+                segment: Segment {
+                    label: worker.launch.id.clone(),
+                    state,
+                    tokens,
+                    age: Some(age(now, worker.created_at)),
+                },
+            });
+        }
+    }
+    Ok((
+        state,
+        SessionAgents {
+            windows: rows,
+            unplaced,
+        },
+    ))
 }
 
 pub(super) fn labels(
@@ -176,25 +201,16 @@ pub(super) fn labels(
     Ok(windows
         .into_iter()
         .map(|window| {
-            let recorded = mux::recorded(session, &window.name);
-            let worker = workers.iter().find(|(_, target)| *target == recorded);
-            let label = window_label(
-                &window.name,
-                project.is_some(),
-                worker.map(|(id, _)| id.as_str()),
-            );
+            let label = if project.is_some() && window.name == LEAD_WINDOW {
+                "start".to_owned()
+            } else if let Some((id, _)) = workers.iter().find(|(_, id)| *id == window.id) {
+                id.clone()
+            } else {
+                window.name
+            };
             (window.index, label)
         })
         .collect())
-}
-
-fn window_label(name: &str, project: bool, worker: Option<&str>) -> String {
-    match (project && name == LEAD_WINDOW, worker) {
-        (true, _) => "start",
-        (false, Some(id)) => id,
-        (false, None) => name,
-    }
-    .to_owned()
 }
 
 fn usage_fields(

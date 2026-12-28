@@ -2,8 +2,15 @@
 
 ## Worker cutover
 
-Complete this transition on each source machine before installing the first
-version that uses UUID-specific worker reports. This includes local-only setups.
+This is a hard cutover on every source machine, including local-only setups.
+Drain all workers and leads before upgrading to UUID-specific reports or
+[recorded execution](headless.md#recorded-execution). **This includes launches
+from #705** that have a UUID and generation-specific reports but no `execution`.
+There is no in-flight upgrade path. A transcript or UUID cannot restore missing
+launch facts. The new runtime refuses status submissions, controls and capture for those launches.
+Remote chat is read-only and idle detection may remain unknown until wait times out.
+Older records remain readable as evidence. A worker without a verified socket
+and launch tag cannot be addressed by name. Check `niles workers` for unknown ownership.
 
 1. Pause new launches and automation. In every workspace, use the old
    `niles workers` to inventory all slots, including lost workers. Let agents
@@ -21,10 +28,16 @@ version that uses UUID-specific worker reports. This includes local-only setups.
    (`niles close <id>`), including lost slots and workers with older briefs. Verify every
    inventory is empty. Resolve unreadable records and failed closes locally
    before continuing. Quarantine does not stop a process or close a worker.
-4. Capture and verify the initial private Niles record baseline once per source
+4. Exit all leads with the old runtime. Stop remaining runners, watchers and
+   remote services. Verify no launch is still active on any backend or socket.
+5. Capture and verify the initial private Niles record baseline once per source
    machine, including the resulting archives. Review skipped records. If capture
-   is unavailable or incomplete, defer the upgrade. Only then replace the runtime
-   and [coordinate remote clients](remote.md#worker-launch-selection-and-cutover).
+   is unavailable or incomplete, defer the upgrade. Retain an already verified
+   baseline when upgrading from #705.
+6. Replace the runtime and [coordinate remote clients](remote.md#worker-launch-selection-and-cutover).
+   Restart services and start fresh leads. Dispatch any remaining work as new
+   workers. Verify the expected execution modes in `niles usage` before resuming
+   automation. Leave historical records unchanged.
 
 If you upgraded early, pause automation and restore the previous runtime from
 a trusted copy. Follow the steps above from the beginning. Keep a separate copy
@@ -40,7 +53,7 @@ niles close -- "$WORKER_ID"
 niles workers
 ```
 
-After every inventory is empty, use the new executable by absolute path without
+After draining all launches, use the new executable by absolute path without
 replacing the installed one. Set `NEW_NILES` to that path. Choose a unique machine
 key and a fresh directory in a trusted location outside Git and Niles state.
 
@@ -142,8 +155,19 @@ in their workspace. Click a pane to focus it and use Herdr's detach binding (def
 to leave agents running.
 The explorer keys below work on both backends. The `tmux.bindings` setting only affects tmux.
 
-In tmux, each project is a session, and each worker is a window in it. Project sessions show
-two status lines at the top.
+In tmux, each project is a session. Each worker starts in its own window. Niles follows
+the worker pane after a rename, even if another window takes its old name. Close targets
+only the worker pane and leaves other panes in a split window alone. If local close
+reports unknown ownership, it can archive the record while leaving the process and
+checkout in place. Verify the terminal and preserve any edits before reusing the ID.
+If tmux fails to provide a complete inventory, close stops and leaves the worker
+registered. Restore the connection or correct malformed pane data before retrying.
+
+The explorer distinguishes a lost window from an unavailable worker target. An
+unavailable target has uncertain ownership. The explorer offers no terminal actions
+for that row until it can verify the target again.
+
+Project sessions show two status lines at the top.
 
 - The projects line shows every live project and its entry agent's state: `●` the entry agent or
   one of its workers is working; `⚠` the entry agent is idle with no worker working, so it is

@@ -1,22 +1,23 @@
-use super::TextBlock;
+use super::{References, TextBlock};
+use crate::telemetry::event::Completion;
 use serde_json::Value;
 use std::collections::HashMap;
 
 // serde_json 1.0.154 projects one JSON value at a time. Concurrent tool results
-// arrive out of order in later records. Retain only command titles until then.
+// arrive out of order in later records. Keep call IDs and titles until completion.
 // https://docs.rs/serde_json/1.0.154/serde_json/value/index.html
 #[derive(Default)]
-pub(super) struct Commands {
+pub(in crate::telemetry) struct Commands {
     calls: HashMap<String, String>,
-    running: HashMap<String, String>,
+    running: HashMap<String, (String, String)>,
     polls: HashMap<String, String>,
     early: HashMap<String, (usize, bool)>,
 }
 
 impl Commands {
     // Claude Code 2.1.312 tool_use, pi-ai 1.2.0 dist/types.d.ts ToolCall.
-    pub(super) fn start(&mut self, id: Option<&Value>, name: &str, input: &Value) {
-        let Some(id) = id.and_then(Value::as_str) else {
+    pub(super) fn start(&mut self, id: Option<&str>, name: &str, input: &Value) {
+        let Some(id) = id else {
             return;
         };
         let title = match name {
@@ -36,38 +37,35 @@ impl Commands {
         }
     }
 
-    pub(super) fn finish(&mut self, id: &Value, failed: bool) -> Option<TextBlock> {
-        let title = self.calls.remove(id.as_str()?)?;
+    pub(super) fn finish(&mut self, id: &str, failed: bool) -> Option<TextBlock> {
+        let title = self.calls.remove(id)?;
         Some(TextBlock::CommandOutcome { title, failed })
     }
 
     // Claude Code 2.1.312 acknowledges a background launch with a task id.
     // The terminal task-notification is a queue envelope, not a tool result.
+    pub(super) fn launch(&mut self, session: &str, id: &str) -> Option<Completion> {
+        let title = self.calls.remove(id)?;
+        if let Some((at, failed)) = self.early.remove(session) {
+            return Some(Completion {
+                line: at,
+                title,
+                failed,
+                call: id.into(),
+            });
+        }
+        self.running.insert(session.into(), (id.into(), title));
+        None
+    }
+
     pub(super) fn claude_background(
         &mut self,
         line: &Value,
         number: usize,
-    ) -> Option<(usize, String, bool)> {
-        match line.get("type")?.as_str()? {
-            "user"
-                if line.get("isMeta") != Some(&Value::Bool(true))
-                    && line.get("isCompactSummary") != Some(&Value::Bool(true)) =>
-            {
-                let session = line.pointer("/toolUseResult/backgroundTaskId")?.as_str()?;
-                let id = line
-                    .pointer("/message/content")?
-                    .as_array()?
-                    .iter()
-                    .find_map(|b| b.get("tool_use_id"))?;
-                let title = self.calls.remove(id.as_str()?)?;
-                if let Some((at, failed)) = self.early.remove(session) {
-                    return Some((at, title, failed));
-                }
-                self.running.insert(session.into(), title);
-                return None;
-            }
-            "queue-operation" if line.get("operation")?.as_str()? == "enqueue" => {}
-            _ => return None,
+        refs: &mut References,
+    ) -> Option<Completion> {
+        if line.get("operation")?.as_str()? != "enqueue" {
+            return None;
         }
         let content = line
             .get("content")?
@@ -81,22 +79,32 @@ impl Commands {
             "failed" | "killed" => true,
             _ => return None,
         };
-        let Some(title) = self.running.remove(id) else {
+        refs.task = Some(id.to_owned());
+        let Some((call, title)) = self.running.remove(id) else {
             // Claude can enqueue completion before the launch acknowledgement.
             if !self.calls.is_empty() {
                 self.early.insert(id.into(), (number, failed));
             }
             return None;
         };
-        Some((number, title, failed))
+        Some(Completion {
+            line: number,
+            title,
+            failed,
+            call,
+        })
     }
 
     // exec_command_end is transient. Read only the durable result header; output
     // itself can contain forged status lines, secrets or arbitrary tool payloads.
     // https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rollout/src/policy.rs
     // https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/tools/context.rs#L528-L550
-    pub(super) fn codex_result(&mut self, payload: &Value) -> Option<TextBlock> {
-        let id = payload.get("call_id")?.as_str()?;
+    pub(super) fn codex_result(
+        &mut self,
+        id: &str,
+        payload: &Value,
+        refs: &mut References,
+    ) -> Option<TextBlock> {
         let command = self.calls.remove(id);
         let poll = self.polls.remove(id);
         let header = payload.get("output")?.as_str()?.split_once("Output:")?.0;
@@ -105,8 +113,16 @@ impl Commands {
             .find_map(|s| s.strip_prefix("Process exited with code "))
             && let Ok(code) = code.parse::<i32>()
         {
+            let title = match command {
+                Some(title) => title,
+                None => {
+                    let (call, title) = self.running.remove(&poll?)?;
+                    refs.polled_call = Some(call);
+                    title
+                }
+            };
             return Some(TextBlock::CommandOutcome {
-                title: command.or_else(|| self.running.remove(&poll?))?,
+                title,
                 failed: code != 0,
             });
         }
@@ -114,7 +130,7 @@ impl Commands {
             .lines()
             .find_map(|s| s.strip_prefix("Process running with session ID "))
         {
-            self.running.insert(session.into(), command?);
+            self.running.insert(session.into(), (id.into(), command?));
         }
         None
     }

@@ -28,11 +28,25 @@ Stored target identifiers select among these trusted sockets. Neither a remote c
 session record supplies a connection path. Project actions check the registered directory
 against the multiplexer’s live project tag. A second live claim for the same registration
 makes the action ambiguous. Niles checks Herdr’s launch arguments and terminal IDs and
-tmux’s project and worker tags. A tmux lead with a launch marker must match it. Legacy
-tmux records have only a pane or window name. Lead lookup also requires a live lead in the
-tagged session and checks its creation time when the pane has no launch marker. A legacy
-worker with several configured tmux sockets requires a unique live tag match. Socket
-fingerprints identify paths and rely on the operator to trust the server at each path.
+tmux’s pane-local project and worker ID tags plus the launch UUID in the start command.
+A tmux lead with a launch marker must match it. Lead lookup also requires a live lead
+in the tagged session and checks its creation time when the pane has no launch marker.
+Socket fingerprints identify paths and rely on the operator to trust the server at each path.
+
+Worker terminal actions require recorded execution, a connection and a launch UUID.
+tmux searches
+all panes on that socket, including inactive and retained panes. Only a unique matching
+pane may receive input, be read, resumed, viewed or killed. Names describe location.
+A reused name alone cannot prove absence or authorize cleanup of the checkout.
+A failed, empty, truncated or malformed pane inventory stops close before archival.
+Extra field separators such as tabs in project paths also invalidate the inventory. Niles compares launch
+evidence as bytes so unrelated non-UTF-8 commands cannot change the result.
+An empty PID field is valid for a retained pane. A missing PID prevents a process
+activity probe but does not weaken the ownership checks.
+Herdr checks the project, worker and generation-specific launch ticket in the original
+command and follows the terminal ID through view moves. Pending tickets cannot receive
+input. The trust boundary includes the multiplexer and local user, who can replace a
+server, forge tags or change a process inside an owned PTY.
 
 Niles publishes a lead by atomically writing `session.json` after launch preparation.
 The highest published session ID wins concurrent starts. Local usage and decision
@@ -77,6 +91,16 @@ Provider files are trusted local records. An actor who can rewrite them can forg
 their IDs and messages. Read grants still apply to the selected project. Neither a
 matching launch nor a quoted turn proves that a provider accepted a message.
 
+Activity, chat and handoff share the same interpretation of provider messages.
+Claude meta messages, generated context and background acknowledgements cannot
+start an operator turn. The decoder distinguishes provider flags from text
+markers. A pasted marker can look like injected context, so it stays out of
+operator attribution. Source lines and available provider IDs preserve links
+between calls and results without changing the chat format. Only an exact
+Claude interruption marker outside a meta message signals cancellation from text.
+Command outcomes use correlated provider records, never status lines quoted in
+chat. These observations confer no authority.
+
 The [one-time usage baseline](usage-baseline.md) checks evidence locally for
 each launch. Its caller supplies source-machine provenance. Recorded paths never authorize reading a live provider store.
 Only retained or recalculated buckets contribute to verified totals. Historical
@@ -109,7 +133,16 @@ so a delayed request cannot run a later worker's script after ID reuse.
 
 Native and headless prompt delivery use the harness contract. Worker permission bypass
 and entry-agent permission prompts apply at the launch boundary. Permission answers, cancel
-and resume are gated by the adapter’s negotiated capabilities before dispatch.
+and resume require both recorded support and the live adapter's capabilities.
+Native capture also reserves the worker slot and requires positive ownership
+proof from the backend, even for a plain `peek` on an exited pane.
+
+The resolved execution record selects the control channel for both local and
+remote input. Transcript links locate evidence and cannot direct a permission
+answer or redirect headless prompts into a shell. Missing execution facts give
+remote readers no input channel. The record contains billing declarations only.
+The ACP runner checks the launch and route before accessing credentials, and
+direct adapters still verify the external account.
 
 What Niles launches:
 
@@ -230,6 +263,21 @@ checkout named by damaged metadata. The process may still be running. Open file
 descriptors can still write to the moved files. Evidence is neither immutable
 nor safe to execute. Moving it away manually removes the reuse protection.
 
+The wake reader and writer reject symlinks and special files when opening
+`status.log`. They open in nonblocking mode so a FIFO cannot stall worker discovery.
+The launcher checks the log before pinning its descriptor across archival.
+This shell check assumes a trusted local directory during open. The exit reporter
+uses that descriptor even if the worker ID or log path is reused.
+Status writers lock the log before inspecting its tail. A trailing fragment stays
+uncommitted. The next writer preserves its bytes with a NUL before the newline,
+so readers skip the fragment even when it begins with `done:`. Older logs cannot
+distinguish a fragment previously completed by a writer from a genuine report.
+Direct writes and older processes can bypass this framing. Drain workers and stop
+old watchers before upgrading. Status text alone proves neither authorship nor
+acceptance. A workspace trust prompt produces an `attention:` alert and leaves the
+check-in armed. A committed `closed:` records lifecycle state. It cannot satisfy
+a wait or suppress independent detection of an unreported exit.
+
 `niles wait` advances wake cursors when the caller passes the batch token with `--ack`.
 The latest batch is saved in workspace state, so a later CLI process can acknowledge it.
 Unacknowledged wakes remain eligible for replay. Acknowledgements apply to matching worker
@@ -243,27 +291,28 @@ session name. Modern tmux records must match the socket fingerprint and exact
 session name.
 
 For older tmux records, the watcher checks the exact session name when the
-catalog contains only one tmux socket. With multiple sockets, it uses the same
-read-only ownership lookup used before worker actions. The lookup searches the
-active and configured tmux sockets. It ignores unconfigured sockets. The
-watcher requires a unique match on its bound socket and session, including when
-the lookup recovers a renamed window. It logs missing, ambiguous, or unavailable
-ownership for each affected worker and continues with verified workers. Native
+catalog contains only one tmux socket. With multiple sockets, attributing logs
+requires a unique UUID-tagged pane on the bound socket and session. This read-only
+log attribution cannot authorize capture or input. The watcher logs missing,
+ambiguous or unavailable ownership and continues with verified workers. Native
 nudges always go to the lead's recorded pane on the bound connection.
 
 For headless delivery the watcher rereads worker metadata and wakes within the
 same scope under the workspace delivery lock before submitting to ACP. It defers
 submission if a queued item no longer matches. The lock excludes new cursor
 claims and archives through submission. The watcher uses published receipts for
-the matching worker generation to suppress duplicate nudges. It defers reports
+the matching worker generation and log inode to suppress duplicate nudges. It defers reports
 owned by active senders and checks the worker generation under the check-in lock
 before updating an assignment. The prompt includes only worker IDs and report
-kinds. `niles wait` records `gone` after detecting an unreported worker exit.
+kinds. Both native and headless watchers use the same exit check as `niles wait`.
+When no wait is active, a closure can trigger that check. Only an independently
+detected unreported exit produces `gone`, and the watcher leaves it for wait to deliver.
 
 While `send` prints skipped reports, they remain readable by `wait`. Before
 advancing the cursor, `send` checks the worker generation and any new reports
 again. Native sends share a worker reservation through submission so close and
-respawn cannot redirect a paste to a reused window name.
+respawn cannot redirect a paste to a reused window name. Native `sent` means
+the terminal changed after submission. It cannot establish provider acceptance.
 
 Headless adapter configuration is generated in agent state, leaving user/project configuration
 files untouched. For direct launches, Codex ACP clears API-key and alternate-provider environment overrides and

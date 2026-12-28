@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::user::FileMcp;
-use crate::harness::{acp::socket_dir, permission_peer};
+use crate::harness::{Execution, Mode, acp::socket_dir, permission_peer};
 use crate::remote::oidc::tests::{RESOURCE, body, call, fixture_process, register, web_verifier};
 use crate::store::{Scope, workers_dir};
 use crate::test_support::{
@@ -11,10 +11,23 @@ use camino::Utf8Path;
 use std::os::unix::net::UnixListener;
 use std::thread;
 
-fn worker(project: &Utf8Path, link: Option<SessionLink>) -> uuid::Uuid {
+fn worker(project: &Utf8Path, mode: Option<Mode>) -> uuid::Uuid {
     let now = chrono::Utc::now();
+    let dir = workers_dir(project).unwrap().join("session");
+    let link = (mode == Some(Mode::Headless)).then(|| SessionLink::Acp { dir: dir.clone() });
     write_worker_meta(project, "session", "project:niles-session", now, link);
-    replace_generation(&workers_dir(project).unwrap().join("session"), "active")
+    let generation = replace_generation(&dir, "active");
+    let path = dir.join("meta.json");
+    let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let execution = mode.map(|mode| Execution::new(mode, None));
+    let socket = crate::mux::backend().recorded_socket_id();
+    set_json_field(&mut meta, "execution", json!(execution));
+    set_json_field(&mut meta, "mux_socket", json!(socket));
+    atomic_write(path, meta.to_string()).unwrap();
+    atomic_write(project.with_file_name("panes"), format!(
+        "project\tniles-session\t%1\t0\t\t\t\t@1\t1\nproject\trenamed\t%8\t0\t{project}\tsession\tenv NILES_WORKER_LAUNCH={generation} sh\t@8\t48\n"
+    )).unwrap();
+    generation
 }
 
 #[tokio::test]
@@ -24,7 +37,7 @@ async fn worker_messages_reserve_only_existing_workers_before_lookup() {
     };
     let project = register(&root, "project");
     let fixture = Fixture::new(0);
-    let generation = worker(&project, None);
+    let generation = worker(&project, Some(Mode::NativeTui));
     let busy = Scope::Worker(&project, "session").reserve().unwrap();
     let send = async |id: &str, generation: uuid::Uuid| {
         let url = format!("/api/projects/project/workers/{id}/launches/{generation}/message");
@@ -65,7 +78,7 @@ async fn worker_messages_reserve_only_existing_workers_before_lookup() {
     chat::with_worker_input("project", "session", generation, None, |chat| {
         let text = message::Message::from_text(":approve 100 yes".into())?;
         message::deliver(chat.unwrap(), text, None, |_, pane, _| {
-            assert!(pane.to_string().contains("renamed"));
+            assert_eq!(pane.to_string(), "%8");
             assert!(Scope::Worker(&project, "session").reserve().is_err());
             Ok(())
         })
@@ -75,7 +88,11 @@ async fn worker_messages_reserve_only_existing_workers_before_lookup() {
     let selected = PublishedWorker::find(&project, "session", generation)
         .unwrap()
         .unwrap();
-    replace_generation(&selected.worker_dir, "active");
+    let legacy = worker(&project, None);
+    assert_eq!(
+        send("session", legacy).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     let stale = chat_target(&selected, &project, None);
     assert!(
         matches!(stale, Err(error) if matches!(error.downcast_ref::<OwnershipError>(), Some(OwnershipError::StaleWorker)))
@@ -117,8 +134,7 @@ async fn permissions_follow_live_requests_even_when_the_peer_reuses_an_id() {
     let workers = workers_dir(&project).unwrap();
     fs::create_dir_all(&workers).unwrap();
     let (dir, finish) = permission_peer(&workers);
-    let link = Some(SessionLink::Acp { dir: dir.clone() });
-    let generation = worker(&project, link.clone());
+    let generation = worker(&project, Some(Mode::Headless));
     // The shared fixture starts as a lead. Bind its opening to the synthetic worker.
     let journal = dir.join("transcript.jsonl");
     let turns = fs::read_to_string(&journal).unwrap();
@@ -132,7 +148,8 @@ async fn permissions_follow_live_requests_even_when_the_peer_reuses_an_id() {
         let mut records = fixture.records.lock().unwrap();
         let lead = only_mut(&mut records);
         lead.waiting = false;
-        lead.meta.session_link = link;
+        lead.meta.brief = dir.join("lead.md");
+        lead.meta.execution = Some(Execution::new(Mode::Headless, None));
     }
     let poll = || push::poll(observer, || Ok(fixture.push_sessions())).unwrap();
     assert_eq!(only(&poll()).reason, push::Reason::Permission);
@@ -207,6 +224,18 @@ async fn permissions_follow_live_requests_even_when_the_peer_reuses_an_id() {
     let selected = navigation::push_sessions().unwrap();
     let meta = dir.join("meta.json");
     let original = fs::read(&meta).unwrap();
+    let mut previous: Value = serde_json::from_slice(&original).unwrap();
+    *previous
+        .pointer_mut("/execution/capabilities/attention")
+        .unwrap() = false.into();
+    for execution in [json_field(&previous, "/execution").clone(), Value::Null] {
+        set_json_field(&mut previous, "execution", execution);
+        atomic_write(&meta, previous.to_string()).unwrap();
+        assert!(navigation::push_sessions().unwrap().workers.is_empty());
+        let invalid = decide(json_field(other, "/instance"), json!({"Selected":99}));
+        post(&worker, "alice", &invalid, StatusCode::CONFLICT).await;
+    }
+    atomic_write(&meta, &original).unwrap();
     replace_generation(&dir, "active");
     assert!(push::poll(observer, || Ok(selected)).unwrap().is_empty());
     atomic_write(meta, original).unwrap();

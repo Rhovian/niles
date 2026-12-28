@@ -41,14 +41,8 @@ pub(crate) trait Pane: fmt::Display {
     fn send_submit_key(&self) -> Result<()>;
 }
 
-/// Pastes a message to a pane and watches for a submit acknowledgement.
-///
-/// The paste and the submit key are separate calls, and a TUI still ingesting a few KB of
-/// pasted text swallows a `C-m` that arrives mid-reflow: the message then sits unsent in the
-/// composer while niles reports success, which is the one direction this must never fail in. So
-/// the pane is watched rather than timed. The paste is given until it renders and goes quiet
-/// before the submit is sent, and the pane must change after it — a submit that changes nothing
-/// is an error, not a `sent:`.
+/// Wait for the paste to settle before submitting. Screen motion after
+/// Enter is terminal evidence only. It cannot confirm provider acceptance.
 pub(crate) fn send_line(pane: &impl Pane, identity: &str, line: &str) -> Result<()> {
     if line.contains('\x1b') {
         bail!("message contains an escape character; cannot deliver it as a bracketed paste");
