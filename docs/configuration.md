@@ -185,6 +185,63 @@ and Niles asks Git to remove the new checkout. The branch stays, so retry withou
 
 ### Recovering worktrees
 
+When close detaches a managed checkout, it prints `tree: retained: <path>` for a single
+worker or `<id>,tree,retained: <path>` in the group table. If you missed the output, look
+in `~/.niles/checkouts/<workspace key>/retired/retained-<uuid>/`. Each directory contains
+a JSON `origin` record with the workspace, branch, commit, retention time and checkout
+identity. The `files/` directory holds the working files, including
+ignored build output and edits saved after the clean check. Prune and deregistration
+leave them in place indefinitely.
+
+1. Stop remaining writers and match the branch and commit in `origin`. If `files/` is
+   missing, `files/.git` exists or a `gitfile` backup remains, the move may have been
+   interrupted. Preserve the directory and check `git worktree list --porcelain` in the
+   owning repository before attempting recovery.
+2. From the owning repository, run `git worktree add --detach <new-path> <commit-id>`
+   using the recorded commit. This gives you the original baseline even if the branch
+   has moved or is in use. The commit must still be available in the repository.
+3. Compare `files/` with the new checkout, excluding its top-level `.git`. Copy the
+   edits you want, review ignored files and reproduce any intended deletions. Run
+   `git -C <new-path> status --ignored` and verify the changes. Create a recovery branch
+   before committing.
+4. Save needed files before [disposing of the checkout](#disposing-of-a-retained-checkout)
+   or uninstalling Niles.
+
+### Disposing of a retained checkout
+
+Run these commands from the original workspace in an operator shell.
+
+| Command | Effect |
+| --- | --- |
+| `niles checkouts list` | Print one JSON object per retained checkout with ID, path, branch, commit, retention time, age in seconds and logical bytes. |
+| `niles checkouts dispose <id>` | Preview the target and print an `--apply` token. |
+| `niles checkouts dispose <id> --apply <token>` | Permanently remove that one reviewed checkout. |
+
+Inventory and preview are read-only. Bytes count the origin record and every regular
+file and link under `files/`, including ignored files. Hard links count once per name.
+The total can differ from disk space freed. There is no automatic expiry.
+
+Stop writers and inspect the checkout before applying. Apply deletes the origin record,
+the entire reviewed contents of `files/` and their container. This includes late edits
+and ignored secrets. It unlinks symlinks inside the payload without following them.
+It leaves Git branches, active checkouts, other retained entries and worker state alone.
+If the preview becomes stale, inspect the changes and preview again. A failure after
+deletion starts can leave a partial tree.
+
+Use the checkout ID from inventory. Paths, legacy trash and incomplete moves are
+ineligible. Inventory reports each unsafe entry with `action` set to `ineligible`, its
+directory name and the reason. Other entries remain visible. A close in progress
+can briefly appear incomplete. Retry after close finishes. Preserve unresolved entries,
+including copies with different filesystem identities and trees with special files.
+If a storage directory between your home and `retired/` is a symlink, inventory and
+disposal stop without following it.
+A worker using the directory blocks disposal. Since unreadable worker metadata cannot
+identify all shared checkouts, quarantine evidence protects the whole workspace against
+checkout retirement, disposal and active checkout removal during deregistration.
+Investigate surviving processes and recover work before resolving quarantine.
+
+### Legacy and interrupted checkouts
+
 Niles leaves legacy `~/.niles/trees/<absolute workspace path>/<branch>` checkouts and old
 `.trash` entries alone. A directory there can also belong to a nested project. To keep
 working in a verified checkout, pass `--tree <path>`. Closing that worker leaves it in place.
@@ -200,8 +257,9 @@ before rejoining.
 
 You can delete an individual legacy `.trash` entry by hand after confirming it is retired,
 contains no work you need and belongs to no nested project. Preserve ambiguous entries.
-A hidden `.<uuid>` directory under `retired/` indicates an interrupted move. Inspect it and
-the owning repository's worktree list before recovering files or removing anything.
+Older releases may have left partially deleted `retired/<uuid>` directories. Inspect
+and recover any remaining files before disposal or running an older version of prune.
+Preserve hidden `retired/.<uuid>` entries from interrupted moves by older versions.
 
 ## Check-ins
 
@@ -225,10 +283,113 @@ disables check-ins, and a fixed `recheck` must be above zero. `--checkin` on a c
 - `~/.niles/checkouts/<workspace key>/active/<branch key>` for `--worktree` spawns.
   The branch key is the SHA-256 digest of the branch name in lowercase hex. Niles records
   successful setup in the linked worktree's Git directory. Reserve the sibling `retired/`
-  directory for Niles. Prune deletes UUID-named directories there regardless of their contents.
+  directory for retained checkouts and interrupted moves.
 - `~/.niles/remote/`: push keys and subscriptions, if you use [remote access](remote.md).
 - One tmux session per project, with status bar options set on that session only.
 
 Niles doesn't edit your agent CLIs' or tmux configuration. To remove Niles, choose `close` from each running project’s menu
 in the home view, uninstall the binary, and delete `~/.niles`, any
 `.niles/` directories in your repositories, and branches left by worktree spawns.
+
+## Local export format
+
+`niles export --machine laptop --project api --output "$HOME/niles-review"` captures
+all retained history for that registration without the dashboard time window. Repeat
+`--project` for more names or replace it with `--all`. Keep this plaintext directory
+private and outside Git. See [export security](security.md#local-evidence-export).
+
+For the initial transition, run this once on each source machine before replacing any
+historical state. Use a distinct machine label. Retain the original state until the
+transferred copy has been verified.
+
+```sh
+niles export --baseline --machine laptop --all --output "$HOME/niles-initial"
+```
+
+The command writes no marker. Track one verified capture per machine by label, export ID and manifest digest.
+If capture fails, retry with a fresh output name. Omit `--baseline` for ordinary exports.
+In baseline mode the manifest's separate `legacy_usage` array links each original
+`usage.json` or `pi-usage.json` to the project alias, record kind, source directory,
+original name and relative payload path. Join that path to `files` for its size and digest.
+These bytes may be empty, malformed or associated with another generation. They are
+preserved unchanged. Each row has a single [historical usage outcome](usage-baseline.md).
+For archived UUID workers and explicitly ended leads with ACP metadata, the
+baseline checks local runner evidence in memory. Neither mode copies
+`usage.jsonl`, `acp-state.json` or `transcript.jsonl`, consults external
+provider stores or updates the dashboard.
+
+Version 1 publishes `manifest.json` last. It contains a fresh `export_id`, UTC start and
+export times, the operator's machine label, exporter build, requested selection and observed
+projects. Each registration includes the local alias, absolute workspace and state key.
+Directory coverage counts records and excluded entries. A null directory was absent.
+Each inventory row counts skipped entries within its own directory in `excluded_entries`.
+The manifest records `mode` and totals skipped entries by category in `excluded`. Only
+observed categories appear. Counts cover scanned directories and count a skipped
+subdirectory once, without examining its contents. They exclude unselected projects and
+trees outside the session and worker roots, including quarantine.
+`files` lists every payload, including `inventory.json`, with its bundle-relative `path`,
+byte length and lowercase SHA-256 digest.
+
+`inventory.json` is an array. Identify a row by export ID, project alias, kind and source
+directory name. Match the alias to the manifest within that export. Each row describes one
+retained location, even when worker IDs repeat. Neither machine labels nor paths establish
+historical project identity. The exporter build describes the capture only. Consult the
+original metadata for recorded launch facts. A null `launch_id` means no verified metadata
+marker or generation was available. Never substitute an archive suffix or timestamp.
+`launch_phase` preserves a recorded worker phase when available. It describes the launch
+at the time of recording.
+
+- `lead` includes `session.json`, `lead.md` and `decisions.log`. Only a recorded
+  `ended_at` establishes an end. A newer lead leaves an unknown end unknown.
+- `worker` and `archive` include `meta.json`, `brief.md`, `status.log`, `report.md`,
+  `gates.json` and available `gate-<round>-<name>.log` files. The `report.md` inventory
+  key refers to the selected report. `report_source` gives the source name when resolved.
+  Ordinary capture requires a recorded UUID launch script and uses only
+  `<generation>/report.md`. Baseline capture selects
+  exactly one location from recorded metadata. A launch script beside the brief
+  selects the shared `report.md`. A script in the matching UUID directory selects
+  that directory's report. Other layouts are `unresolved` with a reason. A missing
+  selected report stays missing even if another exists. `archived_at` comes from
+  the archive name. Location, status and gate results do not establish acceptance.
+  `missing_gate_logs` counts absent configured logs for ledger rounds. It is zero for a
+  worker with no configured gates, even without a ledger. A null count means the
+  metadata or required ledger was unavailable or invalid, or the row describes a lead.
+
+Each file has a state and, when copied, a path relative to the bundle root. `missing`
+includes optional records never written. `invalid` flags undecodable metadata or ledgers,
+`mismatch` flags inconsistent ownership and `partial` flags empty briefs or reports and
+unterminated status or decision lines. Original bytes remain available. `included` means
+copied without those flags. Live writers may still have more to add. All other content,
+including unpublished archives, quarantine, panes, provider data, other caches, scripts,
+environment dumps and credential files, stays out. Exclusion categories describe
+filenames only. For example, `auth.json` and `credentials.json` count as
+`credentials` without inspecting their contents.
+
+The scan permits 100,000 registrations and state entries combined, 16 MiB per evidence
+file, 2 GiB of copied evidence and 256 MiB per generated JSON index. Baseline
+classification has a separate 2 GiB read budget with a 16 MiB limit per input
+(runner state, first transcript line or usage journal). Exceeding either classification
+limit records a `read_limit` gap and preserves the export. Niles reads the registry
+before filtering by name. An invalid registration can prevent selection. Once selected, projects stay fixed for this export.
+Export requires real directories under HOME, including `~/.niles`, `projects` and
+`state`. It rechecks evidence file and directory identity, change time and
+size before publication. This cannot freeze concurrent writers. Detected changes, unsafe
+links, read errors and exceeded mandatory limits stop export. Discard any directory lacking a
+manifest and retry with a new name.
+
+### Verify a manual transfer
+
+Save the original `manifest_sha256` value separately over a trusted channel. Copy the
+whole directory manually, preserving private permissions. Use independent files.
+Hardlinked copies such as `cp -al` fail verification. On the destination machine,
+supply the saved lowercase digest. Only the transferred bundle and Niles are needed.
+
+```sh
+niles verify-export "$HOME/niles-initial" --sha256 "$SAVED_MANIFEST_SHA256"
+```
+
+Verification checks the manifest digest before reading its paths, then checks the byte
+length and SHA-256 of every listed file, including the inventory and baseline caches.
+A missing or changed payload fails verification. Treat any unlisted files as unverified.
+A successful check does not establish completeness of the historical evidence, session
+liveness, ownership of legacy counts or acceptance of any work.

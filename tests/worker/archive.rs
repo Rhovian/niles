@@ -1,4 +1,6 @@
 use super::support::*;
+use std::os::unix::fs::MetadataExt;
+use std::process::Command;
 
 #[test]
 fn respawn_is_isolated_and_report_uses_the_latest_archive() {
@@ -14,7 +16,34 @@ fn respawn_is_isolated_and_report_uses_the_latest_archive() {
     let generation = json_field(&meta, "/generation").as_str().unwrap();
     assert!(first_brief.contains(&format!("generation: {generation}\n")));
     assert_eq!(json_field(&meta, "/phase"), "active");
-    atomic_write(worker_dir.join("report.md"), "first report\n").unwrap();
+    let first = Path::new(
+        first_brief
+            .lines()
+            .find_map(|line| line.strip_prefix("report_file: "))
+            .unwrap(),
+    );
+    atomic_write(first, "first report\n").unwrap();
+    let launch = Path::new(json_field(&meta, "/launch").as_str().unwrap());
+    let check_layout = |dir: &Path| {
+        let launch_dir = dir.join(generation);
+        for (owner, other, names) in [
+            (dir, launch_dir.as_path(), ["brief.md", "status.log"]),
+            (launch_dir.as_path(), dir, ["launch.sh", "report.md"]),
+        ] {
+            for name in names {
+                let path = owner.join(name);
+                assert!(!other.join(name).try_exists().unwrap(), "duplicate {name}");
+                let file = fs::symlink_metadata(&path).unwrap();
+                assert!(
+                    file.is_file() && file.nlink() == 1,
+                    "expected one regular file at {path:?}"
+                );
+            }
+        }
+    };
+    check_layout(&worker_dir);
+    let delayed = env.root.join("delayed.sh");
+    fs::copy(launch, &delayed).unwrap();
     let log = worker_dir.join("status.log");
     atomic_write(&log, "done: first\nclosed: exit\ngone: reported\n").unwrap();
     assert_success_contains("exit", &env.run(&["workers"]), r#""phase":"exited""#);
@@ -23,7 +52,8 @@ fn respawn_is_isolated_and_report_uses_the_latest_archive() {
     assert!(!worker_dir.exists());
 
     let archive_dir = latest_archive_dir(&env.root, "reviewer");
-    let archived = fs::read_to_string(archive_dir.join("report.md")).unwrap();
+    check_layout(&archive_dir);
+    let archived = fs::read_to_string(archive_dir.join(generation).join("report.md")).unwrap();
     assert_eq!(archived, "first report\n");
 
     // A backwards clock step must not make the previous report win.
@@ -33,19 +63,43 @@ fn respawn_is_isolated_and_report_uses_the_latest_archive() {
     fs::rename(&archive_dir, archive_dir.with_file_name(future)).unwrap();
     assert_command_success("respawn after close", &spawn());
 
-    let stale = env
-        .niles(&env.root, &["agent", "status", "failed", "late"])
-        .env("NILES_AGENT_DIR", &worker_dir)
-        .env("NILES_AGENT_GENERATION", generation)
+    assert!(atomic_write(first, "late").is_err());
+    let exit = Command::new("sh")
+        .arg(delayed)
+        .env("PATH", format!("{}:/bin", env.bin.display()))
         .output()
         .unwrap();
-    assert_failure_contains("stale reporter", &stale, "worker generation changed");
+    assert_failure_contains("delayed launcher", &exit, "stale worker launch");
+    assert!(fs::read(&log).unwrap().is_empty());
+    // Some editors recreate missing parents when writing a stale brief's report.
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    atomic_write(first, "late").unwrap();
+    let root_report = worker_dir.join("report.md");
+    atomic_write(&root_report, "wrong layout").unwrap();
+    assert_failure_contains(
+        "orphan report",
+        &env.run(&["report", "reviewer"]),
+        "no report found",
+    );
+    let mut stale = env.niles(&env.root, &["agent", "status", "failed", "late"]);
+    stale.env("NILES_AGENT_DIR", &worker_dir);
+    assert_failure_contains("unbound reporter", &stale.output().unwrap(), "generation");
+    stale.env("NILES_AGENT_GENERATION", generation);
+    assert_failure_contains(
+        "stale reporter",
+        &stale.output().unwrap(),
+        "worker generation changed",
+    );
     assert!(fs::read(log).unwrap().is_empty());
-    assert!(!worker_dir.join("report.md").exists());
+    assert_eq!(fs::read_to_string(root_report).unwrap(), "wrong layout");
     assert!(!worker_dir.join("final-pane.txt").exists());
     assert!(brief().contains("FIRST"));
     assert_ne!(brief(), first_brief);
-    atomic_write(worker_dir.join("report.md"), "second report\n").unwrap();
+    let done = env.niles(&env.root, &["agent", "status", "done", "second"]);
+    assert_command_success(
+        "current writer",
+        &launch::submit_report(done, &worker_dir, "second report\n"),
+    );
     assert_command_success("close second worker", &close());
     let report = env.run(&["report", "reviewer"]);
     assert_command_success("local archived report", &report);
@@ -59,7 +113,7 @@ fn respawn_is_isolated_and_report_uses_the_latest_archive() {
 fn worker_close_does_not_write_or_advertise_empty_final_pane() {
     let env = TestEnv::new("niles-worker-empty-pane-close");
 
-    let dir = write_worker(&env.root, "auth-fix", "niles:niles-auth-fix", None, b"");
+    let dir = launch::worker(&env.root, "auth-fix", "niles:niles-auth-fix", None, b"");
     let mut command = env.niles(&env.root, &["close", "auth-fix"]);
     command.env("TMUX_WINDOWS", "niles-auth-fix\t0");
     let root = state_dir(&env.root).join("worker/archive");

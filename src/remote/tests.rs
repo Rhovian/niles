@@ -2,7 +2,7 @@ use super::oidc::tests::{WEB_RESOURCE, authorization, authorization_until, web_a
 use super::*;
 use crate::store::atomic_write;
 use crate::telemetry::SessionLink;
-use crate::telemetry::transcript::TranscriptSource;
+use crate::telemetry::transcript::{Opening, TranscriptSource};
 use crate::test_support::{TempDir, json_field, only_mut, temp_dir};
 use crate::{mux, session::SessionMeta};
 use axum::body::{Body, BodyDataStream, to_bytes};
@@ -185,30 +185,30 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
         (
             "PUT",
             "/api/projects/project/session",
-            "",
+            "{}",
             StatusCode::FORBIDDEN,
         ),
         (
             "DELETE",
             "/api/projects/project/session",
-            "",
+            "{}",
             StatusCode::FORBIDDEN,
         ),
         (
             "DELETE",
-            "/api/projects/project/workers/worker",
+            "/api/projects/project/workers/worker/launches/00000000-0000-4000-8000-000000000000",
             "",
             StatusCode::FORBIDDEN,
         ),
         (
             "POST",
-            "/api/projects/project/workers/worker/permission",
+            "/api/projects/project/workers/worker/launches/00000000-0000-4000-8000-000000000000/permission",
             r#"{"instance":"first","answer":"Cancelled"}"#,
             StatusCode::FORBIDDEN,
         ),
         (
             "POST",
-            "/api/projects/project/workers/worker/message",
+            "/api/projects/project/workers/worker/launches/00000000-0000-4000-8000-000000000000/message",
             r#"{"text":"hello"}"#,
             StatusCode::FORBIDDEN,
         ),
@@ -243,7 +243,7 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
         ),
         (
             "alice",
-            "/api/projects/other/workers/worker/events",
+            "/api/projects/other/workers/worker/launches/00000000-0000-4000-8000-000000000000/events",
             StatusCode::FORBIDDEN,
         ),
         ("unknown", "/api/sessions", StatusCode::FORBIDDEN),
@@ -254,7 +254,7 @@ async fn all_routes_require_a_bearer_for_this_host_and_enforce_project_grants() 
 }
 
 #[tokio::test]
-async fn sessions_match_v1_and_resolve_only_enumerated_live_ids() {
+async fn sessions_match_v2_and_resolve_only_enumerated_live_ids() {
     let fixture = Fixture::new(0);
     let response = fixture.get("/api/sessions").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -268,7 +268,7 @@ async fn sessions_match_v1_and_resolve_only_enumerated_live_ids() {
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(
         json,
-        json!({"api_version":1,"sessions":[{"id":"project:session","project":"project",
+        json!({"api_version":2,"sessions":[{"id":"project:session","project":"project",
         "agent":{"family":"pi","model":"test-model","entry_skill":"solo"},"waiting":true,"worker_count":2}]})
     );
     for path in [
@@ -459,16 +459,19 @@ async fn mobile_sse_filters_snapshot_and_live_turns_before_delivery() {
 
 #[test]
 fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
-    let fixture = Fixture::new(1);
+    let fixture = Fixture::new(0);
+    let generation = uuid::Uuid::nil();
+    let brief = format!("# Niles worker brief\ngeneration: {generation}");
+    let opening = json!({"type":"message","message":{"role":"user","content":brief}});
+    fixture.append(&format!("{opening}\n"));
     let records = fixture.records.clone();
     let lookup: chat::Lookup = Arc::new(move || {
         Ok(records.lock().unwrap().first().map(|record| chat::Chat {
-            destination: chat::Destination::worker("project", "worker"),
+            destination: chat::Destination::worker("project", "worker", generation),
             transcript: TranscriptSource {
-                generation: None,
                 link: record.meta.session_link.clone(),
                 workspace: record.meta.workspace.clone(),
-                needle: record.meta.brief.clone(),
+                opening: Opening::Worker(Some(generation), record.meta.workspace.clone()),
                 created_at: record.meta.created_at,
             },
             target: None,
@@ -482,13 +485,12 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
     let (mut feed, snapshot) = feed::Feed::open(lookup().unwrap().unwrap()).unwrap();
     assert_eq!(
         json_field(&serde_json::to_value(snapshot).unwrap(), "/turns/0/id"),
-        "project/worker:0"
+        "project/worker/00000000-0000-0000-0000-000000000000:0"
     );
     assert!(feed.poll(&lookup).unwrap().unwrap().is_empty());
     let replacement = Fixture::new(1);
     *fixture.records.lock().unwrap() = replacement.records.lock().unwrap().clone();
-    let events = feed.poll(&lookup).unwrap().unwrap();
-    assert_eq!(events.len(), 1);
+    assert!(feed.poll(&lookup).unwrap().is_none());
     assert!(observer.read_new(&source()).unwrap().is_empty());
     fixture.records.lock().unwrap().clear();
     assert!(feed.poll(&lookup).unwrap().is_none());

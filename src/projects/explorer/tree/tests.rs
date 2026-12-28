@@ -4,6 +4,7 @@ use crate::projects::rows::{Row, State};
 use crate::projects::status::Segment;
 use crate::projects::windows::{SessionAgents, WindowKind};
 use crate::theme::State as ThemeState;
+use crate::worker::meta::Generation;
 
 const PANEL_LABELS: [&str; 8] = [
     "CONFIG",
@@ -56,17 +57,25 @@ fn with_panels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     labels.into_iter().chain(PANEL_LABELS).collect()
 }
 
-fn projects() -> Vec<Project> {
+fn worker(id: &str) -> PublishedWorker {
+    PublishedWorker {
+        id: id.into(),
+        generation: Generation::Legacy(DateTime::UNIX_EPOCH),
+        worker_dir: id.into(),
+    }
+}
+
+pub(in crate::projects::explorer) fn projects() -> Vec<Project> {
     let agents = SessionAgents {
         windows: vec![
             window("niles", WindowKind::Lead, "start"),
             window(
                 "parse",
-                WindowKind::Worker("parse".into(), "worker".parse().unwrap()),
+                WindowKind::Worker(worker("parse"), "worker".parse().unwrap()),
                 "parse",
             ),
         ],
-        lost: vec![("gone".into(), "worker".parse().unwrap())],
+        lost: vec![(worker("gone"), "worker".parse().unwrap())],
     };
     vec![
         project("api", State::Running, Some(agents)),
@@ -252,13 +261,13 @@ fn waiting_project_shows_warning_and_spinner() {
 fn exact_labels_with_two_folders_and_a_lost_reviewer() {
     let mut projects = projects();
     let agents = projects.first_mut().unwrap().agents.as_mut().unwrap();
-    let reviewer = WindowKind::Worker("review-parse".into(), "reviewer".parse().unwrap());
+    let reviewer = WindowKind::Worker(worker("review-parse"), "reviewer".parse().unwrap());
     agents
         .windows
         .push(window("review-parse", reviewer, "review-parse"));
     agents
         .lost
-        .push(("gone".into(), "reviewer".parse().unwrap()));
+        .push((worker("gone"), "reviewer".parse().unwrap()));
     agents.windows.first_mut().unwrap().segment.age = Some("3m".into());
     let web = SessionAgents {
         windows: Vec::new(),
@@ -294,7 +303,7 @@ fn exact_labels_with_two_folders_and_a_lost_reviewer() {
     let agents = refreshed.first_mut().unwrap().agents.as_mut().unwrap();
     agents
         .lost
-        .push(("gone".into(), "reviewer".parse().unwrap()));
+        .push((worker("gone"), "reviewer".parse().unwrap()));
     tree.replace(refreshed);
     assert!(
         tree.selected().map(Item::key) == Some(Key::Folder("api", &"reviewer".parse().unwrap()))
@@ -329,7 +338,7 @@ fn worker_rows_show_activity_and_right_aligned_tokens() {
     let project = tree.projects.first().unwrap();
     let mut worker = window(
         "parse",
-        WindowKind::Worker("parse".into(), "worker".parse().unwrap()),
+        WindowKind::Worker(worker("parse"), "worker".parse().unwrap()),
         "parse",
     );
     worker.segment.tokens = Some(12_000);

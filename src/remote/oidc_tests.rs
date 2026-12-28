@@ -4,7 +4,7 @@ use crate::remote::auth::Auth;
 use crate::remote::mcp::{ENDPOINT, LeadTools, METADATA, router};
 use crate::session;
 use crate::store::atomic_write;
-use crate::test_support::{home_dir, temp_dir, write_executable_script};
+use crate::test_support::{home_dir, set_json_field, temp_dir, write_executable_script};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -361,18 +361,18 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
     );
 
     let project = json!({"project": "mcp-project"});
-    let worker = json!({"project": "mcp-project", "worker_id": "worker"});
+    let worker =
+        json!({"project":"mcp-project","worker_id":"worker","generation":uuid::Uuid::nil()});
+    let mut message = worker.clone();
+    set_json_field(&mut message, "text", "hello".into());
     for (name, arguments) in [
         ("start_lead", project.clone()),
-        ("stop_lead", project.clone()),
+        ("stop_lead", json!({"project":"mcp-project","workers":{}})),
         (
             "message_lead",
-            json!({"project": "mcp-project", "text": "hello"}),
+            json!({"project":"mcp-project","text":"hello"}),
         ),
-        (
-            "message_worker",
-            json!({"project": "mcp-project", "worker_id": "worker", "text": "hello"}),
-        ),
+        ("message_worker", message),
         ("close_worker", worker.clone()),
     ] {
         assert_tool_error(

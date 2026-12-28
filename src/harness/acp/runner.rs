@@ -1,7 +1,8 @@
-use super::{Billing, Config, Control, DecisionResult, view::View};
+use super::{Billing, Config, Control, DecisionResult, SessionDir, view::View};
 use crate::agents::gateway;
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
 use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
+use crate::worker::{agent_status, meta::Generation};
 use crate::{agents, store, util, watch};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
@@ -11,6 +12,7 @@ use futures::{AsyncBufReadExt, StreamExt, future, io::BufReader};
 use sdk::schema::ProtocolVersion;
 use sdk::v1::{ConnectionTo, Responder, schema as acp};
 use std::collections::VecDeque;
+use std::fs;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -42,10 +44,19 @@ pub(crate) async fn run(
     prompt: String,
     nudges: Option<watch::Nudges>,
 ) -> Result<()> {
+    let session = SessionDir::open(dir)?;
+    if let Some(id) = agent_status::generation_from_env()? {
+        ensure!(
+            session.generation == Some(Generation::Launch(id)),
+            "ACP worker generation changed"
+        );
+    }
+    let launch = session.lock()?;
     let lock = store::open_lock_file(&dir.join("acp.lock"))?;
     lock.try_lock().context("ACP runner is already active")?;
     let mut config: Config = store::read_optional_json(&dir.join("acp.json"))?
         .context("missing ACP launch configuration")?;
+    drop(launch);
     let mut profile = agents::profile_for(&config.family)
         .and_then(|profile| profile.acp)
         .context("no qualified ACP adapter")?;
@@ -119,9 +130,10 @@ pub(crate) async fn run(
             },
             sdk::on_receive_request!(),
         );
+    let original = session.clone();
     let run = async move |connection: ConnectionTo<sdk::Agent>| {
         let mut runner = Runner {
-            view: View::open(dir, profile)?,
+            view: View::open(session, profile)?,
             connection,
             events: incoming,
             authenticated: !matches!(profile.auth, agents::AuthSource::Notification(_)),
@@ -130,7 +142,7 @@ pub(crate) async fn run(
             prompt: None,
             queue: VecDeque::new(),
         };
-        let result = runner.serve(dir, prompt, nudges).await;
+        let result = runner.serve(prompt, nudges).await;
         runner.view.flush_reply()?;
         let cleanup = runner.view.cancel_requests();
         result.and(cleanup).map_err(Into::into)
@@ -155,7 +167,7 @@ pub(crate) async fn run(
         },
     };
     if let Err(err) = &result {
-        View::open(dir, profile)?.failed(err.to_string())?;
+        View::open(original, profile)?.failed(err.to_string())?;
     }
     result.map_err(Into::into)
 }
@@ -209,12 +221,7 @@ impl Runner {
             }
         }
     }
-    async fn serve(
-        &mut self,
-        dir: &Utf8Path,
-        prompt: String,
-        mut nudges: Option<watch::Nudges>,
-    ) -> Result<()> {
+    async fn serve(&mut self, prompt: String, mut nudges: Option<watch::Nudges>) -> Result<()> {
         let init = self
             .until(
                 self.connection
@@ -253,13 +260,23 @@ impl Runner {
         })
         .await
         .context("adapter did not report authentication")??;
-        store::write_json(&dir.join("acp-state.json"), &self.view.state)?;
+        let launch = self.view.dir.lock()?;
+        store::write_json(&self.view.dir.path.join("acp-state.json"), &self.view.state)?;
         // Bind before persisting a conversation: a bad socket must not leave an
         // empty session which restart mistakes for an already submitted assignment.
-        let (listener, _socket) = socket::bind(dir)?;
+        let (listener, _socket) = socket::bind(&self.view.dir)?;
         let submitted = self.view.state.assignment_submitted;
+        if !submitted {
+            // A crash between journaling and submission leaves an earlier attempt.
+            let dir = &self.view.dir.path;
+            let transcript = dir.join("transcript.jsonl");
+            if transcript.try_exists()? {
+                let attempt = uuid::Uuid::new_v4();
+                fs::rename(transcript, dir.join(format!("interrupted-{attempt}.jsonl")))?;
+            }
+        }
+        drop(launch);
         // codex-acp 2.9.0 does not persist an unprompted thread (live retry probe).
-        // Only a submitted assignment has a conversation to resume.
         if submitted {
             self.load().await?;
         } else {

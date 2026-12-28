@@ -223,7 +223,8 @@ mod tests {
             agents
                 .windows
                 .iter()
-                .find_map(|window| window.kind.worker_id()),
+                .find_map(|window| window.kind.worker())
+                .map(|w| w.id.as_str()),
             Some("linked")
         );
         assert!(agents.lost.is_empty());

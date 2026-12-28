@@ -164,7 +164,7 @@ fn workspace_lock_symlinks_are_refused_and_old_cli_forms_are_rejected() {
         "job/checkin.lock",
     ] {
         let env = TestEnv::new("niles-workspace-symlink");
-        let worker = write_worker(&env.root, "job", "niles:niles-job", None, b"done: ready\n");
+        let worker = launch::worker(&env.root, "job", "niles:niles-job", None, b"done: ready\n");
         let outside = env.root.join("outside");
         atomic_write(&outside, "untouched").unwrap();
         symlink(&outside, state_dir(&env.root).join("worker").join(name)).unwrap();

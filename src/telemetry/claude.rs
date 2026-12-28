@@ -1,39 +1,19 @@
 use super::{StopReason, TokenCounts, Turn, TurnState, Usage, parse_lines};
 use crate::util::read_dir_utf8_paths;
 use anyhow::Result;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::iter;
 
-pub(super) fn read_claude(
-    home: &Utf8Path,
-    session_id: &str,
-) -> Result<Option<super::SessionRecord>> {
-    let Some((project, path)) = transcript_path(home, session_id)? else {
-        return Ok(None);
-    };
-    let main = super::read_transcript(&path)?;
-    let subagents = read_dir_utf8_paths(&project.join(session_id).join("subagents"))?
+pub(super) fn read_claude(path: &Utf8Path, main: &str) -> Result<Option<super::SessionRecord>> {
+    let subagents = read_dir_utf8_paths(&path.with_extension("").join("subagents"))?
         .into_iter()
         .filter(|path| path.extension() == Some("jsonl"))
         .map(|path| super::read_transcript(&path))
         .collect::<Result<Vec<_>>>()?;
-    Ok(claude_session(&main, &subagents))
-}
-
-pub(super) fn transcript_path(
-    home: &Utf8Path,
-    session_id: &str,
-) -> Result<Option<(Utf8PathBuf, Utf8PathBuf)>> {
-    for project in read_dir_utf8_paths(&home.join(".claude/projects"))? {
-        let path = project.join(format!("{session_id}.jsonl"));
-        if path.is_file() {
-            return Ok(Some((project, path)));
-        }
-    }
-    Ok(None)
+    Ok(claude_session(main, &subagents))
 }
 
 #[derive(Deserialize)]

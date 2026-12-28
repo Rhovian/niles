@@ -43,6 +43,7 @@ pub(super) fn report(
                 .collect();
             format!("provider refused ({tier}): {message}")
         }
+        Blocker::Transcript(error) => format!("session state unknown ({tier}): {error}"),
         Blocker::NoRecord => {
             format!(
                 "session state unknown ({tier}): session activity unavailable after one check-in interval"

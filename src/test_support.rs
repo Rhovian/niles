@@ -67,13 +67,15 @@ pub(crate) fn assert_err_contains<T: Debug>(result: anyhow::Result<T>, needle: &
     assert!(error.contains(needle), "expected {needle:?} in {error}");
 }
 
-pub(crate) fn replace_generation(dir: &Utf8Path, phase: &str) {
+pub(crate) fn replace_generation(dir: &Utf8Path, phase: &str) -> uuid::Uuid {
     let path = dir.join("meta.json");
     let mut meta: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     meta.insert("phase".into(), phase.into());
-    meta.insert("generation".into(), uuid::Uuid::new_v4().to_string().into());
+    let generation = uuid::Uuid::new_v4();
+    meta.insert("generation".into(), generation.to_string().into());
     store::write_json(&path, &meta).unwrap();
+    generation
 }
 
 pub(crate) fn write_worker_meta(
@@ -170,4 +172,4 @@ pub(crate) use assertions::*;
 #[cfg(feature = "remote")]
 mod json;
 #[cfg(feature = "remote")]
-pub(crate) use json::json_field;
+pub(crate) use json::{json_field, set_json_field};

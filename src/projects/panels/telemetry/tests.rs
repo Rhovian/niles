@@ -3,7 +3,8 @@ use super::collect::{Event, EventKind, Live, Project, Session, project};
 use super::*;
 use crate::agents::{ModelCatalogue, recorded_model, session_link};
 use crate::projects::registry::Entry;
-use crate::telemetry::{Usage, fixtures};
+use crate::store;
+use crate::telemetry::{SessionLink, Usage, fixtures, historical_buckets, transcript::Opening};
 use crate::test_support::telemetry::{archive, lead, pi_link, write};
 use crate::test_support::{self, temp_test_path};
 use crate::theme::{StyleKey, StyleRender};
@@ -62,9 +63,8 @@ const ACP_USAGE: &str =
 
 #[test]
 fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
-    use crate::test_support::{assert_err_contains, write_worker_meta};
+    use crate::test_support::write_worker_meta;
     use crate::worker::{usage::collect_snapshots, worker_snapshot};
-    use crate::{store, telemetry::SessionLink};
     use std::os::unix::fs::symlink;
     let workspace = temp_test_path("worker-reuse");
     let dir = store::workers_dir(&workspace).unwrap().join("impl");
@@ -75,9 +75,14 @@ fn reused_worker_directory_cannot_supply_an_earlier_snapshot() {
     // A dangling entry reproduces selecting a transcript just before close moves it.
     symlink("gone", pi.join("session.jsonl")).unwrap();
     let snapshot = || worker_snapshot(&workspace).unwrap();
-    assert_err_contains(
-        collect_snapshots(snapshot(), None, None).map(drop),
-        "session.jsonl",
+    let sessions = collect_snapshots(snapshot(), None, None).unwrap();
+    let error = test_support::only(&sessions)
+        .transcript_error
+        .as_deref()
+        .unwrap();
+    assert!(
+        error.contains("session.jsonl") && error.contains("os error"),
+        "{error}"
     );
     let mut old = snapshot();
     let acp = Some(SessionLink::Acp { dir: dir.clone() });
@@ -134,21 +139,37 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let since = utc("2026-10-01T12:00:00Z");
     let pi_total = fixtures::pi().total_tokens().unwrap();
 
-    let expected = |live, worker| {
+    let expected = |live, worker, older| {
         [
             (latest.file_name().unwrap(), "coordinator", live),
             ("impl", "worker", worker),
-            (superseded.file_name().unwrap(), "coordinator", pi_total),
+            (superseded.file_name().unwrap(), "coordinator", older),
         ]
     };
     let journal = closed.join("usage.jsonl");
     let collect = |since| project(&entry, false, since, &ModelCatalogue::fixture()).unwrap();
+    let duplicate = transcripts.join("lead1/other.jsonl");
+    write(&journal, ACP_USAGE);
+    assert_eq!(totals(&collect(since)), expected(pi_total, 0, 0));
+    let brief = format!("# Niles start session\nsession_dir: {superseded}\n");
+    let bound = test_support::telemetry::pi_transcript(&brief);
+    write(&transcripts.join("lead1/session.jsonl"), &bound);
+    write(&duplicate, &bound);
+    write(
+        &closed.join("acp-state.json"),
+        r#"{"session":"s","assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":"Running"}}"#,
+    );
+    write(
+        &closed.join("transcript.jsonl"),
+        "{\"role\":\"user\",\"binding\":{\"session\":\"s\"}}\n",
+    );
     write(&journal, "malformed\n");
-    assert_eq!(totals(&collect(since)), expected(pi_total, 0));
+    assert_eq!(totals(&collect(since)), expected(pi_total, 0, 0));
+    fs::remove_file(duplicate).unwrap();
     write(&journal, ACP_USAGE);
     let first = collect(since);
-    assert_eq!(totals(&first), expected(pi_total, 13));
-    let [lead, worker, _] = expected(pi_total, 13);
+    assert_eq!(totals(&first), expected(pi_total, 13, pi_total));
+    let [lead, worker, _] = expected(pi_total, 13, pi_total);
     assert_eq!(
         totals(&collect(utc("2026-10-01T14:00:00Z"))),
         [lead, worker]
@@ -178,13 +199,30 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
         (&latest, false),
         (&stale, false),
     ] {
-        assert_eq!(dir.join("usage.json").exists(), cached, "{dir}");
+        assert_eq!(dir.join("usage-v2.json").exists(), cached, "{dir}");
     }
 
+    // Unreadable pins must back off just like inactive misses.
+    let retry = stale.join("codex-retry.json");
+    let future = DateTime::<Utc>::MAX_UTC;
+    let expired = DateTime::<Utc>::MIN_UTC;
+    for (at, opening) in [
+        (future, Opening::Lead(stale.clone())),
+        (expired, Opening::Worker(None, stale.clone())),
+        (expired, Opening::Lead(stale.clone())),
+    ] {
+        write(&stale.join("codex-thread.json"), "{");
+        store::write_json(&retry, &at).unwrap();
+        historical_buckets(&stale, SessionLink::Codex, &entry.path, &opening, since).unwrap();
+        let next = store::read_optional_json::<DateTime<Utc>>(&retry)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next == at, at == future);
+    }
     fs::remove_file(journal).unwrap();
     fs::remove_dir_all(&transcripts).unwrap();
     let second = project(&entry, true, since, &ModelCatalogue::fixture()).unwrap();
-    assert_eq!(totals(&second), expected(0, 13));
+    assert_eq!(totals(&second), expected(0, 13, pi_total));
     let live = second.sessions.first().unwrap().live.as_ref().unwrap();
     assert_eq!(
         (live.prompt_tokens, live.context_window),
@@ -204,7 +242,7 @@ fn closed_sessions_are_read_once_and_the_latest_lead_never_cached() {
     let rendered = render::dashboard(&board, &Theme::parse(None).unwrap(), 80).unwrap();
     assert!(rendered.contains("pi model catalogue: fixture failure"));
     assert!(rendered.contains("TOKENS") && rendered.contains("BY MODEL"));
-    assert!(!latest.join("usage.json").exists());
+    assert!(!latest.join("usage-v2.json").exists());
     // Each turn fits; only the total across the two buckets overflows.
     let input = u64::MAX.checked_sub(130).unwrap();
     let overflow = fixtures::PI.replace("\"input\":20", &format!("\"input\":{input}"));

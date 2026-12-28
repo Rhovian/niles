@@ -20,7 +20,11 @@ fn by_id_commands_do_not_reach_worker_in_another_workspace() {
         .unwrap();
     assert_command_success("spawn scoped worker", &spawn);
     let worker_dir = state_dir(&workspace_b).join("worker/shared");
-    atomic_write(worker_dir.join("report.md"), "workspace B report\n").unwrap();
+    let command = env.niles(&workspace_b, &["agent", "status", "done", "ready"]);
+    assert_command_success(
+        "submit",
+        &launch::submit_report(command, &worker_dir, "workspace B report\n"),
+    );
     let status = worker_dir.join("status.log");
 
     let run = |workspace: &Path, args: &[&str]| env.niles(workspace, args).output().unwrap();

@@ -143,6 +143,13 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
     let via = gateway::models(r#"{"data":[{"id":"sonnet"}]}"#);
     let original = format!("claude:sonnet: {{via: {via}, key_env: NILES_TEST_KEY}}");
     let (env, dir) = fixture("headless-contract", "claude", Some(&original));
+    let stale = env
+        .niles(&env.root, &["acp", dir.to_str().unwrap(), "late"])
+        .env("NILES_AGENT_GENERATION", uuid::Uuid::new_v4().to_string())
+        .output()
+        .unwrap();
+    assert_failure_contains("stale runner", &stale, "ACP worker generation changed");
+    assert!(!dir.join("acp.lock").exists());
     refused_send_preserves_wakes(&env, &dir);
     let socket_dir = PathBuf::from(format!(
         "/tmp/niles-acp-{}",
@@ -173,6 +180,7 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         *state.get_mut("assignment_submitted").unwrap() = json!(false);
     });
 
+    atomic_write(dir.join("transcript.jsonl"), concat!(r#"{"role":"user","binding":{"session":"conversation-533"},"content":{"type":"text","text":"interrupted"}}"#, "\n")).unwrap();
     let mut child = Running::spawn(
         env.niles(&env.root, &["acp", dir.to_str().unwrap(), "approval"])
             .env("NILES_TEST_KEY", "first")

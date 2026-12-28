@@ -131,7 +131,7 @@ fn assert_entry_setup(entry: &str) {
         }),
     );
     let worker_dir = state_dir(&env.root).join("worker/selected");
-    let launch = fs::read_to_string(worker_dir.join("launch.sh")).unwrap();
+    let launch = fs::read_to_string(launch::script(&worker_dir)).unwrap();
     assert!(launch.contains("SETUP GUIDE BODY"));
     assert!(!launch.contains("NILES_SETUP="));
     let session = fs::read_dir(state_dir(&env.root).join("sessions"))

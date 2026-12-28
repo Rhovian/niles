@@ -6,7 +6,7 @@ use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::harness::acp;
 use crate::projects::{navigation::PushSessions, status::ForegroundSession};
 use crate::telemetry::SessionLink;
-use crate::telemetry::transcript::{TextRole, TranscriptSource};
+use crate::telemetry::transcript::{TextRole, TranscriptIssue, TranscriptSource};
 use crate::util;
 use anyhow::Result;
 use axum::extract::State;
@@ -16,9 +16,9 @@ use axum::{Extension, Json};
 use isahc::HttpClient;
 use isahc::config::{Configurable, RedirectPolicy};
 use std::collections::{HashMap, HashSet};
-use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use std::{io, mem};
 use tokio::time::{self, MissedTickBehavior};
 use web_push::{IsahcWebPushClient, WebPushClient, WebPushError};
 
@@ -189,6 +189,11 @@ impl Tracker {
                         });
                     }
                 }
+                // Launch evidence can recover. Retry discovery with a fresh baseline.
+                Err(error) if error.is::<TranscriptIssue>() || error.is::<io::Error>() => {
+                    observed.follower = Ok(Follower::default());
+                    observed.pending.clear();
+                }
                 Err(error) => {
                     // Invalid transcript state stops this session's observation, as SSE does.
                     observed.follower = Err(error);
@@ -233,18 +238,21 @@ pub(super) fn poll(
         .iter()
         .filter_map(|lead| match &lead.meta.session_link {
             Some(SessionLink::Acp { dir }) => {
-                Some((Destination::from(&Session::from_record(lead)), dir))
+                Some((Destination::from(&Session::from_record(lead)), dir, None))
             }
             _ => None,
         });
-    let workers = sessions
-        .workers
-        .iter()
-        .map(|w| (Destination::worker(&w.project, &w.id), &w.dir));
+    let workers = sessions.workers.iter().map(|w| {
+        (
+            Destination::worker(&w.project, &w.id, w.generation),
+            &w.dir,
+            Some(w.generation),
+        )
+    });
     let mut current = HashMap::new();
-    for (session, dir) in leads.chain(workers) {
+    for (session, dir, generation) in leads.chain(workers) {
         let seen = previous.entry(session.id.clone()).or_default();
-        let requests = acp::permissions(dir);
+        let requests = acp::permissions(dir, generation);
         diagnostics::observe_result(
             Operation::PushPermissions,
             Context::session_only(&session.id),

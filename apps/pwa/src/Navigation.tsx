@@ -1,4 +1,4 @@
-import { type Project, isReadableWorker, stopProject, closeWorker } from './api';
+import { type Project, type Worker, isReadableWorker, stopProject, closeWorker } from './api';
 import { useState } from 'preact/hooks';
 
 const stateGlyphs = { working: '●', starting: '◌', idle: '○', waiting: '⚠', live: '●' } as const;
@@ -7,7 +7,7 @@ function StateIcon({ state = 'live', id }: { state?: keyof typeof stateGlyphs; i
 }
 const liveStates = new Set<Project['state']>(['running', 'starting', 'waiting']);
 export function Navigation({ projects, selected, selectedCandidate, openProject, openCandidate, openWorker, refresh, opening, prefix = '' }: {
-  prefix?: string; projects: Project[]; selected?: string; selectedCandidate?: { project: string; id: string }; openProject: (project: Project) => void; openCandidate: (project: Project, candidate: NonNullable<Project['session_candidates']>[number]) => void; openWorker: (project: Project, id: string, candidate?: string) => void; refresh: () => void;
+  prefix?: string; projects: Project[]; selected?: string; selectedCandidate?: { project: string; id: string }; openProject: (project: Project) => void; openCandidate: (project: Project, candidate: NonNullable<Project['session_candidates']>[number]) => void; openWorker: (project: Project, worker: Worker, candidate?: string) => void; refresh: () => void;
   opening?: { project?: string; hasLead: (project: Project) => boolean };
 }) {
   const [expanded, setExpanded] = useState<string>();
@@ -24,6 +24,7 @@ export function Navigation({ projects, selected, selectedCandidate, openProject,
     {error && <p class="banner" role="alert">{error}</p>}
     {projects.map(project => {
     const candidate = selectedCandidate && selectedCandidate.project === project.name ? selectedCandidate.id : project.session_target;
+    const canStop = !pending && project.workers.every(isReadableWorker);
     const workerBlocked = Boolean(project.session_candidates?.length && !candidate);
     return <section key={project.name}>
       <button aria-label={project.name}
@@ -39,32 +40,32 @@ export function Navigation({ projects, selected, selectedCandidate, openProject,
         {!liveStates.has(project.state) && <p class="badge">{project.target_unavailable ? 'unavailable' : project.state}</p>}
         {project.session_candidates?.length ? project.session_candidates.map(candidate => <div key={candidate.id}>
           <button onClick={() => openCandidate(project, candidate)}>Open {candidate.label}</button>
-          <button disabled={pending} onClick={() => {
-            if (window.confirm(`Stop ${project.name} on ${candidate.label}?`)) void act(() => stopProject(project.name, prefix, candidate.id));
+          <button disabled={!canStop} onClick={() => {
+            if (window.confirm(`Stop ${project.name} on ${candidate.label}?`)) void act(() => stopProject(project, prefix, candidate.id));
           }}>Stop {candidate.label}</button>
         </div>) : <button disabled={pending || Boolean(opening && !opening.hasLead(project))} onClick={() => openProject(project)}>Open {project.name} lead chat</button>}
-        {liveStates.has(project.state) && <button disabled={pending || opening?.project === project.name} onClick={() => {
-          if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project.name, prefix, project.session_target));
+        {liveStates.has(project.state) && <button disabled={!canStop || opening?.project === project.name} onClick={() => {
+          if (window.confirm(`Stop ${project.name}?`)) void act(() => stopProject(project, prefix, project.session_target));
         }}>Stop {project.name}</button>}
-        {project.workers.map(worker => 'error' in worker && <p key={worker.id} role="alert">{worker.id}: {worker.error}</p>)}
+        {project.workers.map(worker => 'error' in worker && <p key={worker.id} role="alert">{worker.id}: {worker.error}. Check locally before stopping the project.</p>)}
         {[...new Set(project.workers.filter(isReadableWorker).map(worker => worker.skill))].sort().map(skill => {
           const workers = project.workers.filter(isReadableWorker).filter(worker => worker.skill === skill);
           return workers.length > 0 && <details key={skill} open>
             <summary>{skill}</summary><ul class="workers">{workers.map(worker => {
-              const workerExpanded = expandedWorker === worker.id;
-              const panelId = `worker-${encodeURIComponent(JSON.stringify([prefix, project.name, worker.id]))}`;
-              return <li key={worker.id}>
+              const panelId = `worker-${encodeURIComponent(JSON.stringify([prefix, project.name, worker.id, worker.generation, candidate]))}`;
+              const workerExpanded = expandedWorker === panelId;
+              return <li key={panelId}>
                 <button class="session" aria-label={worker.id} aria-describedby={`${panelId}-skill${!worker.lost && worker.state ? ` ${panelId}-state` : ''}`}
                   aria-expanded={workerExpanded} aria-controls={panelId}
-                  onClick={() => setExpandedWorker(workerExpanded ? undefined : worker.id)}>
+                  onClick={() => setExpandedWorker(workerExpanded ? undefined : panelId)}>
                   <span aria-hidden="true">{workerExpanded ? '▾' : '▸'}</span>{worker.id}
                   <span class="badge" id={`${panelId}-skill`}>{skill}{worker.lost ? ' · Lost' : ''}</span>
                   {!worker.lost && worker.state && <StateIcon id={`${panelId}-state`} state={worker.state} />}
                 </button>
                 {workerExpanded && <div class="worker-actions" id={panelId}>
-                  <button disabled={workerBlocked} onClick={() => openWorker(project, worker.id, candidate)}>Open {worker.id} chat</button>
+                  <button disabled={workerBlocked} onClick={() => openWorker(project, worker, candidate)}>Open {worker.id} chat</button>
                   <button disabled={pending || workerBlocked} onClick={() => {
-                    if (window.confirm(`Close ${worker.id}?`)) void act(() => closeWorker(project.name, worker.id, prefix, candidate));
+                    if (window.confirm(`Close ${worker.id}?`)) void act(() => closeWorker(project.name, worker, prefix, candidate));
                   }}>Close {worker.id}</button>
                 </div>}
               </li>;

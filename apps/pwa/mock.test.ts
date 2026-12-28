@@ -20,10 +20,10 @@ it('serves the mock JSON/SSE contract and keeps script execution external', asyn
     expect(manifest.headers.get('cache-control')).toBe('no-store');
     const list = await fetch(`${base}api/sessions`);
     expect(list.headers.get('cache-control')).toBe('no-store');
-    expect(await list.json()).toMatchObject({ api_version: 1, sessions: [{ agent: { entry_skill: 'lead' } }, { agent: { entry_skill: 'solo' } }] });
+    expect(await list.json()).toMatchObject({ api_version: 2, sessions: [{ agent: { entry_skill: 'lead' } }, { agent: { entry_skill: 'solo' } }] });
     const projects = await fetch(`${base}api/projects`);
     expect(projects.headers.get('cache-control')).toBe('no-store');
-    expect(await projects.json()).toMatchObject({ api_version: 1, projects: [{ name: 'niles', state: 'waiting', workers: [{ skill: 'worker', lost: false }, { skill: 'reviewer', lost: true }] }, { name: 'notes' }, { name: 'offline', state: 'not running' }] });
+    expect(await projects.json()).toMatchObject({ api_version: 2, projects: [{ name: 'niles', state: 'waiting', workers: [{ skill: 'worker', lost: false }, { skill: 'reviewer', lost: true }] }, { name: 'notes' }, { name: 'offline', state: 'not running' }] });
     const events = await fetch(`${base}api/sessions/solo/events`, { signal: controller.signal });
     expect(events.headers.get('content-type')).toBe('text/event-stream');
     const reader = events.body!.getReader();

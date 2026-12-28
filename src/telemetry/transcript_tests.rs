@@ -1,7 +1,7 @@
-use super::super::{claude, codex, pi};
+use super::super::{Blocker, ResolvedSession, claude, codex, fixtures, pi};
 use super::*;
-use crate::store::atomic_write;
 use crate::test_support::{self, array, only};
+use crate::{store::atomic_write, watch::Checkin};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -191,23 +191,56 @@ fn jsonl_cursor_waits_for_complete_utf8_records_and_does_not_replay() {
 }
 
 #[test]
-fn opening_readers_uses_latest_pi_and_only_main_claude_file() {
+fn opening_readers_require_unique_provider_identity() {
     let home = test_support::temp_dir("transcript-open");
     let session_dir = home.join("pi");
     fs::create_dir_all(&session_dir).unwrap();
-    atomic_write(session_dir.join("001.jsonl"), "bad\n").unwrap();
-    atomic_write(
-        session_dir.join("002.jsonl"),
-        lines(&[json!({"type":"message","timestamp":null,
-        "message":{"role":"user","content":"Hi"}})]),
-    )
-    .unwrap();
-    let needle = Opening::Path(&home);
-    let mut pi =
-        TranscriptReader::open(&SessionLink::Pi { session_dir }, &home, needle, Utc::now())
-            .unwrap()
-            .unwrap();
-    assert_eq!(pi.read().unwrap().len(), 1);
+    let id = uuid::Uuid::new_v4();
+    let needle = &Opening::Worker(Some(id), home.to_owned());
+    let path = session_dir.join("001.jsonl");
+    let extra = session_dir.join("002.jsonl");
+    let link = SessionLink::Pi { session_dir };
+    let resolve = |opening: &Opening| TranscriptReader::open(&link, &home, opening, Utc::now());
+    let open = || resolve(needle);
+    let pi_turn = |content: &str| {
+        lines(&[json!({"type":"message","message":{"role":"user","content":content}})])
+    };
+    let worker = pi_turn(&format!("# Niles worker brief\ngeneration: {id}"));
+    let dir = home.as_str();
+    let lead = pi_turn(&format!("# Niles start session\nsession_dir: {dir}\n"));
+    atomic_write(&extra, fixtures::PI).unwrap();
+    let open_lead = || resolve(&Opening::Lead(home.to_owned())).unwrap().unwrap();
+    test_support::assert_err_contains(open_lead().historical_usage(&home), "ambiguous");
+    atomic_write(&extra, &lead).unwrap();
+    assert!(open().unwrap().is_none());
+    atomic_write(&path, &worker).unwrap();
+    let pi = open().unwrap().unwrap();
+    File::create(&path)
+        .unwrap()
+        .write_all(lead.repeat(4).as_bytes())
+        .unwrap();
+    assert!(pi.capture(|_, _| Ok(())).is_err());
+
+    let fork = json!({"type":"session","parentSession":"original"});
+    atomic_write(&path, format!("{fork}\n{lead}")).unwrap();
+    assert_eq!(open_lead().path, extra);
+    atomic_write(&path, &worker).unwrap();
+    atomic_write(&extra, worker).unwrap();
+    assert!(open().is_err());
+    let link = SessionLink::Acp {
+        dir: home.join("live"),
+    }
+    .archived(&home);
+    atomic_write(home.join("acp-state.json"), r#"{"session":"one","assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":"Running"}}"#).unwrap();
+    let open = || TranscriptReader::open(&link, &home, needle, Utc::now());
+    for (session, generation, expected) in [
+        ("two", id, false),
+        ("one", uuid::Uuid::nil(), false),
+        ("one", id, true),
+    ] {
+        atomic_write(home.join("transcript.jsonl"), lines(&[json!({"role":"user","binding":{ "session":session, "generation":generation },"content":{"type":"text","text":"go"}})])).unwrap();
+        assert_eq!(open().unwrap().is_some(), expected);
+    }
     let task = "Build".repeat(2400);
     let brief = format!("brief\n## Task\n\n{task}");
     let project = home.join(".claude/projects/test");
@@ -241,14 +274,21 @@ fn opening_readers_uses_latest_pi_and_only_main_claude_file() {
     let link = SessionLink::Claude {
         session_id: "session".into(),
     };
+    let duplicate = home.join(".claude/projects/second");
+    fs::create_dir(&duplicate).unwrap();
+    atomic_write(duplicate.join("session.jsonl"), "{}\n").unwrap();
+    let claude = || TranscriptReader::open_in(&home, &link, &home, needle, Utc::now());
+    assert!(claude().is_err());
+    fs::remove_dir_all(duplicate).unwrap();
+    let main = project.join("session.jsonl");
+    let body = fs::read_to_string(&main).unwrap();
+    atomic_write(&main, body.replacen('{', r#"{"sessionId":"foreign","#, 1)).unwrap();
+    test_support::assert_err_contains(claude().map(drop), "source transcript changed");
+    atomic_write(&main, body).unwrap();
+    let reader = || claude().unwrap().unwrap();
     let history = |capacity| {
-        TranscriptReader::open_in(&home, &link, &home, needle, Utc::now())
-            .unwrap()
-            .unwrap()
-            .handoff("old", "claude", &brief)
-            .unwrap()
-            .render(capacity)
-            .unwrap()
+        let quoted = reader().handoff("old", "claude", &brief).unwrap();
+        quoted.render(capacity).unwrap()
     };
     assert!(history(1024).ends_with("L12 command completed \"lint\"\n\n"));
     assert!(history(16000).ends_with(&format!(
@@ -259,16 +299,15 @@ fn opening_readers_uses_latest_pi_and_only_main_claude_file() {
 #[test]
 fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     let home = test_support::temp_dir("codex-compressed");
-    let created_at = Utc::now();
-    let local = created_at.with_timezone(&chrono::Local);
-    let dir = home.join(format!(".codex/sessions/{}", local.format("%Y/%m/%d")));
+    let created_at = "2026-10-28T05:59:00Z".parse().unwrap();
+    // Two distinct rollouts share the same folded wall clock, days after launch.
+    let dir = home.join(".codex/sessions/2026/11/01");
     fs::create_dir_all(&dir).unwrap();
-    let stamp = local.format("%Y-%m-%dT%H-%M-%S");
-    let rollout = |id: &str| dir.join(format!("rollout-{stamp}-{id}.jsonl"));
+    let rollout = |id: &str| dir.join(format!("rollout-2026-11-01T01-30-00-{id}.jsonl"));
     let plain = rollout("x");
     let compressed = plain.with_extension("jsonl.zst");
     let brief = concat!(
-        "# Niles worker brief /w/report.md\ngeneration: current\n\n## Handoff from Lead (pi)\n",
+        "# Niles worker brief /w/report.md\ngeneration: 00000000-0000-0000-0000-000000000000\n\n## Handoff from Lead (pi)\n",
         "L6 request \"Test\"\nL8 command failed \"make\"\n\n## Task\n\nContinue\ngeneration: example"
     );
     let body = lines(&[
@@ -294,39 +333,45 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     let encode = |bytes: &[u8]| stream::encode_all(bytes, 0).unwrap();
     let mut frames = encode(head);
     frames.extend(encode(tail));
-    let (workspace, needle) = (Utf8Path::new("/w"), Utf8Path::new("/w/report.md"));
-    let read = |path| codex::read_codex_source(&home, workspace, Opening::Path(path), created_at);
+    let workspace = Utf8Path::new("/w");
+    let worker = |id| Opening::Worker(id, home.to_owned());
+    let current = &worker(Some(uuid::Uuid::nil()));
+    let link = &SessionLink::Codex;
+    let resolve =
+        |opening: &Opening| TranscriptReader::open_in(&home, link, workspace, opening, created_at);
+    let open = || resolve(current).unwrap().unwrap();
     atomic_write(plain.with_extension("jsonl.tmp"), &body).unwrap();
     atomic_write(&plain, "bad\n").unwrap();
-    assert!(read(needle).unwrap().is_none());
+    assert!(resolve(current).unwrap().is_none());
     fs::remove_file(&plain).unwrap();
+    atomic_write(rollout("corrupt").with_extension("jsonl.zst"), "bad").unwrap();
+    test_support::assert_err_contains(resolve(current).map(drop), "corrupt.jsonl.zst");
     let prefix = body.split_inclusive('\n').take(12).collect::<String>();
     atomic_write(&compressed, encode(prefix.as_bytes())).unwrap();
+    let west = "2026-11-02T00:05:00Z".parse().unwrap();
+    assert!(codex::rollouts(&home, west).unwrap().contains(&compressed));
     let stale = rollout("a");
-    let previous = body.replace("generation: current", "generation: previous");
+    let generation = format!("generation: {}", uuid::Uuid::nil());
+    let previous = body.replace(&generation, "generation: previous");
     let earlier = stale.with_extension("jsonl.zst");
     atomic_write(&earlier, encode(previous.as_bytes())).unwrap();
-    let current = Opening::Brief(brief);
-    let open = || {
-        TranscriptReader::open_in(&home, &SessionLink::Codex, workspace, current, created_at)
-            .unwrap()
-            .unwrap()
-    };
     let project = |reader: TranscriptReader| {
         let history = reader.handoff("old", "codex", brief).unwrap();
         history.render(16000).unwrap()
     };
-    let select = |path: &Utf8Path| TranscriptReader::open_codex(path, workspace, current);
-    let first = codex::find_rollout(&home, created_at, |path| {
-        if path == earlier {
-            atomic_write(&stale, &previous)?;
-            fs::remove_file(path)?;
-        }
-        select(path)
-    });
-    let cold = project(first.unwrap().unwrap());
+    let select = |path: &Utf8Path| {
+        TranscriptReader::candidate(path, &SessionLink::Codex, workspace, current)
+    };
+    let cold = project(open());
+    atomic_write(&stale, &previous).unwrap();
+    fs::remove_file(&earlier).unwrap();
+    assert!(select(&earlier).unwrap().is_none());
     assert!(cold.contains(&format!("{compressed:?}")));
     assert!(cold.ends_with("L12 command completed \"docs\"\n\n"));
+    atomic_write(&stale, &body).unwrap();
+    assert!(resolve(current).is_err(), "two matching launches");
+    fs::remove_file(&stale).unwrap();
+    assert!(resolve(&worker(None)).unwrap().is_none());
     let both = open();
     let selected = open();
     let foreign = open();
@@ -334,7 +379,7 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     let materialized = project(both);
     fs::remove_file(&compressed).unwrap();
     assert!(
-        cold.contains(&format!("{plain:?} with opening \"generation: current\"")),
+        cold.contains(&format!("{plain:?} with opening {generation:?}")),
         "{cold}"
     );
     let history = project(selected);
@@ -356,15 +401,26 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
         history.contains(&format!("Full transcript by line: {plain:?}\n")),
         "{history}"
     );
+    let live = open();
+    let handoff = open();
+    let mut follower = open();
+    util::append_line(&plain,r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"new"}]}}"#).unwrap();
+    assert!(live.session(workspace).unwrap().is_some());
+    assert!(project(handoff).contains("assistant \"new\""));
     let replaced = open();
-    atomic_write(&plain, previous).unwrap();
+    let copy = open().capture(|path, _| atomic_write(path, previous));
+    assert!(copy.is_err());
+    let turns = follower.read().unwrap();
+    assert!(matches!(&turns.last().unwrap().content,TextBlock::Text{text} if text=="new"));
     for stale_reader in [foreign, replaced] {
         assert!(stale_reader.handoff("old", "codex", brief).is_err());
     }
     fs::remove_file(&plain).unwrap();
-    let other = body.replace("report.md", "other.md");
+    let foreign_body =
+        |id: uuid::Uuid| body.replace(&uuid::Uuid::nil().to_string(), &id.to_string());
+    let other = foreign_body(uuid::Uuid::max());
     atomic_write(&stale, [other.as_bytes(), b"\xff\n"].concat()).unwrap();
-    let mut unrelated = encode(body.replace("report.md", "broken.md").as_bytes());
+    let mut unrelated = encode(foreign_body(uuid::Uuid::from_u128(1)).as_bytes());
     unrelated.extend(encode(b"{}\n"));
     unrelated.pop();
     atomic_write(rollout("b").with_extension("jsonl.zst"), unrelated).unwrap();
@@ -374,16 +430,14 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
             atomic_write(&plain, [body.as_bytes(), b"{\"text\":\"\xc3"].concat()).unwrap();
             atomic_write(&compressed, "corrupt stale duplicate").unwrap();
         }
-        let (path, parsed) = read(needle).unwrap().unwrap();
-        assert_eq!(&path, expected);
-        assert_eq!(parsed.len(), body.lines().count());
-        let usage = codex::codex_usage(&parsed).unwrap().unwrap();
-        assert_eq!(usage.output_tokens, 2);
+        let mut reader = open();
+        assert_eq!(&reader.path, expected);
+        let record = open().session(workspace).unwrap().unwrap();
+        assert_eq!(record.usage.unwrap().output_tokens, 2);
         assert!(matches!(
-            codex::codex_activity(&parsed).unwrap().state,
+            record.turn.unwrap().state,
             super::super::TurnState::Idle(super::super::StopReason::EndTurn)
         ));
-        let mut reader = open();
         let turns = reader.read().unwrap();
         let [_, tool, _, _, _, _, _] = array(&turns);
         assert_eq!(
@@ -396,40 +450,51 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
         assert!(!matches!(reader.file, TranscriptFile::Cold(Some(_))));
         assert!(reader.read().unwrap().is_empty());
     }
-    for malformed in ["/w/other.md", "/w/broken.md"] {
-        assert!(read(Utf8Path::new(malformed)).is_err());
+    for id in [uuid::Uuid::max(), uuid::Uuid::from_u128(1)] {
+        let reader = resolve(&worker(Some(id))).unwrap().unwrap();
+        assert!(reader.session(workspace).is_err());
     }
-    atomic_write(
-        &plain,
-        body.replace(
-            "\"input_tokens\":1",
-            &format!("\"input_tokens\":{}", u64::MAX),
-        ),
-    )
-    .unwrap();
-    assert!(
-        codex::read_codex(&home, workspace, Opening::Path(needle), created_at)
-            .unwrap()
-            .is_none()
-    );
+    let overflow = format!("\"input_tokens\":{}", u64::MAX);
+    atomic_write(&plain, body.replace("\"input_tokens\":1", &overflow)).unwrap();
+    assert!(open().session(workspace).unwrap().is_none());
+    fs::remove_file(rollout("corrupt").with_extension("jsonl.zst")).unwrap();
     atomic_write(&plain, other).unwrap();
     atomic_write(&compressed, frames).unwrap();
-    assert!(read(needle).unwrap().is_none());
-}
-
-#[test]
-fn compressed_transcript_errors_include_the_path() {
-    let dir = test_support::temp_dir("compressed-transcript-errors");
-    let path = dir.join("rollout.jsonl.zst");
-    let mut valid = stream::encode_all(b"{}\n".as_slice(), 0).unwrap();
-    valid.pop();
-    for bytes in [
-        b"not zstd".to_vec(),
-        valid,
-        stream::encode_all(b"\xff\n".as_slice(), 0).unwrap(),
-    ] {
-        atomic_write(&path, bytes).unwrap();
-        let error = super::super::read_transcript(&path).unwrap_err();
-        assert!(error.to_string().contains(path.as_str()));
-    }
+    assert!(resolve(current).unwrap().is_none());
+    let thread = |id| {
+        let id = uuid::Uuid::from_u128(id);
+        body.replace(r#""cwd""#, &format!(r#""id":"{id}","cwd""#))
+    };
+    atomic_write(&plain, thread(11)).unwrap();
+    let launch = |generation| {
+        let meta = json!({
+            "id":"impl","skill":"worker","agent":"codex","created_at":created_at,
+            "project":workspace,"window":"demo:impl","brief":home.join("brief.md"),
+            "launch":home.join("launch.sh"),"generation":generation,"phase":"active",
+        });
+        store::write_json(&home.join("meta.json"), &meta).unwrap();
+    };
+    launch(uuid::Uuid::max());
+    assert!(resolve(current).is_err());
+    assert!(!codex::Pin::location(current, &home).unwrap().exists());
+    launch(uuid::Uuid::nil());
+    let busy = Checkin::lock(&home).unwrap();
+    assert_eq!(open().path, plain);
+    assert!(!codex::Pin::location(current, &home).unwrap().exists());
+    drop(busy);
+    assert_eq!(open().path, plain);
+    atomic_write(&stale, thread(12)).unwrap();
+    assert_eq!(open().path, plain);
+    atomic_write(&plain, thread(13)).unwrap();
+    let failure = ResolvedSession::transcript_failure(resolve(current).map(drop).unwrap_err());
+    assert_eq!(
+        failure.blocker.unwrap(),
+        Some(Blocker::Transcript(TranscriptIssue::Changed))
+    );
+    fs::remove_file(&plain).unwrap();
+    fs::remove_file(&compressed).unwrap();
+    test_support::assert_err_contains(
+        resolve(current).map(drop),
+        "pinned Codex transcript missing",
+    );
 }

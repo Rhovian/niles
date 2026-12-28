@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { apiFetch } from './auth';
 
-export const API_VERSION = 1;
+export const API_VERSION = 2;
 export const sessionSchema = z.object({
   id: z.string().min(1), project: z.string(),
   agent: z.object({ family: z.string(), model: z.string().optional(), entry_skill: z.string() }),
@@ -15,10 +15,11 @@ export const projectSchema = z.object({
   session_target: z.string().optional(),
   session_candidates: z.array(z.object({ id: z.string(), label: z.string() })).optional(),
   name: z.string().min(1), lead_state: z.enum(['working', 'starting', 'waiting']).optional(), state: z.enum(['missing', 'not running', 'running', 'starting', 'waiting']),
-  workers: z.array(z.union([z.object({ id: z.string().min(1), error: z.string() }), z.object({ model: z.string().optional(), id: z.string().min(1), skill: z.string().regex(/^[A-Za-z0-9_-]+$/), lost: z.boolean(), state: z.enum(['idle', 'working', 'starting']).optional() })])),
+  workers: z.array(z.union([z.object({ id: z.string().min(1), error: z.string() }), z.object({ generation: z.uuid(), model: z.string().optional(), id: z.string().min(1), skill: z.string().regex(/^[A-Za-z0-9_-]+$/), lost: z.boolean(), state: z.enum(['idle', 'working', 'starting']).optional() })])),
 });
 export const isReadableWorker = (worker: Project['workers'][number]) => 'skill' in worker;
 export type Project = z.infer<typeof projectSchema>;
+export type Worker = Extract<Project['workers'][number], { generation: string }>;
 const projectsSchema = z.object({ api_version: z.number().int(), projects: z.array(projectSchema) });
 export async function projects(signal?: AbortSignal, prefix = '') {
   const result = await getJson(`${prefix}/api/projects`, projectsSchema, signal);
@@ -77,7 +78,7 @@ async function post(path: string, body: unknown) {
   const response = await apiFetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  if (response.status !== 200) throw new ApiError(response.status);
+  if (response.status !== 200) throw new ApiError(response.status, response.status === 409 ? await response.text() || undefined : undefined);
 }
 export function upsertTurn(turns: Turn[], incoming: Turn): Turn[] {
   const index = turns.findIndex(turn => turn.id === incoming.id);
@@ -91,10 +92,10 @@ export function connectionError(cause: unknown): string {
 
 export const scoped = (url: string, candidate?: string) => candidate ? `${url}?candidate=${encodeURIComponent(candidate)}` : url;
 export const leadBase = (id: string, prefix = '') => `${prefix}/api/sessions/${encodeURIComponent(id)}`;
-export const workerBase = (project: string, id: string, prefix = '') => `${prefix}/api/projects/${encodeURIComponent(project)}/workers/${encodeURIComponent(id)}`;
+export const workerBase = (project: string, worker: Worker, prefix = '') => `${prefix}/api/projects/${encodeURIComponent(project)}/workers/${encodeURIComponent(worker.id)}/launches/${worker.generation}`;
 
-async function request(method: 'PUT' | 'DELETE', url: string, signal?: AbortSignal) {
-  const response = await apiFetch(url, { method, signal });
+async function request(method: 'PUT' | 'DELETE', url: string, options: RequestInit = {}) {
+  const response = await apiFetch(url, { ...options, method });
   if (response.status === 200 || (method === 'DELETE' && response.status === 404)) return;
   if (method === 'PUT') {
     if (response.status === 401) throw new ApiError(401, 'Sign in to this host and try again.');
@@ -103,6 +104,9 @@ async function request(method: 'PUT' | 'DELETE', url: string, signal?: AbortSign
   }
   throw new ApiError(response.status, response.status === 409 ? await response.text() : undefined);
 }
-export const startProject = (name: string, prefix = '', signal?: AbortSignal) => request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`, signal);
-export const stopProject = (name: string, prefix = '', candidate?: string) => request('DELETE', scoped(`${prefix}/api/projects/${encodeURIComponent(name)}/session`, candidate));
-export const closeWorker = (project: string, id: string, prefix = '', candidate?: string) => request('DELETE', scoped(workerBase(project, id, prefix), candidate));
+export const startProject = (name: string, prefix = '', signal?: AbortSignal) => request('PUT', `${prefix}/api/projects/${encodeURIComponent(name)}/session`, { signal });
+export const stopProject = (project: Project, prefix = '', candidate?: string) => request('DELETE', scoped(`${prefix}/api/projects/${encodeURIComponent(project.name)}/session`, candidate), {
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(Object.fromEntries(project.workers.filter(isReadableWorker).map(worker => [worker.id, worker.generation]))),
+});
+export const closeWorker = (project: string, worker: Worker, prefix = '', candidate?: string) => request('DELETE', scoped(workerBase(project, worker, prefix), candidate));

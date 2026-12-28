@@ -8,6 +8,7 @@ use chrono::Utc;
 use std::fs;
 use uuid::Uuid;
 
+pub(crate) const UNPUBLISHED: &str = ".unpublished";
 const FINAL_PANE_FILE: &str = "final-pane.txt";
 pub(super) fn final_pane_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
     worker_dir.join(FINAL_PANE_FILE)
@@ -46,7 +47,7 @@ impl Archive {
                     meta.launch_id().unwrap_or_else(Uuid::new_v4),
                 )
             }
-            None => (".unpublished".to_owned(), 0, Uuid::new_v4()),
+            None => (UNPUBLISHED.to_owned(), 0, Uuid::new_v4()),
         };
         Ok(Self {
             root,

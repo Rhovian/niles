@@ -75,6 +75,18 @@ brief, so start those workers with a version that supports handoffs. For compres
 rollouts the brief also names the plain file. If Codex unpacks the rollout, check that
 the opening generation matches before following the same line numbers there.
 
+Chat and usage use the same transcript selection as handoff. If the opening record
+has yet to arrive, chat can start empty and usage can be unavailable. Niles checks again
+on later reads. Unconfirmed historical Codex usage has a five-minute retry delay.
+Niles reports missing pinned files, ambiguity, changed sources and read failures
+and omits the affected usage. Other sessions remain available. Resolve duplicate records or
+restore the selected thread before retrying. A reused report path cannot identify
+Codex worker history without a launch generation. A transient read error at check-in
+nudges and re-arms the watcher without reporting the worker blocked.
+
+Before upgrading any source machine, preserve its historical caches using the
+[one-time baseline procedure](usage-baseline.md). Normal reads never import old caches.
+
 Only hand off [history you can share with the destination](security.md#boundaries).
 Messages, the first line of a shell command and headless command titles can contain secrets.
 Niles skips raw tool output, attachments, reasoning and known injected messages. Older
@@ -85,7 +97,10 @@ headless sessions may lack command outcomes.
 Every spawned worker's opening brief points to `niles agent status --help` for the
 orchestration contract. It applies to every skill, including replacements.
 
-Submit outcomes with `niles agent status <kind> <detail>`. Niles owns `status.log`.
+Write the report at the exact `report_file` path in the brief. Each new launch has
+its own directory for `report.md`. Preserve `NILES_AGENT_DIR` and `NILES_AGENT_GENERATION`
+when submitting outcomes with `niles agent status <kind> <detail>`. A stale submission
+fails. Niles owns `status.log`.
 Unknown kinds, empty details and control characters are rejected before a status line is
 appended. `done` also requires a nonempty `report.md` and completion of any configured staging
 protocol. Correct a rejected submission and resubmit; a rejected command doesn't wake anyone.

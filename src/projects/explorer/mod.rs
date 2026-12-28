@@ -12,6 +12,7 @@ use crate::mux::{self, Target, WindowTarget};
 use crate::store::Scope;
 use crate::theme::{StyleKey, Theme};
 use crate::util::current_dir_utf8;
+use crate::worker;
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use chrono::Utc;
@@ -105,7 +106,7 @@ enum Mode {
 #[derive(Clone, PartialEq, Eq)]
 struct Closing {
     entry: registry::Entry,
-    workers: Vec<String>,
+    workers: Vec<worker::PublishedWorker>,
     selection: Option<String>,
     next_worker: usize,
 }
@@ -116,9 +117,9 @@ impl Closing {
         let workers = agents
             .windows
             .iter()
-            .filter_map(|window| window.kind.worker_id())
-            .chain(agents.lost.iter().map(|(id, _)| id.as_str()))
-            .map(str::to_owned)
+            .filter_map(|window| window.kind.worker())
+            .chain(agents.lost.iter().map(|(worker, _)| worker))
+            .cloned()
             .collect();
         Some(Self {
             entry: project.row.entry.clone(),
@@ -240,7 +241,7 @@ impl Explorer {
         let entry = &closing.entry;
         let selection = closing.selection.as_deref();
         let outcome = match closing.workers.get(closing.next_worker) {
-            Some(id) => lifecycle::close_entry_worker(entry, id, selection).map(|_| None),
+            Some(worker) => lifecycle::close_entry_worker(entry, worker, selection).map(|_| None),
             None => finish_project_close(entry, &self.pane, selection).map(Some),
         };
         if matches!(outcome, Ok(None)) {
@@ -292,7 +293,9 @@ impl Explorer {
                     .as_ref()
                     .map(|candidate| candidate.id.as_str()),
             )?,
-            Item::Member(_, _, Member::Lost(id)) => return Ok(Some(format!("{id}: window lost"))),
+            Item::Member(_, _, Member::Lost(worker)) => {
+                return Ok(Some(format!("{}: window lost", worker.id)));
+            }
         };
         mux::backend()
             .show_in_view(&self.pane, &target)
@@ -307,11 +310,12 @@ impl Explorer {
             (Mode::Menu(_), _) => hints("↑↓ choose · ↵ run · esc dismiss"),
             (Mode::Close(closing), _) => {
                 Text::raw(match closing.workers.get(closing.next_worker) {
-                    Some(id) => format!(
-                        "closing {} {}/{} {id}",
+                    Some(worker) => format!(
+                        "closing {} {}/{} {}",
                         closing.entry.name.as_str(),
                         closing.next_worker.saturating_add(1),
-                        closing.workers.len()
+                        closing.workers.len(),
+                        worker.id
                     ),
                     None => format!("closing {}", closing.entry.name.as_str()),
                 })
@@ -374,6 +378,8 @@ fn finish_project_close(
 ) -> Result<String> {
     let _session = Scope::ProjectSession(&entry.path).reserve()?;
     if let Some(owner) = entry.resolve(selection)? {
+        let _project =
+            worker::reserve_empty_session(&entry.path, (owner.server, &entry.name.session()?))?;
         // Before the session goes, so its client never moves to another session.
         if mux::same_server(owner.server, mux::backend()) {
             mux::backend().close_view(explorer)?;

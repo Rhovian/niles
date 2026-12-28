@@ -11,7 +11,7 @@ const DESK_CACHE = 'niles.oauth.telemetry:http://localhost:3000/h/desk/api';
 const LAPTOP_CACHE = 'niles.oauth.telemetry:http://localhost:3000/h/laptop/api';
 const collected_at = new Date().toISOString();
 const bucket = new Date(Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS).toISOString();
-const snapshot = { api_version: 1, collected_at, sessions: [{
+const snapshot = { api_version: 2, collected_at, sessions: [{
   project: 'demo', id: 'same-id', entry: true, family: 'pi', model: 'test-model',
   created_at: collected_at, closed_at: null, buckets: { [bucket]: 42 },
 }] };
@@ -22,7 +22,7 @@ function serve(configured: Host[] | null, body: unknown | (() => unknown)) {
 }
 beforeEach(() => {
   server = fakeHosts({ hosts, defaults: {
-    '/api/projects': { api_version: 1, projects: [] }, '/api/sessions': { api_version: 1, sessions: [] }, '/api/telemetry': snapshot,
+    '/api/projects': { api_version: 2, projects: [] }, '/api/sessions': { api_version: 2, sessions: [] }, '/api/telemetry': snapshot,
   } });
 });
 it('fetches machines concurrently, isolates colliding sessions and opens from the PWA menu', async () => {

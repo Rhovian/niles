@@ -1,56 +1,24 @@
 use super::transcript::Opening;
-use super::{
-    Buckets, StopReason, Turn, TurnState, Usage, finish_transcript, parse_lines, transcript_stream,
-};
-use crate::util::{escape_controls, open_regular_file, read_dir_utf8_paths};
-use anyhow::{Context, Result};
+use super::{Buckets, StopReason, Turn, TurnState, Usage, parse_lines};
+use crate::store::{self, Publication};
+use crate::util::{dated_directories, open_regular_file, read_dir_utf8_paths};
+use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Duration, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{BufRead, Error, ErrorKind};
+use std::io::{Error, ErrorKind};
+use uuid::Uuid;
 
 #[expect(
     clippy::disallowed_methods,
     reason = "invalid usage rejects the transcript after successful file reads"
 )]
-pub(super) fn read_codex(
-    home: &Utf8Path,
-    workspace: &Utf8Path,
-    needle: Opening<'_>,
-    created_at: DateTime<Utc>,
-) -> Result<Option<super::SessionRecord>> {
-    Ok(
-        read_codex_source(home, workspace, needle, created_at)?.and_then(|(_, lines)| {
-            let usage = codex_usage(&lines).ok()?;
-            Some(super::SessionRecord {
-                turn: codex_activity(&lines),
-                usage,
-            })
-        }),
-    )
-}
-
-pub(super) fn read_codex_source(
-    home: &Utf8Path,
-    workspace: &Utf8Path,
-    needle: Opening<'_>,
-    created_at: DateTime<Utc>,
-) -> Result<Option<(Utf8PathBuf, Vec<CodexLine>)>> {
-    find_rollout(home, created_at, |path| {
-        // Stop at an unrelated opening. Keep the matched prefix and consume
-        // the same stream even if the provider replaces the path.
-        let (path, file) = open_rollout(path)?;
-        let mut stream = transcript_stream(path, &file)?;
-        let mut prefix = Vec::new();
-        let context = || format!("read {path}");
-        if !codex_matches(&mut stream, workspace, needle, Some(&mut prefix))
-            .with_context(context)?
-        {
-            return Ok(None);
-        }
-        let body = finish_transcript(stream, prefix).with_context(context)?;
-        Ok(parse_lines(&body).map(|lines| (path.to_owned(), lines)))
+pub(super) fn codex_session(body: &str) -> Option<super::SessionRecord> {
+    let lines = parse_lines(body)?;
+    Some(super::SessionRecord {
+        turn: codex_activity(&lines),
+        usage: codex_usage(&lines).ok()?,
     })
 }
 
@@ -70,24 +38,102 @@ pub(super) fn open_rollout(path: &Utf8Path) -> Result<(&Utf8Path, File)> {
     Ok((path, file?))
 }
 
-pub(super) fn find_rollout<T>(
-    home: &Utf8Path,
-    created_at: DateTime<Utc>,
-    mut select: impl FnMut(&Utf8Path) -> Result<Option<T>>,
-) -> Result<Option<T>> {
-    let start = created_at.with_timezone(&Local);
-    let deadline = start
-        .checked_add_signed(Duration::minutes(2))
-        .context("rollout deadline overflow")?;
-    for day in [start.date_naive(), deadline.date_naive()]
-        .into_iter()
-        .enumerate()
-    {
-        let (index, day) = day;
-        if index == 1 && day == start.date_naive() {
-            break;
+// Codex indexes threads, not Niles launch generations. Save the provider
+// identity only after unique discovery. Compression changes the representation.
+// https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rollout/src/recorder.rs
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Pin {
+    pub id: Uuid,
+    day: NaiveDate,
+    name: String,
+}
+
+impl Pin {
+    pub fn location(opening: &Opening, dir: &Utf8Path) -> Option<Utf8PathBuf> {
+        match opening {
+            Opening::Lead(_) => Some(dir.join("codex-thread.json")),
+            Opening::Worker(Some(id), _) => Some(dir.join(format!("codex-{id}.json"))),
+            Opening::Worker(None, _) => None,
         }
-        let dir = home.join(format!(".codex/sessions/{}", day.format("%Y/%m/%d")));
+    }
+
+    pub fn path(&self, home: &Utf8Path) -> Result<Utf8PathBuf> {
+        ensure!(
+            Utf8Path::new(&self.name).file_name() == Some(self.name.as_str())
+                && self.name.starts_with("rollout-")
+                && self.name.ends_with(".jsonl"),
+            "invalid Codex rollout name"
+        );
+        let path = home
+            .join(format!(".codex/sessions/{}", self.day.format("%Y/%m/%d")))
+            .join(&self.name);
+        if path.try_exists()? {
+            return Ok(path);
+        }
+        let cold = path.with_extension("jsonl.zst");
+        if !cold.try_exists()? {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                format!("pinned Codex transcript missing: {path} or {cold}"),
+            )
+            .into());
+        }
+        Ok(cold)
+    }
+
+    pub fn save(home: &Utf8Path, location: &Utf8Path, path: &Utf8Path, id: Uuid) -> Result<()> {
+        let parent = path.parent().context("missing rollout day")?;
+        let day = NaiveDate::parse_from_str(
+            parent.strip_prefix(home.join(".codex/sessions"))?.as_str(),
+            "%Y/%m/%d",
+        )?;
+        let name = path
+            .file_name()
+            .context("missing rollout name")?
+            .trim_end_matches(".zst")
+            .to_owned();
+        let pin = Self { id, day, name };
+        // Concurrent first readers may agree, but cannot replace another selection.
+        match store::publish(location, Publication::Create, |file| {
+            Ok(serde_json::to_writer(file, &pin)?)
+        }) {
+            Ok(_) => (),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => ensure!(
+                store::read_optional_json::<Self>(location)? == Some(pin),
+                "Codex selection changed during discovery"
+            ),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn rollouts(home: &Utf8Path, created_at: DateTime<Utc>) -> Result<Vec<Utf8PathBuf>> {
+    // Rollout names are local wall times (including folds). Only prune whole
+    // days before the earliest possible local date. Startup has no deadline.
+    // https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rollout/src/recorder.rs
+    let earliest = created_at
+        .date_naive()
+        .pred_opt()
+        .context("launch date underflow")?;
+    let root = home.join(".codex/sessions");
+    let mut dirs = vec![root.clone()];
+    for format in ["%Y", "%Y/%m", "%Y/%m/%d"] {
+        let cutoff = earliest.format(format).to_string();
+        let mut children = Vec::new();
+        for dir in dirs {
+            for (_, path) in dated_directories(&dir, |name| {
+                name.bytes().all(|b| b.is_ascii_digit()).then_some(())
+            })? {
+                if path.strip_prefix(&root)?.as_str() >= cutoff.as_str() {
+                    children.push(path);
+                }
+            }
+        }
+        dirs = children;
+    }
+    let mut candidates = Vec::new();
+    for dir in dirs {
         let paths = read_dir_utf8_paths(&dir)?;
         for path in &paths {
             // Prefer the live plain representation when both were already listed.
@@ -98,69 +144,26 @@ pub(super) fn find_rollout<T>(
             } else if path.extension() != Some("jsonl") {
                 continue;
             }
-            let Some(stamp) = path.file_name().and_then(rollout_time) else {
-                continue;
-            };
-            if !rollout_in_window(Local.from_local_datetime(&stamp), start) {
-                continue;
-            }
-            if let Some(found) = select(path)? {
-                return Ok(Some(found));
+            if path
+                .file_name()
+                .is_some_and(|name| name.starts_with("rollout-"))
+            {
+                candidates.push(path.to_owned());
             }
         }
     }
-    Ok(None)
-}
-
-fn rollout_in_window(candidates: LocalResult<DateTime<Local>>, start: DateTime<Local>) -> bool {
-    [candidates.earliest(), candidates.latest()]
-        .into_iter()
-        .flatten()
-        .any(|local| {
-            local.signed_duration_since(start) >= Duration::seconds(-1)
-                && local.signed_duration_since(start) <= Duration::minutes(2)
-        })
-}
-
-#[expect(clippy::disallowed_methods, reason = "non-rollout names are skipped")]
-fn rollout_time(name: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(
-        name.strip_prefix("rollout-")?.get(..19)?,
-        "%Y-%m-%dT%H-%M-%S",
-    )
-    .ok()
+    Ok(candidates)
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum CodexLine {
-    SessionMeta {
-        payload: CodexMeta,
-    },
-    ResponseItem {
-        payload: CodexResponse,
-    },
     EventMsg {
         timestamp: DateTime<Utc>,
         payload: CodexEvent,
     },
     #[serde(other)]
     Other,
-}
-#[derive(Deserialize)]
-pub(super) struct CodexMeta {
-    cwd: Utf8PathBuf,
-}
-#[derive(Deserialize)]
-pub(super) struct CodexResponse {
-    #[serde(rename = "type")]
-    kind: String,
-    role: Option<String>,
-    content: Option<Vec<CodexContent>>,
-}
-#[derive(Deserialize)]
-struct CodexContent {
-    text: Option<String>,
 }
 #[derive(Deserialize)]
 pub(super) struct CodexEvent {
@@ -208,53 +211,6 @@ impl CodexCounters {
             ..Usage::default()
         })
     }
-}
-
-pub(super) fn codex_matches(
-    mut file: impl BufRead,
-    workspace: &Utf8Path,
-    needle: Opening<'_>,
-    mut prefix: Option<&mut Vec<u8>>,
-) -> Result<bool> {
-    let mut cwd_matches = false;
-    let mut bytes = Vec::new();
-    while super::transcript::next_record(&mut file, &mut bytes)? {
-        if let Some(prefix) = &mut prefix {
-            prefix.extend_from_slice(&bytes);
-        }
-        // As in parse_lines, malformed candidates are not session matches.
-        let Ok(line) = serde_json::from_slice::<CodexLine>(&bytes) else {
-            return Ok(false);
-        };
-        match line {
-            CodexLine::SessionMeta { payload } => cwd_matches = payload.cwd == workspace,
-            CodexLine::ResponseItem { payload }
-                if payload.kind == "message" && payload.role.as_deref() == Some("user") =>
-            {
-                if let Some(text) = payload
-                    .content
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| item.text)
-                    .find(|text| text.starts_with("# Niles "))
-                {
-                    return Ok(cwd_matches
-                        && match needle {
-                            Opening::Brief(brief) => text.trim_end_matches('\n') == brief,
-                            Opening::Generation(id) => {
-                                super::transcript::matches_generation(&text, id)
-                            }
-                            Opening::Path(path) => {
-                                text.contains(path.as_str())
-                                    || text.contains(&escape_controls(path.as_str()))
-                            }
-                        });
-                }
-            }
-            CodexLine::ResponseItem { .. } | CodexLine::EventMsg { .. } | CodexLine::Other => {}
-        }
-    }
-    Ok(false)
 }
 
 pub(super) fn codex_usage(lines: &[CodexLine]) -> Result<Option<Usage>> {
@@ -350,20 +306,5 @@ mod refusal_tests {
         assert!(matches!(codex_activity(&lines).map(|turn| turn.state),
             Some(TurnState::Idle(StopReason::Error(failure))) if failure.message == "Provider stopped"));
         assert!(codex_usage(&lines).unwrap().is_none());
-    }
-
-    #[test]
-    fn rollout_window_checks_both_fold_instants_and_bounds() {
-        let first = Utc::now().with_timezone(&Local);
-        let second = first + Duration::hours(1);
-        for (seconds, expected) in [(0, true), (3600, true), (-121, false), (3602, false)] {
-            assert_eq!(
-                rollout_in_window(
-                    LocalResult::Ambiguous(first, second),
-                    first + Duration::seconds(seconds)
-                ),
-                expected
-            );
-        }
     }
 }

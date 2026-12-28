@@ -73,9 +73,8 @@ fn launch(root: &Utf8Path, agent: &str, cli: &Utf8Path, first: &str) -> Launch {
         SessionName::new("conformance").unwrap(),
         &id,
         &invocation,
-        &brief,
+        root,
         &root.join("launch.sh"),
-        &root.join("status.log"),
     )
     .unwrap();
     mux::backend()

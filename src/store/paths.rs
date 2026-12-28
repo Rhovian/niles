@@ -39,7 +39,6 @@ pub(crate) enum Scope<'a> {
     ProjectSession(&'a Utf8Path),
     Worker(&'a Utf8Path, &'a str),
     Tree(&'a Utf8Path),
-    Trash(&'a Utf8Path),
     Pane(&'a str),
     Manifest(&'a Utf8Path),
 }
@@ -51,7 +50,7 @@ pub(crate) struct Lock {
 impl Scope<'_> {
     pub(crate) fn reserve(self) -> Result<Lock> {
         match self {
-            Self::Pane(_) | Self::Trash(_) | Self::Manifest(_) => {
+            Self::Pane(_) | Self::Manifest(_) => {
                 self.acquire(|file| file.lock().map_err(TryLockError::Error))
             }
             Self::Project(_) | Self::ProjectSession(_) | Self::Worker(..) | Self::Tree(_) => {

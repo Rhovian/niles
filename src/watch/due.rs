@@ -24,9 +24,12 @@ pub(super) fn check_due(
         let planned = checkin.planned_for(worker);
         let state = match memory.activity.get(&worker.id) {
             Some((arm, state)) if *arm == planned => *state,
-            _ => match sink.activity(worker, now) {
-                Ok(activity) => {
-                    if let Some(blocker) = &activity.blocker {
+            _ => match sink
+                .activity(worker, now)
+                .and_then(|activity| activity.blocker.map(|blocker| (activity.state, blocker)))
+            {
+                Ok((state, blocker)) => {
+                    if let Some(blocker) = &blocker {
                         match super::report::report(worker, checkin, blocker) {
                             Ok(true) => continue,
                             Ok(false) => {}
@@ -37,7 +40,7 @@ pub(super) fn check_due(
                             }
                         }
                     }
-                    Some(activity.state)
+                    Some(state)
                 }
                 // An I/O error is not evidence of a terminal turn: no `blocked:` line. It
                 // nudges and re-arms like a busy worker, so a lasting one still reaches the lead.

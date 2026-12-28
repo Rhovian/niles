@@ -1,6 +1,6 @@
-use super::chat::{Chat, Input, Lookup};
+use super::chat::{Chat, Input};
 use super::oidc::Principal;
-use super::{ApiError, blocking, push};
+use super::push;
 use crate::harness::{
     Harness, Prompt,
     acp::{Decision, DecisionResult},
@@ -69,21 +69,18 @@ pub(super) fn send(
     })
 }
 
-pub(super) async fn decide(lookup: Lookup, decision: Decision) -> Result<StatusCode, ApiError> {
-    Ok(blocking(move || {
-        let Some(chat) = lookup()? else {
-            return Ok(StatusCode::NOT_FOUND);
-        };
-        let Some(Input::Runner(runner)) = chat.input()? else {
-            return Ok(StatusCode::CONFLICT);
-        };
-        Ok(match runner.decide(decision)? {
-            DecisionResult::Answered => StatusCode::OK,
-            DecisionResult::Stale => StatusCode::CONFLICT,
-            DecisionResult::UnknownOption => StatusCode::UNPROCESSABLE_ENTITY,
-        })
+pub(super) fn decide(chat: Option<Chat>, decision: Decision) -> Result<StatusCode> {
+    let Some(chat) = chat else {
+        return Ok(StatusCode::NOT_FOUND);
+    };
+    let Some(Input::Runner(runner)) = chat.input()? else {
+        return Ok(StatusCode::CONFLICT);
+    };
+    Ok(match runner.decide(decision)? {
+        DecisionResult::Answered => StatusCode::OK,
+        DecisionResult::Stale => StatusCode::CONFLICT,
+        DecisionResult::UnknownOption => StatusCode::UNPROCESSABLE_ENTITY,
     })
-    .await?)
 }
 
 #[derive(Debug)]

@@ -115,7 +115,7 @@ fn fatal_server_error_exits_while_a_blocking_request_is_running() {
     );
     let mut server = Server::new(&env);
     let pid = env.home.join("blocked-pid");
-    let _socket = server.socket("DELETE", "/api/projects/api/session", "");
+    let _socket = server.socket("DELETE", "/api/projects/api/session", "{}");
     let until = |condition: &mut dyn FnMut() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

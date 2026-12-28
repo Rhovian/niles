@@ -26,10 +26,8 @@ pub(crate) use activity::{
 pub(crate) use buckets::{BUCKET, Buckets};
 pub(crate) use cache::historical_buckets;
 
-use claude::read_claude;
-use codex::read_codex;
-use pi::read_pi;
 pub(crate) use processes::process_activity;
+use transcript::{Opening, TranscriptReader};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "family", rename_all = "lowercase")]
@@ -137,6 +135,20 @@ impl SessionState {
 }
 
 impl SessionLink {
+    /// Worker-local journals move with the worker. The recorded path can
+    /// already belong to another generation when inspecting the archive.
+    pub(crate) fn archived(self, archive: &Utf8Path) -> Self {
+        match self {
+            Self::Acp { .. } => Self::Acp {
+                dir: archive.to_owned(),
+            },
+            Self::Pi { .. } => Self::Pi {
+                session_dir: archive.join("pi"),
+            },
+            Self::Claude { .. } | Self::Codex => self,
+        }
+    }
+
     pub(crate) fn args(&self) -> Vec<String> {
         match self {
             Self::Claude { session_id } => vec!["--session-id".into(), session_id.clone()],
@@ -146,33 +158,32 @@ impl SessionLink {
     }
 }
 
-fn read_session(
+fn with_transcript<T>(
     link: &SessionLink,
     workspace: &Utf8Path,
-    needle: transcript::Opening<'_>,
+    needle: &Opening,
     created_at: DateTime<Utc>,
-) -> Result<Option<SessionRecord>> {
-    let home = util::home_dir()?;
-    match link {
-        SessionLink::Claude { session_id } => read_claude(&home, session_id),
-        SessionLink::Acp { dir } => {
-            let Some(turn) = acp::turn(dir)? else {
-                return Ok(None);
-            };
-            // A corrupt counter must not invalidate the independent ACP turn used by wait.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "read_acp_usage reports the failure before returning"
-            )]
-            let usage = read_acp_usage(dir, workspace).ok().flatten();
-            Ok(Some(SessionRecord {
-                turn: Some(turn),
-                usage,
-            }))
-        }
-        SessionLink::Codex => read_codex(&home, workspace, needle, created_at),
-        SessionLink::Pi { session_dir } => read_pi(session_dir),
-    }
+    read: impl FnOnce(TranscriptReader) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let result = TranscriptReader::open(link, workspace, needle, created_at)
+        .and_then(|reader| reader.map_or(Ok(None), read));
+    diagnostics::observe_result(
+        Operation::Transcript,
+        DiagnosticContext::session(workspace, needle.dir().as_str()),
+        &result,
+    );
+    result
+}
+
+fn acp_session(dir: &Utf8Path, workspace: &Utf8Path) -> Result<SessionRecord> {
+    let turn = acp::turn(dir)?;
+    // A corrupt counter must not invalidate the independent ACP turn used by wait.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "read_acp_usage reports the failure before returning"
+    )]
+    let usage = read_acp_usage(dir, workspace).ok().flatten();
+    Ok(SessionRecord { turn, usage })
 }
 
 // codex-acp 2.9.0 TokenCount.ts and claude-agent-acp 0.109.1 session-usage.ts
@@ -209,7 +220,16 @@ fn acp_usage(dir: &Utf8Path) -> Result<(Option<Usage>, bool)> {
     let Some(body) = util::read_optional_string(&dir.join("usage.jsonl"))? else {
         return Ok((None, false));
     };
-    let mut incomplete = false;
+    parse_acp_usage(&body)
+}
+
+fn complete_acp_usage((usage, incomplete): (Option<Usage>, bool)) -> Result<Option<Buckets>> {
+    anyhow::ensure!(!incomplete, "incomplete ACP usage journal");
+    Ok(usage.map(|usage| usage.buckets))
+}
+
+fn parse_acp_usage(body: &str) -> Result<(Option<Usage>, bool)> {
+    let mut incomplete = !body.is_empty() && !body.ends_with('\n');
     let mut usage = Usage::default();
     for (_, line) in wake::complete_lines(body.as_bytes()) {
         if line.is_empty() {
@@ -245,13 +265,15 @@ fn transcript_stream<'a>(path: &Utf8Path, file: &'a File) -> Result<Box<dyn BufR
 }
 
 fn read_transcript(path: &Utf8Path) -> Result<String> {
-    let file = util::open_regular_file(path)?;
-    finish_transcript(transcript_stream(path, &file)?, Vec::new())
-        .with_context(|| format!("read {path}"))
+    read_open_transcript(path, &util::open_regular_file(path)?)
 }
 
-fn finish_transcript(mut stream: impl Read, mut bytes: Vec<u8>) -> Result<String> {
-    stream.read_to_end(&mut bytes)?;
+fn read_open_transcript(path: &Utf8Path, file: &File) -> Result<String> {
+    let mut stream = transcript_stream(path, file)?;
+    let mut bytes = Vec::new();
+    stream
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {path}"))?;
     // The append in progress can end inside a multibyte character.
     bytes.truncate(
         bytes
@@ -259,7 +281,7 @@ fn finish_transcript(mut stream: impl Read, mut bytes: Vec<u8>) -> Result<String
             .rposition(|&b| b == b'\n')
             .map_or(0, |i| i.saturating_add(1)),
     );
-    Ok(String::from_utf8(bytes)?)
+    String::from_utf8(bytes).with_context(|| format!("read {path}"))
 }
 
 /// No usage and no turn evidence: the shared resolver reports the session as Unknown, so a

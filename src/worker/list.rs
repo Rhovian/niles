@@ -95,7 +95,13 @@ impl WorkerOutput {
         let (state, error) = match meta {
             None => (None, worker.read_error.clone()),
             Some(_) => match super::worker_session(worker, Utc::now()) {
-                Ok(activity) => (Some(activity.state.displayed()), worker.read_error.clone()),
+                Ok(activity) => (
+                    Some(activity.state.displayed()),
+                    worker
+                        .read_error
+                        .clone()
+                        .or_else(|| activity.transcript_error()),
+                ),
                 Err(err) => (None, Some(format!("failed to read activity: {err:#}"))),
             },
         };

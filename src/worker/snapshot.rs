@@ -49,7 +49,7 @@ pub(crate) struct WorkerSnapshot {
 }
 
 impl WorkerSnapshot {
-    pub(super) fn metadata(&self) -> Result<&WorkerMeta> {
+    pub(crate) fn metadata(&self) -> Result<&WorkerMeta> {
         self.meta.as_ref().with_context(|| match &self.read_error {
             Some(error) => format!("worker {} metadata is unreadable: {error}", self.id),
             None => format!("worker {} metadata is missing", self.id),

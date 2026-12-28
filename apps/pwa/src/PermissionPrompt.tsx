@@ -12,7 +12,7 @@ export function PermissionPrompt({ request, base, candidate, live }: { request: 
       await answerPermission(base, request, option === undefined ? 'Cancelled' : { Selected: option }, candidate);
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
-        setError('This request is no longer pending.');
+        setError(cause.detail ?? 'This request is no longer pending.');
       } else {
         setError(`Answer not confirmed. ${connectionError(cause)}`);
         setSending(false);

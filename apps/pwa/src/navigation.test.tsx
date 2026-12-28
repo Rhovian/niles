@@ -5,12 +5,14 @@ import { App, OPEN_LEAD_TIMEOUT_MS } from './App';
 import { Navigation } from './Navigation';
 import { projects, type Project, type Session } from './api';
 
+const nav = '00000000-0000-4000-8000-000000000001';
+const review = '00000000-0000-4000-8000-000000000002';
 const registered: Project[] = [
   { name: 'demo', state: 'waiting', lead_state: 'waiting', workers: [
     { id: 'broken', error: 'worker metadata is unreadable' },
-    { id: 'nav', skill: 'worker', lost: false, state: 'working', model: 'gpt-6.1' }, { id: 'review', skill: 'reviewer', lost: true },
-    { id: 'audit', skill: 'codex-trim', lost: false, state: 'idle' }, { id: 'lookup', skill: 'solo', lost: false, state: 'starting' },
-    { id: 'plan', skill: 'custom-style', lost: false },
+    { id: 'nav', generation: nav, skill: 'worker', lost: false, state: 'working', model: 'gpt-6.1' }, { id: 'review', generation: review, skill: 'reviewer', lost: true },
+    { id: 'audit', generation: '00000000-0000-4000-8000-000000000003', skill: 'codex-trim', lost: false, state: 'idle' }, { id: 'lookup', generation: '00000000-0000-4000-8000-000000000004', skill: 'solo', lost: false, state: 'starting' },
+    { id: 'plan', generation: '00000000-0000-4000-8000-000000000005', skill: 'custom-style', lost: false },
   ] },
   { name: 'offline', state: 'not running', session_error: 'session metadata is unreadable', workers: [] },
   { name: 'missing', state: 'missing', workers: [] },
@@ -24,7 +26,7 @@ const expandProject = (name: string) => {
 beforeEach(() => {
   registered[0].lead_state = 'waiting';
   leads = [{ id: 'demo:one', project: 'demo', agent: { family: 'codex', entry_skill: 'lead' }, waiting: true, worker_count: 5 }];
-  serveLocal({ projects: registered, sessions: async () => json({ api_version: 1, sessions: leads }) });
+  serveLocal({ projects: registered, sessions: async () => json({ api_version: 2, sessions: leads }) });
 });
 it('shows the logo without auto-selecting a live project and opens the explorer menu', async () => {
   render(<App />);
@@ -38,7 +40,8 @@ it('shows the logo without auto-selecting a live project and opens the explorer 
   expect(screen.queryByRole('button', { name: 'Start offline' })).toBeNull();
   expect(menu.querySelectorAll('details')).toHaveLength(0);
   expandProject('demo');
-  expect(screen.getByRole('alert').textContent).toBe('broken: worker metadata is unreadable');
+  expect(screen.getByRole('alert').textContent).toContain('broken: worker metadata is unreadable');
+  expect(screen.getByRole('button', { name: 'Stop demo' }).hasAttribute('disabled')).toBe(true);
   for (const text of ['demo', 'offline', 'nav', 'review', 'audit', 'lookup', 'plan', 'Lost']) expect(menu.textContent).toContain(text);
   expect([...menu.querySelectorAll('summary')].map(item => item.textContent)).toEqual(['codex-trim', 'custom-style', 'reviewer', 'solo', 'worker']);
   expect(menu.querySelectorAll('details')).toHaveLength(5);
@@ -66,7 +69,7 @@ it.each(['not running', 'starting'] as const)('opens an initially %s lead when i
   const timers = vi.spyOn(globalThis, 'setTimeout');
   const session = leads[0];
   const project: Project = { name: session.project, state, workers: [] };
-  const fetcher = serveLocal({ projects: [project], sessions: async () => json({ api_version: 1, sessions: leads }) });
+  const fetcher = serveLocal({ projects: [project], sessions: async () => json({ api_version: 2, sessions: leads }) });
   const original = fetcher.getMockImplementation()!;
   const launch = deferred<Response>();
   fetcher.mockImplementation((url, options) => options?.method === 'PUT' ? launch.promise : original(url, options));
@@ -123,35 +126,39 @@ it('closes the menu with Escape or its backdrop', async () => {
 it('checks project API versions before parsing and rejects malformed compatible data', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ api_version: 99, projects: 'changed' }) }));
   expect(await projects()).toEqual({ api_version: 99, projects: [] });
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ api_version: 1, projects: [{ name: 'bad', state: 'unknown', workers: [] }] }) }));
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ api_version: 2, projects: [{ name: 'bad', state: 'unknown', workers: [] }] }) }));
   await expect(projects()).rejects.toThrow();
 });
 
 it('opens worker transcripts and exposes confirmed lifecycle actions with refetch', async () => {
-  const fetcher = vi.mocked(fetch);
+  const fetcher = serveLocal({ projects: [{ ...registered[0], workers: registered[0].workers.filter(worker => !('error' in worker)) }], sessions: leads });
   const initial = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((url, options) => options?.method
-    ? Promise.resolve({ status: String(url).endsWith('/workers/review') ? 404 : 200 } as Response) : initial(url, options));
+    ? Promise.resolve({ status: String(url).endsWith(review) ? 404 : 200 } as Response) : initial(url, options));
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   render(<App />); await screen.findByText('Open projects on the sidebar.'); openMenu();
   expandProject('demo');
   fireEvent.click(screen.getByRole('button', { name: 'nav', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Open nav chat' }));
   await screen.findByRole('region', { name: 'Chat with nav' });
-  expect(Stream.urls).toContain('/api/projects/demo/workers/nav/events');
+  expect(Stream.urls).toContain(`/api/projects/demo/workers/nav/launches/${nav}/events`);
   openMenu(); expandProject('demo');
   fireEvent.click(screen.getByRole('button', { name: 'Stop demo' }));
   expect(fetcher.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false);
   confirm.mockReturnValue(true);
   for (const [label, url] of [
     ['Stop demo', '/api/projects/demo/session'],
-    ['Close review', '/api/projects/demo/workers/review'],
+    ['Close review', `/api/projects/demo/workers/review/launches/${review}`],
   ]) {
     expandProject('demo');
     if (label === 'Close review') fireEvent.click(screen.getByRole('button', { name: 'review', exact: true }));
     const before = fetcher.mock.calls.filter(([url]) => url === '/api/projects').length;
     fireEvent.click(screen.getByRole('button', { name: label }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'DELETE', cache: 'no-store' })));
+    if (label === 'Stop demo') {
+      const request = fetcher.mock.calls.find(([path, options]) => path === url && options?.method === 'DELETE');
+      expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ nav, review });
+    }
     await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/projects').length).toBeGreaterThan(before));
   }
   confirm.mockRestore();

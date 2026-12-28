@@ -1,12 +1,13 @@
 use crate::commands::{Approve, Close, Message, Peek, SendArgs, SpawnArgs, Target, Wait};
+use crate::export;
 use crate::harness::LaunchArgs;
 use crate::models::ModelsCommand;
 use crate::projects::onboard::unattended::Options;
 use crate::projects::panels::Panel;
 use crate::skills::SkillsCommand;
 use crate::update::Channel;
-use crate::worker::Spawned;
 use crate::worker::agent_status::AgentCommand;
+use crate::worker::{Spawned, retained};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use std::io;
@@ -75,6 +76,10 @@ impl MessageInput {
 
 #[derive(Debug, Subcommand)]
 pub enum CommandName {
+    /// Export retained Niles records privately. Content may contain secrets.
+    Export(export::Options),
+    /// Verify a transferred bundle against its original manifest digest offline.
+    VerifyExport(export::Verify),
     /// Serve the configured remote listeners (requires --features remote).
     #[command(args_conflicts_with_subcommands = true)]
     Remote {
@@ -134,6 +139,11 @@ pub enum CommandName {
     /// Configure this project without the interactive wizard (does not overwrite).
     Setup(Box<Options>),
     /// Update a shell installation, or show the package-manager command
+    ///
+    /// Before upgrading to UUID-specific reports, finish reports and back up
+    /// caches, private evidence and all uncommitted work outside the checkout.
+    /// Old close may delete it. Then close every worker with the old version
+    /// and capture the historical baseline once per source machine. See docs/setup.md.
     Update {
         /// Release channel (nightly includes prereleases).
         #[arg(long, value_enum, default_value = "stable")]
@@ -142,7 +152,10 @@ pub enum CommandName {
     /// Run one headless turn per manifest family with Niles's launch arguments
     /// (maintainer check; makes real model calls with approval-bypass flags).
     Compat { families: Vec<String> },
-    /// Remove dated metadata and worktree trash across registered projects (preview unless --apply)
+    /// Inspect and deliberately dispose of retained checkouts in this workspace.
+    #[command(subcommand)]
+    Checkouts(retained::Command),
+    /// Remove dated metadata and missing project links across registered projects (preview unless --apply)
     Prune {
         /// Minimum days since worker archive, confirmed lead end or abandoned start.
         /// Unknown lead ends require confirmed inactivity for at least max(DAYS, 90) days.

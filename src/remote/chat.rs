@@ -5,7 +5,7 @@ use crate::store::Scope;
 use crate::telemetry::{SessionLink, SessionState};
 use crate::{
     projects::{registry, status},
-    telemetry::transcript::TranscriptSource,
+    telemetry::transcript::{Opening, TranscriptSource},
     worker,
 };
 use anyhow::{Context, Result};
@@ -19,9 +19,9 @@ pub(super) struct Destination {
 }
 
 impl Destination {
-    pub(super) fn worker(project: &str, id: &str) -> Self {
+    pub(super) fn worker(project: &str, id: &str, generation: uuid::Uuid) -> Self {
         Self {
-            id: format!("{project}/{id}"),
+            id: format!("{project}/{id}/{generation}"),
             project: project.into(),
         }
     }
@@ -116,9 +116,8 @@ pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Opt
             id: format!("{project}:target:{selection}"),
         },
         transcript: TranscriptSource {
-            generation: None,
             link: None,
-            needle: entry.path.clone(),
+            opening: Opening::Lead(entry.path.clone()),
             workspace: entry.path,
             created_at: chrono::DateTime::UNIX_EPOCH,
         },
@@ -128,31 +127,39 @@ pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Opt
     }))
 }
 
-pub(super) fn worker(project: String, id: String, selection: Option<String>) -> Lookup {
-    Arc::new(move || find_worker(&project, &id, selection.as_deref()))
+pub(super) fn worker(
+    project: String,
+    id: String,
+    generation: uuid::Uuid,
+    selection: Option<String>,
+) -> Lookup {
+    Arc::new(move || find_worker(&project, &id, generation, selection.as_deref()))
 }
 
 pub(super) fn find_worker(
     project: &str,
     id: &str,
+    generation: uuid::Uuid,
     selection: Option<&str>,
 ) -> Result<Option<Chat>> {
-    resolve_worker(project, id, selection, false, Ok)
+    resolve_worker(project, id, generation, selection, false, Ok)
 }
 
 // A replacement worker can reuse the window name with a different input protocol.
 pub(super) fn with_worker_input<T>(
     project: &str,
     id: &str,
+    generation: uuid::Uuid,
     selection: Option<&str>,
     send: impl FnOnce(Option<Chat>) -> Result<T>,
 ) -> Result<T> {
-    resolve_worker(project, id, selection, true, send)
+    resolve_worker(project, id, generation, selection, true, send)
 }
 
 fn resolve_worker<T>(
     project: &str,
     id: &str,
+    generation: uuid::Uuid,
     selection: Option<&str>,
     input: bool,
     operation: impl FnOnce(Option<Chat>) -> Result<T>,
@@ -160,7 +167,7 @@ fn resolve_worker<T>(
     let Some(entry) = registry::find(project)? else {
         return operation(None);
     };
-    let Some(dir) = worker::location(&entry.path, id)? else {
+    let Some(worker) = worker::PublishedWorker::find(&entry.path, id, generation)? else {
         return operation(None);
     };
     let _project_lock = input
@@ -173,8 +180,8 @@ fn resolve_worker<T>(
     let session = entry.name.session()?;
     let scope = owner.as_ref().map(|owner| (owner.server, &session));
     operation(
-        worker::chat_target(&dir, &entry.path, id, scope)?.map(|target| Chat {
-            destination: Destination::worker(project, id),
+        worker::chat_target(&worker, &entry.path, scope)?.map(|target| Chat {
+            destination: Destination::worker(project, id, generation),
             transcript: target.transcript,
             target: target
                 .window
@@ -208,15 +215,16 @@ impl Chat {
         Ok(Self {
             destination: Destination::from(&session),
             transcript: TranscriptSource {
-                generation: None,
                 link: record.meta.session_link.clone(),
                 workspace: record.meta.workspace.clone(),
-                needle: record
-                    .meta
-                    .brief
-                    .parent()
-                    .context("session brief has no parent")?
-                    .to_owned(),
+                opening: Opening::Lead(
+                    record
+                        .meta
+                        .brief
+                        .parent()
+                        .context("session brief has no parent")?
+                        .to_owned(),
+                ),
                 created_at: record.meta.created_at,
             },
             target: record

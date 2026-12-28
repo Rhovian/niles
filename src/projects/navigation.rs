@@ -34,6 +34,7 @@ pub(crate) struct Project {
 #[serde(untagged)]
 enum Worker {
     Readable {
+        generation: uuid::Uuid,
         model: String,
         id: String,
         skill: SkillName,
@@ -71,6 +72,7 @@ pub(crate) fn sessions_for(allows: impl Fn(&str) -> bool) -> Result<Vec<Foregrou
 }
 
 pub(crate) struct WorkerAttention {
+    pub generation: uuid::Uuid,
     pub project: String,
     pub id: String,
     pub dir: Utf8PathBuf,
@@ -149,6 +151,13 @@ fn records(
                 });
                 continue;
             }
+            let worker::meta::Generation::Launch(generation) = meta.generation() else {
+                workers.push(Worker::Unreadable {
+                    id: snapshot.id,
+                    error: "worker has no launch UUID",
+                });
+                continue;
+            };
             let lost = state.is_gone();
             let activity = if lost {
                 None
@@ -161,13 +170,7 @@ fn records(
                 );
                 match activity {
                     Ok(record) => Some(record.state),
-                    Err(_) => {
-                        workers.push(Worker::Unreadable {
-                            id: snapshot.id,
-                            error: "worker activity is unavailable",
-                        });
-                        continue;
-                    }
+                    Err(_) => None,
                 }
             };
             working |= activity == Some(SessionState::Working);
@@ -175,12 +178,14 @@ fn records(
                 && let Some(attention) = &mut attention
             {
                 attention.push(WorkerAttention {
+                    generation,
                     project: entry.name.as_str().to_owned(),
                     id: snapshot.id.clone(),
                     dir: snapshot.worker_dir,
                 });
             }
             workers.push(Worker::Readable {
+                generation,
                 id: snapshot.id,
                 model: match meta.model {
                     Some(model) => model,

@@ -1,6 +1,6 @@
 use super::WorkerSnapshot;
 use super::list::print_json;
-use super::meta::{WorkerMeta, is_current, meta_path, read_record, report_path};
+use super::meta::{WorkerMeta, is_current, meta_path, read_record};
 use super::resolve::{action_window, owned_window, window_state};
 use super::snapshot::{metadata_snapshot, worker_snapshot};
 use crate::agents::gateway;
@@ -26,6 +26,8 @@ pub(crate) struct SessionUsage {
     pub(crate) entry: bool,
     pub(crate) agent: String,
     pub(crate) state: SessionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) transcript_error: Option<String>,
     pub(crate) usage: Option<telemetry::Usage>,
     #[serde(skip)]
     pub(crate) window_live: Option<bool>,
@@ -140,6 +142,7 @@ fn collect_with(
             entry: false,
             agent: meta.agent.clone(),
             state: record.state.displayed(),
+            transcript_error: record.transcript_error(),
             usage: record.usage,
             window_live,
             target_unavailable: window_live.is_none(),
@@ -156,6 +159,7 @@ fn collect_with(
             entry: true,
             agent: meta.agent,
             state: record.state.displayed(),
+            transcript_error: record.transcript_error(),
             usage: record.usage,
             window_live: lead_server.map(|_| true),
             target_unavailable: meta.lead_pane.is_some() && lead_server.is_none(),
@@ -174,7 +178,7 @@ pub(crate) fn lead_session(
     telemetry::resolve_session(
         meta.session_link.as_ref(),
         &meta.workspace,
-        Opening::Path(dir),
+        &Opening::Lead(dir.to_owned()),
         meta.created_at,
         telemetry::initial_deadline(meta.created_at, None)?,
         now,
@@ -205,13 +209,11 @@ pub(crate) fn closed_workers(
             .session_link
             .take()
             .with_context(|| format!("missing session_link in {path}"))?;
-        let worker_dir = meta.brief.parent().context("worker brief has no parent")?;
         let buckets = telemetry::historical_buckets(
             &dir,
-            Some(worker_dir),
-            link,
+            link.archived(&dir),
             meta.agent_dir(),
-            Opening::for_session(meta.launch_id(), &report_path(worker_dir)),
+            &Opening::Worker(meta.launch_id(), dir.clone()),
             meta.created_at,
         )?;
         closed.push(HistoricalSession {
@@ -243,10 +245,9 @@ pub(crate) fn historical_leads(
         } else if let Some(link) = meta.session_link {
             telemetry::historical_buckets(
                 &dir,
-                None,
                 link,
                 &meta.workspace,
-                Opening::Path(&dir),
+                &Opening::Lead(dir.clone()),
                 meta.created_at,
             )?
         } else {
@@ -287,11 +288,16 @@ pub(crate) fn meta_session(
         Some(deadline) => deadline,
         None => telemetry::initial_deadline(meta.created_at, None)?,
     };
-    let dir = meta.brief.parent().context("worker brief has no parent")?;
     telemetry::resolve_session(
         meta.session_link.as_ref(),
         meta.agent_dir(),
-        Opening::for_session(meta.launch_id(), &report_path(dir)),
+        &Opening::Worker(
+            meta.launch_id(),
+            meta.brief
+                .parent()
+                .context("worker brief has no parent")?
+                .to_owned(),
+        ),
         meta.created_at,
         starting_until,
         now,

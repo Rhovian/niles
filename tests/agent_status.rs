@@ -3,8 +3,17 @@ use common::*;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 mod common;
+
+fn status(env: &TestEnv, dir: &Path, kind: &str, detail: &[&str]) -> Output {
+    env.niles(&env.root, &["agent", "status", kind])
+        .env("NILES_AGENT_DIR", dir)
+        .args(detail)
+        .output()
+        .unwrap()
+}
 
 #[test]
 fn kinds_details_reports_and_partial_lines() {
@@ -12,28 +21,44 @@ fn kinds_details_reports_and_partial_lines() {
     let dir = write_worker(&env.root, "test", "@1", None, b"");
     let log = dir.join("status.log");
     atomic_write(&log, "working: partial").unwrap();
+    assert_failure_contains(
+        "unbound worker",
+        &status(&env, &dir, "failed", &["late"]),
+        "launch UUID",
+    );
+    let generation = launch::publish(&dir);
+    let launch = dir.join(&generation);
+    let submit = |kind, words: &[&str]| {
+        env.niles(&env.root, &["agent", "status", kind])
+            .env("NILES_AGENT_DIR", &dir)
+            .env("NILES_AGENT_GENERATION", &generation)
+            .args(words)
+            .output()
+            .unwrap()
+    };
     for kind in ["working", "blocked", "needs-decision", "failed"] {
-        assert_command_success(kind, &status(&env, &dir, kind, &["  first", "second  "]));
+        assert_command_success(kind, &submit(kind, &["  first", "second  "]));
     }
+    let done = || submit("done", &["ready"]);
     for report in [None, Some("")] {
         if let Some(body) = report {
-            atomic_write(dir.join("report.md"), body).unwrap();
+            atomic_write(launch.join("report.md"), body).unwrap();
         }
         let before = fs::read(&log).unwrap();
         assert_failure_contains(
             "done without report",
-            &status(&env, &dir, "done", &["ready"]),
-            dir.join("report.md").to_str().unwrap(),
+            &done(),
+            launch.join("report.md").to_str().unwrap(),
         );
         assert_eq!(fs::read(&log).unwrap(), before);
     }
-    atomic_write(dir.join("report.md"), "deliverable").unwrap();
-    assert_command_success("done", &status(&env, &dir, "done", &["ready"]));
+    atomic_write(launch.join("report.md"), "deliverable").unwrap();
+    assert_command_success("done", &done());
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
         format!(
             "working: partial\nworking: first second\nblocked: first second\nneeds-decision: first second\nfailed: first second\ndone: ready; report: {}/report.md\n",
-            dir.display()
+            launch.display()
         )
     );
     assert!(!dir.join("stage.lock").exists());
@@ -108,6 +133,10 @@ fn requires_worker_environment_and_existing_log_and_rejects_symlinks() {
         let output = status(&env, &dir, "working", &["ready"]);
         assert!(!output.status.success());
         assert!(!env.root.join("status.log").exists());
+        assert!(!env.root.join("checkin.lock").exists());
+        if dir == env.root.join("absent") {
+            assert_failure_contains("archived", &output, "missing status log");
+        }
     }
     atomic_write(env.root.join("status.log"), "earlier\n").unwrap();
     let output = status(&env, Path::new("."), "working", &["ready"]);

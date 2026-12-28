@@ -76,7 +76,7 @@ fn handoff_quotes_bounded_worker_history_before_the_new_task() {
     )));
     assert!(history.ends_with("界…\"\n\n"));
     assert!(
-        !fs::read_to_string(workers.join("new/launch.sh"))
+        !fs::read_to_string(launch::script(&workers.join("new")))
             .unwrap()
             .contains("Still debugging")
     );
@@ -112,7 +112,7 @@ fn skill_selects_primary_instructions_outside_the_opening_turn() {
             brief.starts_with(&format!("# Niles {skill} brief\n")),
             "{brief}"
         );
-        let script = fs::read_to_string(dir.join("launch.sh")).unwrap();
+        let script = fs::read_to_string(launch::script(&dir)).unwrap();
         assert!(script.contains("'--append-system-prompt'"), "{script}");
         assert!(!script.contains("'--mcp-config'"), "{script}");
     }
@@ -138,7 +138,7 @@ fn replacement_skills_discover_the_binary_contract_for_every_family() {
         let output = env.spawn("custom", &[family, "Answer this"]);
         assert_command_success(family, &output);
         let dir = state_dir(&env.root).join(format!("worker/{family}"));
-        let script = fs::read_to_string(dir.join("launch.sh")).unwrap();
+        let script = fs::read_to_string(launch::script(&dir)).unwrap();
         assert!(script.contains("Answer questions."));
         assert!(!script.contains("Niles orchestration contract"));
         let brief = fs::read_to_string(dir.join("brief.md")).unwrap();

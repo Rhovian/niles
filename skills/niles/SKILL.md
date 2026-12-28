@@ -17,7 +17,12 @@ Install Niles and start the repository's default entry agent.
    Install prerequisites through the machine's package manager. If authentication requires the
    user, stop with the exact remaining login step before setup.
 
-3. If Niles is missing, install with the available package manager:
+3. Before replacing an installation that predates UUID-specific reports, have the
+   operator complete the worker cutover in `docs/setup.md`. Finish reports, back up and
+   verify caches, private evidence and uncommitted work outside the checkouts before any
+   close (the old version may delete data), close all workers with the old version, then
+   capture the historical baseline once per source machine. Defer the update if incomplete.
+   If Niles is missing, install with the available package manager:
    `brew tap Rhovian/niles && brew install niles` on Homebrew, or `cargo install niles` with
    Rust 1.89+. Otherwise download the official shell installer from
    `https://github.com/Rhovian/niles/releases/latest/download/niles-installer.sh`, inspect it,

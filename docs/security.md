@@ -44,9 +44,49 @@ no identity. Ended records cannot establish live ownership.
 The foreground runner records `ended_at` on return. A Niles project stop also records
 the verified lead's end after the multiplexer confirms termination. External pane loss,
 crashes and legacy records can leave the end unknown. Historical usage uses observed
-starts and usage buckets for unknown ends and caches inactive transcripts. Before
+starts and usage buckets for unknown ends and caches confirmed usage for inactive sessions. Before
 writing the brief, the runner locks a fresh session directory until completion.
 The lock prevents premature caching and excludes prune while the runner is active.
+
+Chat, usage and handoff select a single provider file for a launch. Claude uses the assigned
+session ID. Codex checks the working directory and opening generation or lead session
+directory. Local dates only narrow the initial search. After a unique match with a
+Codex thread UUID, Niles records its ID and relative location alongside the launch.
+Worker pin publication checks the generation under the lock used for archive moves.
+If busy, Niles rechecks the generation and returns the matched reader without
+writing a pin. The next lookup can retry publication.
+Subsequent reads verify that ID and opening in the plain or compressed rollout.
+A different thread at the pinned location is reported as a changed source. If both
+representations disappear, Niles reports the missing pin target and keeps the pin.
+Pi checks the opening against the generation, lead directory or saved legacy brief.
+A unique headerless Pi file can indicate live activity when no generation exists.
+It cannot verify historical usage. Pi and Codex forks with parent metadata cannot
+establish a launch.
+
+New ACP prompt records carry the runner session ID and configured worker generation.
+A restart before the submission marker preserves the interrupted transcript separately.
+Older prompts can supply a matching brief. An ACP usage journal alone cannot
+establish the launch. Archived Pi and ACP reads use the archived directory.
+
+Live chat follows the selected open file across moves. Capture and handoff allow
+appends and check the named file for replacement or shrinkage. When size or modification
+time changes, Niles compares SHA-256 samples of the opening and original append
+boundary, up to 4 KiB each. A rewrite confined to the unsampled middle can escape
+detection. These checks assume append-only provider logs.
+Provider files are trusted local records. An actor who can rewrite them can forge
+their IDs and messages. Read grants still apply to the selected project. Neither a
+matching launch nor a quoted turn proves that a provider accepted a message.
+
+The [one-time usage baseline](usage-baseline.md) checks evidence locally for
+each launch. Its caller supplies source-machine provenance. Recorded paths never authorize reading a live provider store.
+Only retained or recalculated buckets contribute to verified totals. Historical
+cache originals and uncertain records stay separate. Local worker and usage errors
+can include paths and OS errors. Background diagnostics retain categories and
+fingerprints. A transient read failure cannot establish a worker blocker.
+Remote streams end when the selected transcript changes. Worker permission
+reads recheck the generation after the socket reply, including for push.
+An inactive Codex lookup backs off for five minutes after a miss or read
+failure. Pin lock contention alone does not trigger backoff.
 
 Prune holds a shared directory lock through inspection and removal. Only a dated
 directory containing just a regular `lead.md` qualifies as an abandoned preparation.
@@ -113,7 +153,10 @@ are ignored by list, wait, watch and close and moved aside on reuse. A published
 launch owns the slot even if startup is interrupted. Spawn holds the wake cursor
 through launch and records `active` on confirmation. After interruption, wait and
 watch can probe the published target and report an unreported disappearance.
-A launcher exit writes `closed` to its pinned log. The worker stays visible and
+The shell enters the worker directory and checks for its UUID-specific script
+before reading the brief and opening the exit log there. The working directory
+stays pinned across a rename. The shell restores the agent's working directory
+and retains the open log descriptor for the exit line. The worker stays visible and
 closeable until archival. Activity and pane observations are separate from launch phase.
 
 List flags unreadable metadata without attributing sidecars to an unknown owner.
@@ -122,10 +165,50 @@ One unreadable worker record causes `niles wait` to fail for the entire workspac
 The failed poll leaves other workers’ pending reports undelivered and unconsumed.
 An explicit `--ack` for a previous batch is processed before polling.
 Legacy records have no UUID. Timestamp and path comparisons can miss reuse.
-New launches export `NILES_AGENT_GENERATION` so status can reject stale writers.
-Stage pins each gate log under the check-in lock, releases it before running the
-gate and rechecks ownership before recording results. Manual submissions without
-that variable and direct same-user file writes remain possible.
+Local close, including task, all-worker and project close, pins the selected
+launch and compares it under the worker reservation. Mutations require a UUID.
+Web and MCP clients select worker ID and generation together from a listing.
+Worker chat, permission answers, close and notification links retain that pair.
+A name alone cannot authorize a mutation. The UUID detects reuse and grants no
+access. A stale selection returns HTTP 409 or a tool error.
+Remote stop checks the supplied ID-to-UUID map before the first close.
+Unreadable metadata and missing UUIDs block stop. Complete the [local
+cutover](setup.md#worker-cutover) before upgrading. Each
+close rechecks under reservation. A late replacement can interrupt a group
+after earlier members have closed. Project stop checks for new workers under
+the exclusive project reservation before killing the session.
+
+UUID launches require the matching `NILES_AGENT_GENERATION` for every status.
+Status opens an existing regular log before taking the check-in lock and checks
+the same file is still there after locking. This also protects metadata-free
+probes when the original lock moves into an archive during the wait.
+
+Each artifact has one regular file. Both live and archived records keep
+`meta.json`, `brief.md` and `status.log` at the record root. New launches use
+`<generation>/launch.sh` and `<generation>/report.md` with the hyphenated UUID.
+Runtime report access requires a UUID and never probes the root report.
+Only the initial baseline capture on each source machine may interpret a
+recorded root `launch.sh` beside `worker/<id>/brief.md` as root `report.md`.
+Capture must deserialize the already captured, allowlisted metadata bytes.
+Both resolvers return relative names. Both export modes compare recorded paths lexically.
+Ordinary export rejects a UUID report if the recorded script used another layout.
+Never reopen live metadata, follow a recorded absolute path or glob for reports.
+Use the capture reader's allowlist, no-follow traversal,
+regular-file and single-link checks under the selected live or archived record.
+Record unknown layouts as explicit skips without probing alternatives. Archive
+names may contain compact UUIDs. The launch directory uses the hyphenated UUID.
+A stale editor can recreate an old UUID directory. That directory may travel
+with the replacement into its archive, but its report belongs to neither
+the replacement nor the original archive.
+
+Stage pins each gate log and starts the command under the
+check-in lock, releases it during execution and rechecks the generation before
+publishing results. Headless runners keep their startup generation for state,
+transcript, usage and attention writes, including error recovery. They check it
+before binding or removing the RPC socket. Archival takes the same lock.
+These checks protect against accidental reuse. A same-user process can still read
+a new UUID or write files directly. A gate already running can still affect its
+checkout or external systems.
 
 Worker reservations lock the exact ID and its ASCII lowercase spelling.
 Named access requires the exact directory
@@ -239,6 +322,45 @@ preserves distinctions between separators, hyphens, case and Unicode. Keys canno
 back to paths; project registration supplies the path. See [state layout](configuration.md#state-layout).
 Existing state is not carried over on upgrade; Niles does not migrate or look up old keys.
 
+### Local evidence export
+
+`niles export` copies private state into an operator-selected directory. Trust the local
+HOME, destination parent and filesystem permissions. Keep the directory outside Git and
+shared or synced locations. The bundle is plaintext. Review every file before disclosure.
+Export checks resolved destination ancestors for `.git` files, directories and links,
+and for bare repositories with `HEAD`, `objects` and `refs`. Use a trusted parent outside
+all worktrees, including worktrees configured solely through external Git settings.
+The command runs no Git processes. An operator moves the files manually and keeps the
+original manifest digest separately. `niles verify-export` checks that digest before
+following listed relative paths under the copy, rejecting links and checking each hash.
+Someone who can replace both the digest and the bundle can falsify the result.
+
+Registry links supply workspace strings for state keys. Export never visits their targets
+or resolves paths from record contents. It opens state components relative to HOME with
+no symlink following, accepts only single-link regular evidence files and creates a fresh
+private destination outside `~/.niles`. The [allowlist](configuration.md#local-export-format)
+excludes credential stores, environment dumps, scripts, panes and provider files.
+The explicit initial `--baseline` also reads shared reports and two legacy usage cache
+filenames. It preserves cache provenance and original bytes. For archived UUID
+workers and explicitly ended leads identified as ACP, the baseline checks local
+runner state and the first transcript line through the same bounded, no-follow,
+stamp-checked reader. It requires a submitted assignment with a runner session
+and a matching first user prompt before reading usage. A present binding must
+be complete and match the session and launch. Only an absent field permits the
+baseline to check an older timestamped opening against the recorded shared-report
+worker header or the original lead start prompt. Disputed evidence cannot supply
+totals. None of those three files
+is staged or exported, even on failure. Only derived outcomes enter the inventory.
+A separate bounded read budget protects mandatory capture from oversized
+classification inputs. Exceeding it records a gap. Unsafe links and detected
+changes still abort capture. Offline verification cannot independently repeat that calculation. Preserve the
+private originals. Unbound counts need independent corroboration
+of every bucket. An incomplete journal cannot verify totals. No provider stores,
+dashboard caches or completion markers are written. Ordinary capture never falls back to a shared
+report or reads legacy caches. Detected evidence changes prevent manifest publication.
+Records can contain credentials, paths, prompts, private code and untrusted instructions.
+Treat copied text as data. Export grants no remote access and runs no recorded commands.
+
 ### Worktree retirement
 
 Only workers spawned with `--worktree` can initiate retirement. Explicit `--tree` workers
@@ -250,12 +372,33 @@ trusts the local Git metadata and checkout storage. Anyone able to edit them can
 these records.
 
 When the last managed user closes, Niles checks for other users, local changes and unpushed
-commits under the tree lock. It moves an eligible checkout to a hidden staging path and
-unregisters it with Git before publishing a UUID directory under the project's `retired/`.
-Background deletion can stop at any point after publication. `niles prune --apply` deletes
-remaining UUID directories regardless of contents or age, even before dropping a missing
-project's registration. Hidden staging paths, symlinks and legacy trash are excluded.
-See [manual recovery](configuration.md#recovering-worktrees).
+commits under the tree lock. Other editors can still save after this check. Niles records
+the commit and branch in `retired/retained-<uuid>/origin` and moves the working directory
+to the sibling `files/`. It moves the `.git` pointer out of that directory before Git can
+reuse the registration for a new worker. If Git refuses removal, Niles restores the
+pointer and checkout. Successful removal discards the pointer and Git administrative
+state such as the index. The recorded commit ID does not prevent Git garbage collection.
+Close, prune and deregistration leave retained files (including ignored secrets) on disk
+until the operator explicitly deletes them. See [recovery](configuration.md#recovering-worktrees).
+
+`niles checkouts` trusts the local home, project state and Niles-created origin records.
+Inventory and preview read checkout metadata without taking a write lock. Inventory
+reports failed inspections as ineligible entries. Disposal independently requires
+a successful inspection of an exact directory name, even on case-insensitive storage.
+It requires an operator shell, a UUID in the current workspace and a matching preview token.
+Under the exclusive project reservation, Niles checks the workspace, UUID, device and
+inodes of the retained directory and payload against the origin. It refuses active
+worker references and any quarantine evidence. A damaged worker could share any
+checkout, so this evidence also blocks retirement and protects active trees on deregistration.
+
+The token binds the origin, names, identities, modes, sizes and change and modification
+times. It provides a freshness check. It grants no authority and does not hash file contents.
+Niles opens each directory below the home by descriptor without following links, rejects
+filesystem crossings in the payload and rechecks each reviewed entry before unlinking.
+Nested symlinks are unlinked as links. New entries are never recursively swept up.
+Deletion is irreversible and can stop partway. Stop editors and other writers before
+applying. Same-user writers can forge local state or race a final check and unlink.
+See [disposal](configuration.md#disposing-of-a-retained-checkout).
 
 ### Project deregistration
 
@@ -267,12 +410,13 @@ coordinate cooperating clients. Same-user writers can bypass them or race a chec
 
 Choosing `deregister` in the explorer's project menu immediately deletes the project's
 `~/.niles/state/<workspace key>/@state/` folder (including archives and saved configuration)
-and managed worktrees, including uncommitted files. Niles also reserves the project session
+and active managed worktrees, including uncommitted files. Niles also reserves the project session
 and closes a session tagged with the project path on the selected
 backend. It deletes worker metadata even when a worker is live or its window was lost.
 Close workers first, including those running on other servers. Check for surviving
-processes from quarantined workers before deregistering. Their evidence directory
-is separate from the managed worktrees that deregistration removes.
+processes from quarantined workers before deregistering. When quarantine evidence exists,
+deregistration preserves both the evidence and all active managed worktrees. The explorer
+reports when quarantine leaves the worktrees and their Git registrations in place.
 
 The original checkout, unrelated sessions and external worktrees are preserved. An error
 can leave some trees removed and the registration retained for retry. If the project is missing,

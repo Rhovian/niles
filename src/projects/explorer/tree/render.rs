@@ -194,8 +194,8 @@ impl Tree {
                             ));
                         }
                     }
-                    Member::Lost(id) => line.spans.extend([
-                        Span::raw(format!("{id} ")),
+                    Member::Lost(worker) => line.spans.extend([
+                        Span::raw(format!("{} ", worker.id)),
                         Span::styled("window lost", theme.style(StyleKey::Lost)),
                     ]),
                 }

@@ -7,6 +7,7 @@ use axum::{
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::form_urlencoded;
 
@@ -59,19 +60,22 @@ pub(super) async fn stop(
     Path(project): Path<String>,
     Extension(grants): Extension<Arc<Grants>>,
     selection: Selection,
+    axum::Json(workers): axum::Json<BTreeMap<String, uuid::Uuid>>,
 ) -> Result<StatusCode, ApiError> {
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN);
     }
     Ok(
-        match blocking(move || lifecycle::stop(&project, selection.candidate.as_deref())).await? {
+        match blocking(move || lifecycle::stop(&project, selection.candidate.as_deref(), &workers))
+            .await?
+        {
             Stop::Stopped => StatusCode::OK,
             Stop::NotRunning => StatusCode::NOT_FOUND,
         },
     )
 }
 pub(super) async fn close(
-    Path((project, id)): Path<(String, String)>,
+    Path((project, id, generation)): Path<(String, String, uuid::Uuid)>,
     Extension(grants): Extension<Arc<Grants>>,
     selection: Selection,
 ) -> Result<StatusCode, ApiError> {
@@ -80,7 +84,7 @@ pub(super) async fn close(
     }
     Ok(
         match blocking(move || {
-            lifecycle::close_worker(&project, &id, selection.candidate.as_deref())
+            lifecycle::close_worker(&project, &id, generation, selection.candidate.as_deref())
         })
         .await?
         {

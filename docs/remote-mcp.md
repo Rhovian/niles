@@ -41,7 +41,14 @@ remote:
 A `read` grant allows project and session listings and transcript reads. An `operate`
 grant also allows starting and stopping the saved lead session, messaging the lead or
 a worker, and closing a worker. Lead tools take the registered `project` name. Worker
-tools also take the `worker_id` returned by `list_projects`. Message tools take `text`.
+tools require both `worker_id` and `generation` from the same `list_projects`
+row. Pass the row’s `id` as `worker_id`. Message tools also take `text`.
+For `stop_lead`, pass `workers` as a JSON object mapping each listed worker ID
+to its generation UUID, including lost workers. Use `{}` for an empty list.
+A stale selection returns a tool error. List again and confirm the new selection
+before retrying. Unreadable workers and workers without launch UUIDs block
+`stop_lead`. Resolve worker errors locally before retrying. Refresh cached tool
+schemas at [cutover](setup.md#worker-cutover).
 Call `read_lead_events` or `read_worker_events` again to refresh the bounded recent
 transcript snapshot. The MCP endpoint uses stateless Streamable HTTP with JSON responses.
 

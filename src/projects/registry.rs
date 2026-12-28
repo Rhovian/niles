@@ -133,7 +133,7 @@ impl Entry {
     }
 }
 
-pub(super) fn directory() -> Result<Utf8PathBuf> {
+pub(crate) fn directory() -> Result<Utf8PathBuf> {
     Ok(util::home_dir()?.join(".niles/projects"))
 }
 
@@ -179,7 +179,7 @@ pub(crate) fn find(name: &str) -> Result<Option<Entry>> {
 }
 
 /// Close the registered project's session and remove its orchestration data.
-pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<()> {
+pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<String> {
     if !entry.path.is_absolute()
         || entry.path.parent().is_none()
         || entry.path.components().any(|part| {
@@ -201,10 +201,14 @@ pub(super) fn deregister(entry: &Entry, selection: Option<&str>) -> Result<()> {
         );
         super::lifecycle::kill(entry, &owner)?;
     }
-    worker::remove_project_worktrees(&entry.path)?;
+    let note = worker::remove_project_worktrees(&entry.path)?;
     util::remove_dir_all_if_exists(&paths::project_dir(&entry.path)?)?;
     fs::remove_file(&link).with_context(|| format!("remove registration {link}"))?;
-    Ok(())
+    let name = entry.name.as_str();
+    Ok(match note {
+        Some(reason) => format!("deregistered {name}, {reason}"),
+        None => format!("deregistered {name}"),
+    })
 }
 
 #[cfg(test)]
@@ -254,6 +258,13 @@ mod tests {
         git(&["worktree", "add", external.as_str(), "external"]);
         atomic_write(tree.join("dirty"), "uncommitted").unwrap();
         let state = paths::project_dir(&project).unwrap();
+        let evidence = state.with_file_name("@worker-quarantine").join("unknown");
+        fs::create_dir_all(&evidence).unwrap();
+        let note = deregister(&entry, None).unwrap();
+        assert!(note.contains("quarantine"));
+        assert!(tree.join("dirty").exists());
+        fs::remove_dir(&evidence).unwrap();
+        let entry = registered(&project);
         let created_at = "2026-01-01T00:00:00Z".parse().unwrap();
         test_support::write_worker_meta(&project, "w", "api:w", created_at, None);
         let link = directory().unwrap().join(entry.name.as_str());

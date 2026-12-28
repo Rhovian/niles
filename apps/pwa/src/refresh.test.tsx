@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact
 import { App } from './App';
 
 const session = { id: 'solo', project: 'notes', agent: { family: 'codex', entry_skill: 'solo' }, waiting: false, worker_count: 0 };
-const response = (sessions: unknown[]) => json({ api_version: 1, sessions });
+const response = (sessions: unknown[]) => json({ api_version: 2, sessions });
 const projects = [{ name: 'notes', state: 'running' as const, workers: [] }];
 async function openLead() {
   openMenu();

@@ -1,8 +1,8 @@
-use super::super::{Control, DecisionResult, Permission, prepare_socket};
+use super::super::{Control, DecisionResult, Permission, SessionDir, prepare_socket};
 use crate::diagnostics::{self, Cause, Context, Operation};
 use crate::harness::operations::InputDisposition;
 use anyhow::Result;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use serde::Serialize;
 use std::fs;
 use std::io::ErrorKind;
@@ -19,10 +19,21 @@ pub(super) enum Reply<'a> {
     Decision(DecisionResult),
 }
 
-pub(super) struct SocketPath(Utf8PathBuf);
+pub(super) struct SocketPath(Utf8PathBuf, SessionDir);
 impl Drop for SocketPath {
     fn drop(&mut self) {
         let context = || Context::session_only(self.0.as_str());
+        // A replacement may already have rebound the same RPC address.
+        let _launch = match self.1.lock() {
+            Ok(lock) => lock,
+            Err(error) => {
+                let cause = Cause::from_error(&error);
+                if !matches!(cause, Cause::StaleWorker | Cause::NotFound) {
+                    diagnostics::warn(Operation::AcpSocketCleanup, context(), cause);
+                }
+                return;
+            }
+        };
         if fs::remove_file(&self.0).is_err() {
             diagnostics::warn(Operation::AcpSocketCleanup, context(), Cause::Io);
         }
@@ -33,15 +44,15 @@ impl Drop for SocketPath {
         }
     }
 }
-pub(super) fn bind(dir: &Utf8Path) -> Result<(UnixListener, SocketPath)> {
-    let path = prepare_socket(dir)?;
+pub(super) fn bind(dir: &SessionDir) -> Result<(UnixListener, SocketPath)> {
+    let path = prepare_socket(&dir.path)?;
     match fs::remove_file(&path) {
         Ok(()) => (),
         Err(err) if err.kind() == ErrorKind::NotFound => (),
         Err(err) => return Err(err.into()),
     }
     let listener = UnixListener::bind(&path)?;
-    Ok((listener, SocketPath(path)))
+    Ok((listener, SocketPath(path, dir.clone())))
 }
 
 pub(super) async fn read_control(stream: UnixStream) -> (Result<Control>, OwnedWriteHalf) {
@@ -72,4 +83,21 @@ pub(super) fn send_reply(reply: Option<OwnedWriteHalf>, result: Result<Reply<'_>
         eprintln!("ACP command: {err:#}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn stale_socket_cleanup_preserves_rebound_listener() {
+    use crate::test_support;
+    let project = test_support::temp_test_path("rebound");
+    let session = SessionDir::fixture(&project);
+    let old = bind(&session).unwrap();
+    test_support::replace_generation(&session.path, "active");
+    let current = bind(&SessionDir::open(&session.path).unwrap()).unwrap();
+    let socket = super::super::socket_dir(&session.path).join("rpc");
+    drop(old);
+    UnixStream::connect(&socket).await.unwrap();
+    drop(current);
+    assert!(!socket.exists());
+    test_support::remove_workspace(&project).unwrap();
 }

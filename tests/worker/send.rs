@@ -45,11 +45,12 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
     assert!(brief.contains("task_label: auth"));
     assert!(brief.contains("Fix auth"));
     assert!(brief.contains("report_file:"));
-    assert!(brief.contains("worker/auth-fix/report.md"));
     assert!(brief.contains("niles agent status --help"));
 
-    let launch =
-        fs::read_to_string(state_dir(&env.root).join("worker/auth-fix/launch.sh")).unwrap();
+    let launch = fs::read_to_string(launch::script(
+        &state_dir(&env.root).join("worker/auth-fix"),
+    ))
+    .unwrap();
     let assignment = launch
         .lines()
         .find(|line| line.starts_with("export NILES_AGENT_DIR="))
@@ -71,11 +72,7 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
     );
     assert!(launch.contains("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"));
     assert!(launch.contains("CLAUDE_CODE_DISABLE_AGENT_VIEW=1"));
-    // The agent runs as a child, not via exec, so the script survives to report its exit.
     assert!(launch.contains("'claude'"), "{launch}");
-    assert!(!launch.contains("exec "), "{launch}");
-    assert!(launch.contains("|| code=$?"), "{launch}");
-    assert!(launch.contains(">> \"$STATUS\""), "{launch}");
 
     let peek = env
         .niles(&env.root, &["peek", "auth-fix", "--lines", "7"])

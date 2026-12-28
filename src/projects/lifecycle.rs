@@ -3,6 +3,8 @@ use super::registry;
 use crate::workspace_manifest;
 use crate::{mux, store::Scope, theme::Theme, worker};
 use anyhow::Result;
+#[cfg(feature = "remote")]
+use std::collections::BTreeMap;
 
 #[cfg(feature = "remote")]
 pub(crate) enum Start {
@@ -82,7 +84,11 @@ fn start_on(
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn stop(name: &str, selection: Option<&str>) -> Result<Stop> {
+pub(crate) fn stop(
+    name: &str,
+    selection: Option<&str>,
+    workers: &BTreeMap<String, uuid::Uuid>,
+) -> Result<Stop> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Stop::NotRunning);
     };
@@ -101,10 +107,40 @@ pub(crate) fn stop(name: &str, selection: Option<&str>) -> Result<Stop> {
         );
         Ok(())
     };
-    for worker in worker::live_worker_locations(&entry.path)? {
-        revalidate()?;
-        worker::close_owned_worker(&entry.path, &worker.id, Some((owner.server, &session)))?;
+    // Check the entire selected session before closing its first member.
+    let scope = (owner.server, &session);
+    let mut selected = Vec::new();
+    for snapshot in worker::snapshot::metadata_snapshot(&entry.path)? {
+        let unavailable = mux::OwnershipError::WorkerUnavailable;
+        let meta = snapshot.metadata().map_err(|_| unavailable)?;
+        let Some(state) =
+            worker::project_window_state(meta, &entry.path, &snapshot.id, Some(scope))
+        else {
+            continue;
+        };
+        let generation = meta.generation();
+        let worker::meta::Generation::Launch(id) = generation else {
+            return Err(unavailable.into());
+        };
+        anyhow::ensure!(
+            !matches!(state, mux::TargetState::Unknown { .. }),
+            unavailable
+        );
+        anyhow::ensure!(
+            workers.get(&snapshot.id) == Some(&id),
+            mux::OwnershipError::StaleWorker
+        );
+        selected.push(worker::PublishedWorker {
+            generation,
+            id: snapshot.id,
+            worker_dir: snapshot.worker_dir,
+        });
     }
+    for worker in selected {
+        revalidate()?;
+        worker::close_owned_worker(&entry.path, &worker, Some((owner.server, &session)))?;
+    }
+    let _project = worker::reserve_empty_session(&entry.path, (owner.server, &session))?;
     revalidate()?;
     kill(&entry, &owner)?;
     Ok(Stop::Stopped)
@@ -127,22 +163,30 @@ pub(super) fn kill(entry: &registry::Entry, owner: &super::ownership::Owner) -> 
 
 pub(super) fn close_entry_worker(
     entry: &registry::Entry,
-    id: &str,
+    worker: &worker::PublishedWorker,
     selection: Option<&str>,
 ) -> Result<Option<String>> {
     let _lock = Scope::ProjectSession(&entry.path).reserve()?;
     let owner = entry.resolve(selection)?;
     let session = entry.name.session()?;
     let scope = owner.as_ref().map(|owner| (owner.server, &session));
-    worker::close_owned_worker(&entry.path, id, scope)
+    worker::close_owned_worker(&entry.path, worker, scope)
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn close_worker(name: &str, id: &str, selection: Option<&str>) -> Result<Closed> {
+pub(crate) fn close_worker(
+    name: &str,
+    id: &str,
+    generation: uuid::Uuid,
+    selection: Option<&str>,
+) -> Result<Closed> {
     let Some(entry) = registry::find(name)? else {
         return Ok(Closed::NotFound);
     };
-    Ok(match close_entry_worker(&entry, id, selection)? {
+    let Some(worker) = worker::PublishedWorker::find(&entry.path, id, generation)? else {
+        return Ok(Closed::NotFound);
+    };
+    Ok(match close_entry_worker(&entry, &worker, selection)? {
         Some(_) => Closed::Closed,
         None => Closed::NotFound,
     })

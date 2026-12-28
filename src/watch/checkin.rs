@@ -11,7 +11,7 @@ use crate::telemetry::SessionState;
 use crate::wait::cursor::lock_exclusive;
 use crate::worker::meta::Generation;
 use crate::worker::{self, ActionableWake, WorkerSnapshot};
-use crate::{store, util};
+use crate::{store, util, wake};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -97,6 +97,31 @@ impl Checkin {
     /// land between them and be removed or overwritten.
     pub(crate) fn lock(worker_dir: &Utf8Path) -> Result<File> {
         lock_exclusive(&worker_dir.join(LOCK_FILE))
+    }
+
+    // Wait may hold the delivery gate while discovering a transcript. Archive
+    // takes this lock before the gate, so a pin must never wait here.
+    pub(crate) fn try_lock_for_pin(dir: &Utf8Path) -> Result<Option<File>> {
+        let lock = store::open_lock_file(&dir.join(LOCK_FILE))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    // Archive can move the lock while a writer waits. Pin the log before
+    // queuing so even a metadata-free probe cannot enter a new publication.
+    pub(crate) fn lock_for_status(dir: &Utf8Path, selected: &File) -> Result<File> {
+        use std::os::unix::fs::MetadataExt;
+        let lock = Self::lock(dir)?;
+        let held = selected.metadata()?;
+        let named = fs::symlink_metadata(wake::status_log_path(dir))?;
+        anyhow::ensure!(
+            (held.dev(), held.ino()) == (named.dev(), named.ino()),
+            "worker generation changed before status"
+        );
+        Ok(lock)
     }
 
     /// Archive takes this lock across the move. Validate after locking in
@@ -251,6 +276,14 @@ mod tests {
     #[test]
     fn arm_state_round_trips_and_replaces_whole_files() {
         let dir = temp_dir("round-trip");
+        let log = wake::status_log_path(&dir);
+        atomic_write(&log, "").unwrap();
+        let selected = File::open(&log).unwrap();
+        atomic_write(&log, "").unwrap();
+        assert_err_contains(
+            Checkin::lock_for_status(&dir, &selected),
+            "generation changed",
+        );
         let armed = Checkin::armed(
             Delay::seconds(90),
             Recheck::Fixed(Delay::seconds(600)),

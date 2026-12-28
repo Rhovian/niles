@@ -1,13 +1,12 @@
 use super::{
-    Family, Opening, SessionLink, TextBlock, TextRole, TranscriptFile, TranscriptReader,
-    commands::Commands, file_turns,
+    Family, SessionLink, TextBlock, TextRole, TranscriptFile, TranscriptReader, commands::Commands,
+    file_turns,
 };
 use crate::{harness::acp, util};
 use anyhow::{Context, Result, bail, ensure};
 use camino::Utf8Path;
 use std::collections::HashSet;
 use std::fmt::Display;
-use std::os::unix::fs::MetadataExt;
 
 const MAX_BYTES: usize = 16_000;
 const OMITTED: &str = "Some history omitted or clipped.\n";
@@ -19,9 +18,7 @@ impl SessionLink {
             Self::Pi { session_dir } => {
                 session_dir == &worker.join("pi") && session_dir.symlink_metadata()?.is_dir()
             }
-            Self::Claude { session_id } => {
-                Utf8Path::new(session_id).file_name() == Some(session_id)
-            }
+            Self::Claude { .. } => true,
             Self::Codex => header.lines().any(|line| line.starts_with("generation: ")),
         };
         ensure!(
@@ -78,12 +75,16 @@ impl TranscriptReader {
             for turn in turns {
                 // Providers can persist project instructions before the opening brief.
                 if history.records.is_empty() {
-                    if turn.role == TextRole::User
-                        && let TextBlock::Text { text } = turn.content
-                        && text.trim_end_matches('\n') == opening.trim_end_matches('\n')
-                    {
-                        history.opening(number, brief)?;
+                    if turn.context_before_brief(provider) {
+                        continue;
                     }
+                    ensure!(
+                        turn.role == TextRole::User
+                            && matches!(turn.content, TextBlock::Text { text }
+                        if text.trim_end_matches('\n') == opening.trim_end_matches('\n')),
+                        "source transcript does not contain this worker's brief"
+                    );
+                    history.opening(number, brief)?;
                     continue;
                 }
                 let (kind, label, text) = match (turn.role, turn.content) {
@@ -108,33 +109,24 @@ impl TranscriptReader {
         // Codex materializes a plain copy before unlinking the compressed file.
         // Prefer its appended records, or name both paths for a move after rendering.
         // https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/rollout/src/compression.rs
-        let named = self.path.symlink_metadata();
-        let selected = match &self.file {
-            TranscriptFile::Live(reader) => reader.get_ref(),
-            TranscriptFile::Cold(source) => {
-                let (file, workspace) = source.as_ref().context("exhausted transcript")?;
-                let plain = self.path.with_extension("");
-                if plain.try_exists()? {
-                    return Self::open_codex(&plain, workspace, Opening::Brief(brief))?
-                        .context("materialized transcript does not match the source worker")?
-                        .handoff(id, family, brief);
-                }
-                let generation = brief
-                    .lines()
-                    .find(|line| line.starts_with("generation: "))
-                    .context("missing launch generation")?;
-                history.header.push_str(&format!(
-                    "If materialized, use {plain:?} with opening {generation:?}.\n"
-                ));
-                file
+        if let TranscriptFile::Cold(source) = &self.file {
+            let (_, workspace, opening) = source.as_ref().context("exhausted transcript")?;
+            let plain = self.path.with_extension("");
+            if plain.try_exists()? {
+                return Self::candidate(&plain, &SessionLink::Codex, workspace, opening)?
+                    .filter(|plain| plain.evidence == self.evidence)
+                    .context("materialized transcript does not match the source worker")?
+                    .handoff(id, family, brief);
             }
+            let generation = brief
+                .lines()
+                .find(|line| line.starts_with("generation: "))
+                .context("missing launch generation")?;
+            history.header.push_str(&format!(
+                "If materialized, use {plain:?} with opening {generation:?}.\n"
+            ));
         }
-        .metadata()?;
-        let named = named?;
-        ensure!(
-            named.dev() == selected.dev() && named.ino() == selected.ino(),
-            "source transcript replaced during handoff"
-        );
+        self.check_source()?;
         Ok(history)
     }
 }

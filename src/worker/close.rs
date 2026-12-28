@@ -1,11 +1,11 @@
 use super::archive::{Archive, save_final_pane};
-use super::meta::{Generation, WorkerMeta, WorkerTree, read_meta_if_exists};
+use super::meta::{Generation, WorkerMeta, WorkerTree};
 use super::resolve::{action_window, no_live_worker_message};
 use super::validation::{validate_id, validate_task_label};
 use super::worktree;
 use crate::commands::Output;
 use crate::mux::{self, TargetState, WindowTarget};
-use crate::store::{self, Scope};
+use crate::store::{Lock, Scope};
 use crate::util;
 use crate::wake::{self, WakeKind};
 use anyhow::{Context, Result, bail, ensure};
@@ -50,7 +50,10 @@ pub fn worker_close(
 ) -> Result<()> {
     match (id, task_label, all) {
         (Some(id), None, false) => {
-            let outcome = close_worker_once(&id, None)?;
+            validate_id(&id)?;
+            let (_, meta) = super::resolve::live_record(&util::current_dir_utf8()?, &id)?
+                .with_context(|| no_live_worker_message(&id))?;
+            let outcome = close_worker_once(&id, meta.generation())?;
             print_single_close_outcome(&outcome, output)?;
             Ok(())
         }
@@ -89,7 +92,7 @@ fn close_worker_group(label: Option<&str>, output: &mut Output<'_>) -> Result<()
     )?;
     let mut failures = Vec::new();
     for (id, generation) in selected {
-        match generation.and_then(|generation| close_worker_once(&id, Some(generation))) {
+        match generation.and_then(|generation| close_worker_once(&id, generation)) {
             Ok(outcome) => print_group_close_success(&outcome, output)?,
             Err(err) => {
                 writeln!(output.out, "  {id},failed,-")?;
@@ -153,24 +156,44 @@ fn print_group_close_success(outcome: &WorkerCloseOutcome, output: &mut Output<'
 
 #[derive(Clone, Copy)]
 enum Lookup<'a> {
-    Local(Option<Generation>),
+    Local,
     Owned(Option<(&'static dyn mux::Backend, &'a mux::SessionName)>),
 }
 
-fn close_worker_once(id: &str, expected: Option<Generation>) -> Result<WorkerCloseOutcome> {
-    close_at(&util::current_dir_utf8()?, id, Lookup::Local(expected))?
+fn close_worker_once(id: &str, expected: Generation) -> Result<WorkerCloseOutcome> {
+    close_at(&util::current_dir_utf8()?, id, expected, Lookup::Local)?
         .with_context(|| no_live_worker_message(id))
+}
+
+// Keep spawn excluded between the final inventory and the session kill.
+pub(crate) fn reserve_empty_session(
+    project: &Utf8Path,
+    scope: (&dyn mux::Backend, &mux::SessionName),
+) -> Result<Lock> {
+    let lock = Scope::Project(project).reserve()?;
+    for worker in super::snapshot::metadata_snapshot(project)? {
+        let unavailable = mux::OwnershipError::WorkerUnavailable;
+        let meta = worker.metadata().context(unavailable)?;
+        let (server, state, target) =
+            action_window(meta, project, &worker.id).context(unavailable)?;
+        if super::resolve::in_session(scope, server, &state, &target) {
+            ensure!(
+                meta.launch_id().is_some() && !matches!(state, TargetState::Unknown { .. }),
+                unavailable
+            );
+            bail!(mux::OwnershipError::StaleWorker);
+        }
+    }
+    Ok(lock)
 }
 
 pub(crate) fn close_owned_worker(
     project: &Utf8Path,
-    id: &str,
+    worker: &super::PublishedWorker,
     scope: Option<(&'static dyn mux::Backend, &mux::SessionName)>,
 ) -> Result<Option<String>> {
-    if validate_id(id).is_err() {
-        return Ok(None);
-    }
-    let Some(outcome) = close_at(project, id, Lookup::Owned(scope))? else {
+    let Some(outcome) = close_at(project, &worker.id, worker.generation, Lookup::Owned(scope))?
+    else {
         return Ok(None);
     };
     let mut bytes = Vec::new();
@@ -192,17 +215,21 @@ pub(crate) fn close_owned_worker(
 fn close_at(
     project: &Utf8Path,
     id: &str,
+    expected: Generation,
     lookup: Lookup<'_>,
 ) -> Result<Option<WorkerCloseOutcome>> {
     validate_id(id)?;
     let _project_lock = Scope::Project(project).reserve_shared()?;
     let _worker_lock = Scope::Worker(project, id).reserve()?;
-    let Some(worker_dir) = store::worker_location(project, id)? else {
+    let Some((worker_dir, meta)) = super::resolve::live_record(project, id)? else {
         return Ok(None);
     };
-    let Some(meta) = read_meta_if_exists(&worker_dir)? else {
-        return Ok(None);
-    };
+    ensure!(
+        expected == meta.generation(),
+        anyhow::Error::new(mux::OwnershipError::StaleWorker)
+            .context(format!("worker {id} changed before close"))
+    );
+    expected.require_launch()?;
     let target = match lookup {
         Lookup::Owned(scope) => {
             let (server, state, target) =
@@ -218,11 +245,7 @@ fn close_at(
             }
             Ok((server, state, target))
         }
-        Lookup::Local(expected) => {
-            ensure!(
-                expected.is_none_or(|g| g == meta.generation()),
-                "worker {id} changed before close"
-            );
+        Lookup::Local => {
             let server = mux::backend();
             meta.check_local_socket()?;
             mux::local_name(&meta.window)?;
