@@ -190,9 +190,10 @@ pub(crate) fn wait_health(
     if window.is_gone() {
         return Ok(Some(WaitHealth::Gone));
     }
-    let mut snapshot = WorkerSnapshot::new(meta.id.clone(), dir.to_path_buf(), None);
-    snapshot.meta = Some(meta);
-    Ok(Some(match worker_session(&snapshot, now)?.state {
+    let activity = usage::meta_session(&meta, now)?;
+    // A failed probe must abort the batch before wait can acknowledge any report.
+    activity.blocker?;
+    Ok(Some(match activity.state {
         SessionState::Waiting => WaitHealth::Idle,
         SessionState::NeedsAttention => WaitHealth::NeedsAttention,
         SessionState::Starting | SessionState::Working => WaitHealth::Running,
