@@ -105,6 +105,10 @@ text is returned. Run matching web/backend releases on every host.
 
 ## Restart, upgrade and uninstall
 
+Before upgrading to v2, complete the [local worker cutover](setup.md#worker-cutover)
+on each host. Old close can delete checkout data. Preserve and verify caches,
+private evidence and uncommitted work outside the checkouts before any close.
+
 Run `niles doctor` from the service user's terminal to compare the `niles` on PATH, the service's
 configured executable, and the running executable. Doctor also checks whether the configured
 binary includes `remote`. Older binaries that omit features from `--version` report `unknown`.
@@ -150,6 +154,26 @@ host uses the same key, creates or reuses one browser subscription, and register
 each `/h/<id>/api/push/subscribe`. All hosts must be awake during registration. A failed
 registration names the host; retry after fixing it. Enable notifications again after migrating from relay identity or adding a host. Notifications display the originating host
 and open its session even when other hosts use the same session ID.
+
+### Worker launch selection and cutover
+
+Use matching v2 servers and web clients on all hosts. Refresh MCP tool schemas
+and discard old worker notification links. Follow the [local cutover](setup.md#worker-cutover)
+before replacing any runtime. Finish reports, verify backups, close all workers
+with the old version and capture the baseline once per source machine.
+The new runtime reads only UUID-specific reports. The baseline is the only
+reader that interprets earlier report layouts.
+
+Keep the `id` and `generation` UUID together from `GET /api/projects`. Use
+`/api/projects/:project/workers/:id/launches/:generation` for close and as
+the base for events, messages and permission decisions. A project stop requires
+a JSON map of worker IDs to generation UUIDs from the listing, including lost
+workers. Use `{}` when empty. A replacement or unlisted worker in the selected
+session causes HTTP 409. Refresh and select again before retrying.
+An unavailable worker, including one with unreadable metadata or no launch UUID,
+blocks remote stop. The web client disables Stop for listings with worker errors.
+For a worker-unavailable conflict inspect the listing and resolve the error locally.
+Refreshing cannot supply a missing UUID.
 
 ### Session candidate requests
 

@@ -2,8 +2,8 @@ use super::support::*;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::symlink;
 use std::process::{Command, Output};
-use std::thread;
-use std::time::{Duration, Instant};
+
+mod retained;
 
 struct Repo {
     env: TestEnv,
@@ -38,6 +38,10 @@ impl Repo {
             workspace,
             tree,
         }
+    }
+
+    fn retired(&self) -> PathBuf {
+        self.tree.ancestors().nth(2).unwrap().join("retired")
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -151,47 +155,56 @@ TMUX_NEW_WINDOW_HOOK= "$NILES_TEST_BIN" spawn --skill worker second Fix >> "$RAC
     atomic_write(repo.workspace.join(".git/info/exclude"), "/target/\n").unwrap();
     fs::create_dir(repo.tree.join("target")).unwrap();
     atomic_write(repo.tree.join("target/artifact"), "ignored").unwrap();
-    let release = repo.env.root.join("release-delete");
     write_executable(
-        &repo.env.bin.join("rm"),
-        "#!/bin/sh\nfor tick in $(seq 100); do\n  if [ -f \"$RELEASE_DELETE\" ]; then exec /bin/rm \"$@\"; fi\n  sleep 0.05\ndone\nexit 1\n",
+        &repo.env.bin.join("git"),
+        r#"#!/bin/sh
+export PATH="${PATH#*:}"
+git "$@" || exit $?
+if [ "$*" = "submodule status" ]; then printf 'late save\n' > file; fi
+"#,
     );
-    let close = repo
-        .command(&["close", "managed"])
-        .env("RELEASE_DELETE", &release)
-        .output()
-        .unwrap();
+    let close = repo.run(&["close", "managed"]);
     assert_command_success("close managed", &close);
-    assert!(stdout_of(&close).contains("tree: removed:"));
     assert!(!repo.tree.exists());
     let registered = git(&repo.workspace, &["worktree", "list", "--porcelain", "-z"]);
     assert!(registered.contains(&format!("worktree {stale}\0")));
     assert!(!registered.contains(&format!("worktree {}\0", repo.tree.display())));
-    let reused = repo.env.root.join("reused");
-    let reused = reused.to_str().unwrap();
-    git(&repo.workspace, &["worktree", "add", reused, "fix/x"]);
-    let trash = repo.tree.ancestors().nth(2).unwrap().join("retired");
-    let mut entries = trash.read_dir().expect("expected retired checkout");
-    let retired = entries.next().unwrap().unwrap().path();
-    assert!(entries.next().is_none());
-    assert!(retired.join("target/artifact").exists());
+    repo.spawn("reused", false);
     register_project(&repo.env, "live", &repo.workspace);
-    let prune = repo.run(&["prune"]);
+    let prune = repo.run(&["prune", "--apply", "--older-than", "0"]);
     assert_command_success("prune", &prune);
-    assert_eq!(
-        stdout_of(&prune),
-        format!("would remove {}\n", retired.display())
-    );
-    atomic_write(release, "").unwrap();
-    let started = Instant::now();
-    while retired.exists() && started.elapsed() < Duration::from_secs(5) {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!retired.exists(), "trash deletion must finish after close");
+    let mut entries = repo.retired().read_dir().unwrap();
+    let retained = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    let origin = read_json(retained.join("origin"));
+    let files = retained.join("files");
+    let probe = Command::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(&files)
+        .output()
+        .unwrap();
+    assert!(!probe.status.success(), "{}", stdout_of(&probe));
+    let saved = fs::read_to_string(files.join("file")).unwrap();
+    assert_eq!(saved, "late save\n");
+    assert!(files.join("target/artifact").exists());
+    assert!(stdout_of(&close).contains(&format!("tree: retained: {}", retained.display())));
+
+    let id = json_field(&origin, "/id").as_str().unwrap();
+    let token = repo.preview_token(id);
+    repo.spawn("shared", false);
+    let slot = state_dir(&repo.workspace).join("worker/shared/meta.json");
+    atomic_write(slot, "{").unwrap();
+    assert_command_success("quarantine", &repo.run(&["quarantine", "shared"]));
+    let close = repo.run(&["close", "reused"]);
+    assert_success_contains("shared quarantine", &close, "kept: a quarantined worker");
+    assert!(repo.tree.join("file").exists());
+    let blocked = repo.run(&["checkouts", "dispose", id, "--apply", &token]);
+    assert_failure_contains("quarantine", &blocked, "quarantined worker");
+    assert!(files.join("file").exists());
 }
 
 #[test]
-fn close_keeps_replaced_dirty_unpushed_and_detached_trees() {
+fn close_keeps_replaced_locked_dirty_unpushed_and_detached_trees() {
     let repo = Repo::new("niles-managed-keep");
     let kept = |id: &str, reason: &str| {
         let close = repo.run(&["close", id]);
@@ -206,6 +219,17 @@ fn close_keeps_replaced_dirty_unpushed_and_detached_trees() {
     git(&repo.workspace, &["worktree", "add", tree, "fix/x"]);
     kept("replaced", "cannot verify");
     git(&repo.workspace, &["worktree", "remove", tree]);
+    repo.spawn("locked", false);
+    git(&repo.workspace, &["worktree", "lock", tree]);
+    let close = repo.run(&["close", "locked"]);
+    assert!(!close.status.success());
+    assert!(stderr_of(&close).contains("git worktree remove"));
+    assert!(repo.retired().read_dir().unwrap().next().is_none());
+    assert_eq!(
+        fs::read_to_string(repo.tree.join("file")).unwrap(),
+        "base\n"
+    );
+    git(&repo.workspace, &["worktree", "unlock", tree]);
     repo.spawn("dirty", false);
     atomic_write(repo.tree.join("untracked"), "change").unwrap();
     kept("dirty", "1 uncommitted files");
@@ -240,7 +264,7 @@ fn initialized_submodule_blocks_retirement() {
 #[test]
 fn group_close_keeps_tree_result_inside_the_table() {
     for (fail, expected) in [
-        ("0", "removed:"),
+        ("0", "retained:"),
         ("1", "kept: worker window may still be running"),
     ] {
         let repo = Repo::new("niles-managed-group");
@@ -283,7 +307,7 @@ fn worktree_hook_runs_once_with_env_and_exports_literal_values_to_worker() {
     );
     assert!(!repo.tree.join("injected").exists());
     assert!(!repo.tree.join("target").exists());
-    let launch = state_dir(&repo.workspace).join("worker/second/launch.sh");
+    let launch = launch::script(&state_dir(&repo.workspace).join("worker/second"));
     let agent = repo.env.bin.join("claude");
     write_executable(
         &agent,
@@ -343,12 +367,9 @@ fn worktree_configuration_does_not_apply_to_plain_or_explicit_tree_spawns() {
             args.extend(["--tree", repo.workspace.to_str().unwrap()]);
         }
         assert_command_success(id, &repo.run(&args));
-        let launch = fs::read_to_string(
-            state_dir(&repo.workspace)
-                .join("worker")
-                .join(id)
-                .join("launch.sh"),
-        )
+        let launch = fs::read_to_string(launch::script(
+            &state_dir(&repo.workspace).join("worker").join(id),
+        ))
         .unwrap();
         assert!(!launch.contains("HOOK_ONLY"));
     }

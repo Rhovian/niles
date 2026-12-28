@@ -2,8 +2,9 @@ use super::operations::{InputDisposition, PermissionAnswer};
 use super::{Adapter, Capabilities, Prompt, SessionId, Turn};
 use crate::agents::gateway::Route;
 use crate::agents::{AgentSpec, SessionConfig};
-use crate::telemetry::transcript::{TextBlock, TextTurn};
-use crate::{store, util, wake};
+use crate::telemetry::transcript::{Opening, TextBlock, TextRole, TextTurn};
+use crate::worker::meta::{self, Generation};
+use crate::{store, util, wake, watch::Checkin};
 use agent_client_protocol::v1::schema::{CreateElicitationResponse, PermissionOptionKind};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -20,11 +21,160 @@ use std::os::unix::{
     net::UnixStream,
 };
 use std::time::Duration;
+use uuid::Uuid;
 
 mod runner;
 mod view;
 pub(crate) use runner::run;
 pub(crate) use view::clean;
+
+// Keep the original launch even when reopening the view to report runner failure.
+#[derive(Clone)]
+struct SessionDir {
+    path: Utf8PathBuf,
+    generation: Option<Generation>,
+}
+
+impl SessionDir {
+    fn open(path: &Utf8Path) -> Result<Self> {
+        let generation = if wake::status_log_path(path).try_exists()? {
+            let meta = meta::read_meta_if_exists(path)?.context("missing ACP worker metadata")?;
+            Some(meta.generation())
+        } else {
+            None
+        };
+        Ok(Self {
+            path: path.into(),
+            generation,
+        })
+    }
+
+    #[cfg(test)]
+    fn fixture(project: &Utf8Path) -> Self {
+        use crate::test_support;
+        test_support::write_worker_meta(project, "job", "demo:job", chrono::Utc::now(), None);
+        let dir = store::workers_dir(project).unwrap().join("job");
+        store::atomic_write(wake::status_log_path(&dir), "").unwrap();
+        test_support::replace_generation(&dir, "active");
+        Self::open(&dir).unwrap()
+    }
+
+    fn lock(&self) -> Result<Option<fs::File>> {
+        self.generation
+            .map(|generation| {
+                Checkin::lock_current(&self.path, Some(generation))?
+                    .context(crate::mux::OwnershipError::StaleWorker)
+            })
+            .transpose()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Binding {
+    session: SessionId,
+    generation: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JournalEntry {
+    #[serde(flatten)]
+    turn: TextTurn,
+    #[serde(
+        default,
+        deserialize_with = "submitted_binding",
+        skip_serializing_if = "Option::is_none"
+    )]
+    binding: Option<Binding>,
+}
+
+// serde 1.0.229 treats null as an absent Option and accepts positional
+// structs. Require a map and both keys, including generation: null for leads.
+fn submitted_binding<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Binding>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Submitted {
+        session: SessionId,
+        #[serde(flatten)]
+        launch: Launch,
+    }
+    #[derive(Deserialize)]
+    struct Launch {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        generation: Option<Uuid>,
+    }
+    let bound = Submitted::deserialize(de)?;
+    Ok(Some(Binding {
+        session: bound.session,
+        generation: bound.launch.generation,
+    }))
+}
+
+fn append(
+    dir: &SessionDir,
+    role: TextRole,
+    content: TextBlock,
+    binding: Option<Binding>,
+) -> Result<()> {
+    let turn = TextTurn {
+        role,
+        timestamp: Some(chrono::Utc::now()),
+        content,
+    };
+    let _launch = dir.lock()?;
+    util::append_line(
+        &dir.path.join("transcript.jsonl"),
+        &serde_json::to_string(&JournalEntry { turn, binding })?,
+    )
+}
+
+pub(crate) fn matches_binding(
+    dir: &Utf8Path,
+    binding: &serde_json::Value,
+    opening: &Opening,
+) -> Result<bool> {
+    Ok(Binding::deserialize(binding)?.matches(&session(dir)?, opening))
+}
+
+impl Binding {
+    fn matches(&self, session: &SessionId, opening: &Opening) -> bool {
+        &self.session == session
+            && match opening {
+                Opening::Worker(generation, _) => *generation == self.generation,
+                Opening::Lead(_) => self.generation.is_none(),
+            }
+    }
+}
+
+pub(crate) fn baseline_opening(
+    state: &[u8],
+    first: &[u8],
+    opening: &Opening,
+    legacy_header: Option<&str>,
+) -> Result<bool> {
+    let state: State = serde_json::from_slice(state)?;
+    let Ok(prompt) = serde_json::from_slice::<JournalEntry>(first) else {
+        return Ok(false);
+    };
+    let (Some(session), TextBlock::Text { text }) = (state.session, prompt.turn.content) else {
+        return Ok(false);
+    };
+    Ok(state.assignment_submitted
+        && first.ends_with(b"\n")
+        && prompt.turn.role == TextRole::User
+        && opening.matches(&text)
+        && match prompt.binding {
+            Some(binding) => binding.matches(&session, opening),
+            None => {
+                prompt.turn.timestamp.is_some()
+                    && legacy_header.is_some_and(|header| match opening {
+                        Opening::Lead(_) => text == header,
+                        Opening::Worker(..) => text
+                            .strip_prefix(header)
+                            .is_some_and(|rest| rest.starts_with("## ")),
+                    })
+            }
+        })
+}
 
 #[derive(Default, Serialize, Deserialize)]
 enum Billing {
@@ -214,11 +364,19 @@ impl Headless {
     }
 }
 #[cfg(feature = "remote")]
-pub(crate) fn permissions(dir: &Utf8Path) -> Result<Vec<Permission>> {
+pub(crate) fn permissions(dir: &Utf8Path, generation: Option<Uuid>) -> Result<Vec<Permission>> {
     if read_state(dir)?.is_some_and(|state| state.permission_pending)
         && let Some(mut runner) = Headless::live(dir)?
     {
-        return runner.request(Control::Permissions);
+        let requests = runner.request(Control::Permissions)?;
+        // The worker can be replaced between listing and connecting to its socket.
+        if let Some(id) = generation {
+            ensure!(
+                meta::is_current(dir, Some(Generation::Launch(id)))?,
+                crate::mux::OwnershipError::StaleWorker
+            );
+        }
+        return Ok(requests);
     }
     Ok(Vec::new())
 }

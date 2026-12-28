@@ -88,6 +88,16 @@ pub(super) fn action_window(
     Ok((server, state, target))
 }
 
+pub(super) fn live_record(
+    project: &Utf8Path,
+    id: &str,
+) -> Result<Option<(Utf8PathBuf, WorkerMeta)>> {
+    let Some(dir) = store::worker_location(project, id)? else {
+        return Ok(None);
+    };
+    Ok(read_meta_if_exists(&dir)?.map(|meta| (dir, meta)))
+}
+
 pub(crate) fn resolve_worker(id: &str) -> Result<Utf8PathBuf> {
     resolve_worker_if_exists(id)?.with_context(|| format!("unknown worker id '{id}'"))
 }
@@ -95,15 +105,6 @@ pub(crate) fn resolve_worker(id: &str) -> Result<Utf8PathBuf> {
 pub(super) fn resolve_worker_if_exists(id: &str) -> Result<Option<Utf8PathBuf>> {
     validate_id(id)?;
     store::worker_location(&util::current_dir_utf8()?, id)
-}
-
-pub(super) fn resolve_live_worker_if_exists(id: &str) -> Result<Option<Utf8PathBuf>> {
-    let Some(worker_dir) = resolve_worker_if_exists(id)? else {
-        return Ok(None);
-    };
-    Ok(read_meta_if_exists(&worker_dir)?
-        .is_some()
-        .then_some(worker_dir))
 }
 
 pub(super) fn no_live_worker_message(id: &str) -> String {

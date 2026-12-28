@@ -27,7 +27,7 @@ export function mockApi(): Plugin {
         issuer: 'https://login.example.test', hosts: [{ id: '', name: 'This host', client_id: 'niles-mock' }],
       });
       if (path === '/api/projects' && request.method === 'GET') return json(200, { api_version: API_VERSION, projects: [
-        ...sessions.map(session => ({ name: session.project, lead_state: session.waiting ? 'waiting' : 'working', state: session.waiting ? 'waiting' : 'running', workers: session.worker_count ? [{ id: 'nav', skill: 'worker', lost: false, state: 'working' }, { id: 'review', skill: 'reviewer', lost: true }] : [] })),
+        ...sessions.map(session => ({ name: session.project, lead_state: session.waiting ? 'waiting' : 'working', state: session.waiting ? 'waiting' : 'running', workers: session.worker_count ? [{ id: 'nav', generation: '00000000-0000-4000-8000-000000000001', skill: 'worker', lost: false, state: 'working' }, { id: 'review', generation: '00000000-0000-4000-8000-000000000002', skill: 'reviewer', lost: true }] : [] })),
         { name: 'offline', state: 'not running', workers: [] },
       ] });
       if (path === '/api/sessions' && request.method === 'GET') return json(200, { api_version: API_VERSION, sessions });

@@ -4,13 +4,14 @@ use crate::skills::SkillName;
 use crate::store;
 use crate::telemetry::SessionLink;
 use crate::util::{open_regular_file, utf8_path};
+use crate::watch::Checkin;
 use crate::workspace_manifest::Gates;
 use crate::workspace_manifest::setup::Setup;
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{env, io};
+use std::{env, fs::File, io};
 use uuid::Uuid;
 
 /// Only pre-UUID state and outstanding receipts use the weaker timestamp identity.
@@ -21,9 +22,20 @@ pub(crate) enum Generation {
     Legacy(DateTime<Utc>),
 }
 
+impl Generation {
+    pub(crate) fn require_launch(self) -> Result<Uuid> {
+        match self {
+            Self::Launch(id) => Ok(id),
+            Self::Legacy(_) => anyhow::bail!(
+                "worker operation requires a launch UUID. See docs/setup.md#worker-cutover"
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum LaunchPhase {
+pub(crate) enum LaunchPhase {
     Published,
     Active,
 }
@@ -76,10 +88,10 @@ impl WorkerTree {
 pub(crate) struct WorkerMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) setup: Option<Setup>,
-    pub(super) id: String,
+    pub(crate) id: String,
     pub(crate) skill: SkillName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) gates: Option<Gates>,
+    pub(crate) gates: Option<Gates>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) on_stage: Vec<SkillName>,
     pub(crate) agent: String,
@@ -98,7 +110,7 @@ pub(crate) struct WorkerMeta {
     pub(crate) created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) starting_until: Option<DateTime<Utc>>,
-    pub(super) project: Utf8PathBuf,
+    pub(crate) project: Utf8PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tree: Option<WorkerTree>,
     pub(crate) window: String,
@@ -107,7 +119,7 @@ pub(crate) struct WorkerMeta {
     pub(super) brief: Utf8PathBuf,
     pub(super) launch: Utf8PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) session_link: Option<SessionLink>,
+    pub(crate) session_link: Option<SessionLink>,
 }
 
 impl WorkerMeta {
@@ -116,8 +128,54 @@ impl WorkerMeta {
             .map_or(Generation::Legacy(self.created_at), Generation::Launch)
     }
 
-    pub(super) fn launch_id(&self) -> Option<Uuid> {
+    pub(crate) fn launch_phase(&self) -> Option<LaunchPhase> {
+        self.identity.map(|identity| identity.phase)
+    }
+
+    pub(crate) fn launch_id(&self) -> Option<Uuid> {
         self.identity.map(|identity| identity.generation)
+    }
+
+    /// Relative to the selected live or archived record, including for capture.
+    pub(crate) fn report_path(&self) -> Result<Utf8PathBuf> {
+        let id = self.launch_id().context(
+            "report has no launch UUID. Consult the source machine's historical baseline",
+        )?;
+        Ok(Utf8PathBuf::from(id.to_string()).join(REPORT_FILE))
+    }
+
+    pub(crate) fn recorded_root(&self) -> Result<&Utf8Path> {
+        super::validate_id(&self.id)?;
+        ensure!(
+            self.brief.is_absolute()
+                && self.brief.ends_with(format!("worker/{}/brief.md", self.id)),
+            "invalid recorded worker brief"
+        );
+        self.brief
+            .parent()
+            .context("missing recorded worker directory")
+    }
+
+    /// A UUID alone does not prove that an archived launch used UUID reports.
+    pub(crate) fn captured_report_path(&self) -> Result<Utf8PathBuf> {
+        let report = self.report_path()?;
+        ensure!(
+            self.launch
+                == self
+                    .recorded_root()?
+                    .join(&report)
+                    .with_file_name("launch.sh"),
+            "unknown or historical worker layout. See docs/setup.md#worker-cutover"
+        );
+        Ok(report)
+    }
+
+    /// Only the initial baseline recognizes the shared report beside the brief.
+    pub(crate) fn baseline_report_path(&self) -> Result<Utf8PathBuf> {
+        if self.launch == self.recorded_root()?.join("launch.sh") {
+            return Ok(REPORT_FILE.into());
+        }
+        self.captured_report_path()
     }
 
     pub(super) fn local_window(&self) -> Result<WindowTarget> {
@@ -197,12 +255,27 @@ pub(super) fn read_record(worker_dir: &Utf8Path) -> Result<Option<WorkerMeta>> {
     Ok(Some(meta))
 }
 
+/// Archive holds the same lock across relocation. Archived records retain
+/// their launch identity even though their original slot may have been reused.
+pub(crate) fn try_lock_transcript(dir: &Utf8Path, launch: Uuid) -> Result<Option<File>> {
+    let lock = Checkin::try_lock_for_pin(dir)?;
+    ensure!(
+        read_record(dir)?.is_some_and(|meta| meta.launch_id() == Some(launch)),
+        "worker changed during transcript discovery"
+    );
+    Ok(lock)
+}
+
 pub(crate) fn is_current(dir: &Utf8Path, generation: Option<Generation>) -> Result<bool> {
     Ok(read_meta_if_exists(dir)?.is_some_and(|meta| Some(meta.generation()) == generation))
 }
 
 pub(super) fn meta_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
     worker_dir.join("meta.json")
+}
+
+pub(super) fn launch_dir(dir: &Utf8Path, generation: Uuid) -> Utf8PathBuf {
+    dir.join(generation.to_string())
 }
 
 pub(super) fn report_path(worker_dir: &Utf8Path) -> Utf8PathBuf {
@@ -223,7 +296,7 @@ pub(super) fn worker_dir_from_env_if_set() -> Result<Option<Utf8PathBuf>> {
         .map(|dir| {
             let dir = utf8_path(dir.into(), "NILES_AGENT_DIR")?;
             ensure!(
-                dir.is_absolute() && dir.is_dir(),
+                dir.is_absolute(),
                 "NILES_AGENT_DIR must be an absolute worker directory: {dir}"
             );
             Ok(dir)

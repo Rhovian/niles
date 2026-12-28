@@ -14,6 +14,7 @@ pub(crate) mod log;
 mod startup;
 
 pub(crate) use brief::SessionMeta;
+pub(crate) use foreground::entry_prompt;
 #[cfg(feature = "remote")]
 pub(crate) use history::History;
 pub(crate) use history::{

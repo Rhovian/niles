@@ -43,7 +43,12 @@ impl WorkerPane {
     }
 }
 pub fn peek(id: String, lines: usize, quiet: bool, output: &mut Output<'_>) -> Result<()> {
-    let target = worker_target(id)?;
+    let _reservation = quiet.then(|| reserve(&id)).transpose()?;
+    let target = if quiet {
+        input_target(id)?
+    } else {
+        worker_target(id)?
+    };
     if target.headless {
         acp::peek(&target.dir, lines, output.out)?;
     } else {
@@ -74,7 +79,7 @@ pub fn send(
     selection: Option<&SetupSelection>,
     output: &mut Output<'_>,
 ) -> Result<String> {
-    let target = worker_target(id)?;
+    let target = input_target(id)?;
     // Resolved before anything is delivered — the wake cursor, the paste — so a manifest typo
     // fails a dispatch that has not happened yet rather than one already typed into the pane.
     let cadence = watch::checkin_cadence(&target.project, checkin.as_deref(), selection)?;
@@ -113,6 +118,17 @@ pub fn send(
     Ok(target.id)
 }
 
+fn reserve(id: &str) -> Result<crate::store::Lock> {
+    worker::validate_id(id)?;
+    Scope::Worker(&util::current_dir_utf8()?, id).reserve_shared()
+}
+
+fn input_target(id: String) -> Result<WorkerPane> {
+    let target = worker_target(id)?;
+    target.generation.require_launch()?;
+    Ok(target)
+}
+
 fn worker_target(id: String) -> Result<WorkerPane> {
     let dir = worker_dir(&id)?;
     let meta = read_meta(&dir)?;
@@ -133,17 +149,19 @@ fn worker_target(id: String) -> Result<WorkerPane> {
 }
 
 pub(crate) fn cancel(id: String, output: &mut Output<'_>) -> Result<()> {
-    let target = worker_target(id)?;
+    let _reservation = reserve(&id)?;
+    let target = input_target(id)?;
     target.harness()?.cancel()?;
     writeln!(output.out, "cancel requested: {}", target.id)?;
     Ok(())
 }
 
 pub(crate) fn resume(id: String) -> Result<()> {
+    worker::validate_id(&id)?;
     let project = util::current_dir_utf8()?;
     let _project = Scope::Project(&project).reserve_shared()?;
     let _worker = Scope::Worker(&project, &id).reserve()?;
-    let target = worker_target(id)?;
+    let target = input_target(id)?;
     let meta = read_meta(&target.dir)?;
     if let Some(route) = &meta.route {
         route.authorize(&meta.agent)?;
@@ -176,7 +194,8 @@ pub(crate) fn resume(id: String) -> Result<()> {
 }
 
 pub(crate) fn approve(id: String, request: String, option: Option<String>) -> Result<()> {
-    let target = worker_target(id)?;
+    let _reservation = reserve(&id)?;
+    let target = input_target(id)?;
     let answer = option.map_or(PermissionAnswer::Cancelled, PermissionAnswer::Selected);
     target.harness()?.answer_permission(&request, answer)
 }

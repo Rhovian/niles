@@ -15,6 +15,7 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 type Context = RequestContext<RoleServer>;
@@ -30,6 +31,16 @@ pub(in crate::remote) struct LeadTools {
 struct StartProject {
     /// Registered project name.
     project: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StopProject {
+    project: String,
+    candidate: Option<String>,
+    /// Worker IDs mapped to their generation UUIDs from list_projects. Use {} for an empty session.
+    #[schemars(with = "BTreeMap<String, String>")]
+    workers: BTreeMap<String, uuid::Uuid>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -50,6 +61,9 @@ struct Worker {
     candidate: Option<String>,
     /// Worker ID from list_projects.
     worker_id: String,
+    /// Launch UUID from the same list_projects worker row.
+    #[schemars(with = "String")]
+    generation: uuid::Uuid,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -72,6 +86,9 @@ struct WorkerMessage {
     candidate: Option<String>,
     /// Worker ID from list_projects.
     worker_id: String,
+    /// Launch UUID from the same list_projects worker row.
+    #[schemars(with = "String")]
+    generation: uuid::Uuid,
     /// Text to send to the worker.
     text: String,
 }
@@ -138,13 +155,17 @@ impl LeadTools {
     async fn stop_lead(
         &self,
         context: Context,
-        Parameters(input): Parameters<Project>,
+        Parameters(input): Parameters<StopProject>,
     ) -> ToolResult {
         for_project(
             &context,
             input.project,
             Operate,
-            move |project| match lifecycle::stop(project, input.candidate.as_deref())? {
+            move |project| match lifecycle::stop(
+                project,
+                input.candidate.as_deref(),
+                &input.workers,
+            )? {
                 Stop::Stopped => Ok(success(json!({"status": "stopped"}))),
                 Stop::NotRunning => missing(project, "No running lead session"),
             },
@@ -179,7 +200,12 @@ impl LeadTools {
         for_project(&context, input.project, Read, move |project| {
             with_chat(
                 project,
-                find_worker(project, &input.worker_id, input.candidate.as_deref())?,
+                find_worker(
+                    project,
+                    &input.worker_id,
+                    input.generation,
+                    input.candidate.as_deref(),
+                )?,
                 "Unknown worker",
                 snapshot,
             )
@@ -215,6 +241,7 @@ impl LeadTools {
             with_worker_input(
                 project,
                 &input.worker_id,
+                input.generation,
                 input.candidate.as_deref(),
                 |chat| {
                     with_chat(project, chat, "Unknown worker", |chat| {
@@ -239,6 +266,7 @@ impl LeadTools {
             move |project| match lifecycle::close_worker(
                 project,
                 &input.worker_id,
+                input.generation,
                 input.candidate.as_deref(),
             )? {
                 Closed::Closed => Ok(success(json!({"status": "closed"}))),

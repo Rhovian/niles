@@ -10,7 +10,8 @@ import { createHash, webcrypto } from 'node:crypto';
 
 const hosts = [{ id: 'desk', name: 'Desktop' }, { id: 'laptop', name: 'Laptop' }];
 const session = { id: 'same/id', project: 'same project', agent: { family: 'codex', entry_skill: 'lead' }, waiting: false, worker_count: 1 };
-const project = { name: session.project, state: 'running', workers: [{ id: 'same/worker', skill: 'worker', lost: false }] };
+const generation = '00000000-0000-4000-8000-000000000001';
+const project = { name: session.project, state: 'running', workers: [{ id: 'same/worker', generation, skill: 'worker', lost: false }] };
 
 let server: ReturnType<typeof fakeHosts>;
 const hostMenu = (name: string) => within(screen.getByRole('region', { name }));
@@ -23,7 +24,7 @@ async function openLead(name: string) {
 }
 beforeEach(() => {
   server = fakeHosts({ hosts, defaults: {
-    '/api/projects': { api_version: 1, projects: [project] }, '/api/sessions': { api_version: 1, sessions: [session] },
+    '/api/projects': { api_version: 2, projects: [project] }, '/api/sessions': { api_version: 2, sessions: [session] },
   } });
 });
 function stubLocks() {
@@ -112,7 +113,7 @@ it('refreshes persisted credentials once for concurrent startup requests and pro
   server.responses.set(`${base}/auth/token`, refresh);
   for (const [route, data] of [['sessions', { sessions: [session] }], ['projects', { projects: [project] }]] as const) {
     server.responses.set(`${base}/${route}`, options => new Headers(options?.headers).get('Authorization') === 'Bearer new-token'
-      ? json({ api_version: 1, ...data }) : new Response(null, { status: 401 }));
+      ? json({ api_version: 2, ...data }) : new Response(null, { status: 401 }));
   }
   render(<App />);
   await screen.findByText('Open projects on the sidebar.');
@@ -181,12 +182,26 @@ it('routes worker chats and lifecycle actions without leaking qualified IDs to s
   await waitFor(() => expect(server.fetcher).toHaveBeenCalledWith('/h/laptop/api/projects/same%20project/session', expect.objectContaining({ method: 'DELETE', cache: 'no-store' })));
   fireEvent.click(menu.getByRole('button', { name: 'same/worker', exact: true }));
   fireEvent.click(menu.getByRole('button', { name: 'Close same/worker' }));
-  await waitFor(() => expect(server.fetcher).toHaveBeenCalledWith('/h/laptop/api/projects/same%20project/workers/same%2Fworker', expect.objectContaining({ method: 'DELETE', cache: 'no-store' })));
+  await waitFor(() => expect(server.fetcher).toHaveBeenCalledWith(`/h/laptop/api/projects/same%20project/workers/same%2Fworker/launches/${generation}`, expect.objectContaining({ method: 'DELETE', cache: 'no-store' })));
   fireEvent.click(menu.getByRole('button', { name: 'Open same/worker chat' }));
-  await waitFor(() => expect(Stream.opened.at(-1)?.url).toBe('/h/laptop/api/projects/same%20project/workers/same%2Fworker/events'));
+  await waitFor(() => expect(Stream.opened.at(-1)?.url).toBe(`/h/laptop/api/projects/same%20project/workers/same%2Fworker/launches/${generation}/events`));
   await act(async () => Stream.latest.emit('snapshot', { turns: [], truncated: false }));
   expect(within(screen.getByRole('banner')).getByRole('heading', { name: 'worker · same/worker' })).toBeDefined();
   expect(screen.getAllByRole('banner')).toHaveLength(1);
+
+  const same = { ...project.workers[0], model: 'updated-model' };
+  server.responses.set('/h/laptop/api/projects', json({ api_version: 2, projects: [{ ...project, workers: [same] }] }));
+  await act(async () => { fireEvent(window, new Event('focus')); });
+  await screen.findByText('updated-model');
+  const replacement = { ...same, generation: crypto.randomUUID(), model: 'other-model' };
+  server.responses.set('/h/laptop/api/projects', json({ api_version: 2, projects: [{ ...project, workers: [replacement] }] }));
+  await act(async () => { fireEvent(window, new Event('focus')); });
+  expect(screen.queryByText('other-model')).toBeNull();
+  const message = `/h/laptop/api/projects/same%20project/workers/same%2Fworker/launches/${generation}/message`;
+  server.responses.set(message, new Response('Worker selection is stale', { status: 409 }));
+  fireEvent.input(screen.getByLabelText('Message agent'), { target: { value: 'late' } });
+  fireEvent.click(screen.getByText('Send'));
+  await screen.findByText(/Worker selection is stale/);
 });
 it.each([new ApiError(502), new TypeError('Network down')])('isolates host failure %s and recovers on focus', async failure => {
   server.failHost('laptop', failure);
@@ -202,7 +217,7 @@ it.each([new ApiError(502), new TypeError('Network down')])('isolates host failu
 it.each([
   ['projects', { api_version: 99, projects: 'new schema' }, 'Laptop: Update the web app. API version 99'],
   ['sessions', { api_version: 99, sessions: 'new schema' }, 'Laptop: Update the web app. API version 99'],
-  ['sessions', { api_version: 1, sessions: 'invalid' }, 'Laptop: Invalid API response'],
+  ['sessions', { api_version: 2, sessions: 'invalid' }, 'Laptop: Invalid API response'],
 ] as const)('isolates incompatible or malformed %s payloads (%j)', async (endpoint, data, message) => {
   server.responses.set(`/h/laptop/api/${endpoint}`, json(data));
   render(<App />);
@@ -221,11 +236,11 @@ it.each([json({ api_version: 99 }), new TypeError('Network down')])('clears stal
 it('opens another host while a slow host loads or waits for its lead', async () => {
   const { promise, resolve: finish } = deferred<Response>();
   server.responses.set('/h/laptop/api/sessions', promise);
-  server.responses.set('/h/laptop/api/projects', json({ api_version: 1, projects: [{ ...project, state: 'starting' }] }));
+  server.responses.set('/h/laptop/api/projects', json({ api_version: 2, projects: [{ ...project, state: 'starting' }] }));
   render(<App />); await screen.findByText('Open projects on the sidebar.'); await openLead('Desktop');
   fireEvent(window, new Event('focus'));
   expect(server.fetcher.mock.calls.filter(([url]) => url === '/h/laptop/api/sessions')).toHaveLength(1);
-  await act(async () => { finish(json({ api_version: 1, sessions: [] })); });
+  await act(async () => { finish(json({ api_version: 2, sessions: [] })); });
   openMenu();
   fireEvent.click(await hostMenu('Laptop').findByRole('button', { name: project.name, exact: true }));
   fireEvent.click(hostMenu('Laptop').getByRole('button', { name: `Open ${project.name} lead chat` }));
@@ -267,9 +282,9 @@ it('opens a qualified session link on the correct host', async () => {
   render(<App />);
   await waitFor(() => expect(Stream.opened.at(-1)?.url).toBe('/h/laptop/api/sessions/same%2Fid/events'));
   expect(localStorage.getItem('niles.activeProject')).toBe(qualified(hosts[1], project.name));
-  const worker = qualified(hosts[0], `${project.name}/${project.workers[0].id}`);
+  const worker = qualified(hosts[0], `${project.name}/${project.workers[0].id}/${generation}`);
   window.location.hash = `#/sessions/${encodeURIComponent(worker)}`;
-  await waitFor(() => expect(Stream.latest.url).toBe('/h/desk/api/projects/same%20project/workers/same%2Fworker/events'));
+  await waitFor(() => expect(Stream.latest.url).toBe(`/h/desk/api/projects/same%20project/workers/same%2Fworker/launches/${generation}/events`));
 });
 it('times out a hung host as asleep while keeping other hosts usable', async () => {
   const timer = vi.spyOn(globalThis, 'setTimeout');
@@ -290,7 +305,7 @@ it('preserves newer SSE status only on its own host during concurrent refresh', 
   fireEvent(window, new Event('focus'));
   Stream.opened.at(-1)!.emit('status', { ...session, agent: { ...session.agent, family: 'new-status' } });
   await screen.findByText('new-status');
-  await act(async () => { finish(json({ api_version: 1, sessions: [session] })); });
+  await act(async () => { finish(json({ api_version: 2, sessions: [session] })); });
   expect(screen.getByText('new-status')).toBeDefined();
 });
 it.each([

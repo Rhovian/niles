@@ -178,6 +178,7 @@ mod tests {
             entry: false,
             agent: "codex".into(),
             state: SessionState::Unknown,
+            transcript_error: None,
             usage: tokens.map(|input_tokens| Usage {
                 input_tokens,
                 ..Usage::default()

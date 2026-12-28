@@ -1,5 +1,5 @@
 use super::claude::claude_session;
-use super::codex::{CodexLine, codex_matches, codex_usage};
+use super::codex::{CodexLine, codex_usage};
 use super::*;
 
 #[test]
@@ -99,9 +99,13 @@ fn codex_first_user_and_last_total() {
         r#"{"type":"session_meta","timestamp":"2026-10-01T00:00:00Z","payload":{"cwd":"/w"}}"#;
     let user = r##"{"type":"response_item","timestamp":"2026-10-01T00:00:00Z","payload":{"type":"message","role":"user","content":[{"text":"# Niles worker brief\nreport_file: /w/report.md"}]}}"##;
     let injected = user.replace("# Niles worker brief", "# AGENTS.md instructions");
-    let other = user.replace("report.md", "other.md");
+
     let workspace = Utf8Path::new("/w");
-    let needle = transcript::Opening::Path(Utf8Path::new("/w/report.md"));
+    let matches = |body: &str, opening: &Opening| {
+        transcript::matches_opening(body.as_bytes(), &SessionLink::Codex, workspace, opening)
+            .unwrap()
+            .is_some()
+    };
     let count = |n, write| {
         format!(
             r#"{{"type":"event_msg","timestamp":"2026-10-01T00:00:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{n},"output_tokens":2,"cached_input_tokens":3,"cache_write_input_tokens":{write},"reasoning_output_tokens":4}}}}}}}}"#
@@ -113,12 +117,23 @@ fn codex_first_user_and_last_total() {
         count(9, 0)
     );
     let lines = parse_lines::<CodexLine>(&body).unwrap();
-    assert!(codex_matches(body.as_bytes(), workspace, needle, None).unwrap());
     let id = uuid::Uuid::new_v4();
-    let launch = transcript::Opening::Generation(id);
+    let launch = &Opening::Worker(Some(id), workspace.to_owned());
     let current = body.replace("report_file:", &format!("generation: {id}\\nreport_file:"));
-    assert!(codex_matches(current.as_bytes(), workspace, launch, None).unwrap());
-    assert!(!codex_matches(body.as_bytes(), workspace, launch, None).unwrap());
+    assert!(matches(&current, launch));
+    assert!(!matches(
+        &current.replace(r#""cwd""#, r#""forked_from_id":"parent","cwd""#),
+        launch
+    ));
+    assert!(!matches(&body, launch));
+    for first in [user.to_owned(), user.replace("# Niles worker brief", "hi")] {
+        assert!(!matches(&format!("{meta}\n{first}\n{current}"), launch));
+    }
+    let lead = current
+        .replace("worker brief", "start session")
+        .replace(&format!("generation: {id}"), "session_dir: /w");
+    assert!(matches(&lead, &Opening::Lead("/w".into())));
+    assert!(!matches(&lead, &Opening::Lead("/".into())));
     assert_eq!(codex_usage(&lines).unwrap().unwrap().input_tokens, 6);
     for body in [
         count(2, 0),
@@ -129,8 +144,6 @@ fn codex_first_user_and_last_total() {
         let parsed = parse_lines::<CodexLine>(&format!("{body}\n")).unwrap();
         assert!(codex_usage(&parsed).is_err(), "{body}");
     }
-    let other = format!("{meta}\n{injected}\n{other}\n{user}\n");
-    assert!(!codex_matches(other.as_bytes(), workspace, needle, None).unwrap());
 }
 
 #[test]
@@ -251,4 +264,23 @@ fn codex_events_classify_both_states() {
         "2026-10-01T00:01:00+00:00"
     );
     assert_eq!(codex_state(&lines), Some(SessionState::Waiting));
+}
+
+#[test]
+fn compressed_transcript_errors_include_the_path() {
+    use crate::{store::atomic_write, test_support};
+    use zstd::stream;
+    let dir = test_support::temp_dir("compressed-transcript-errors");
+    let path = dir.join("rollout.jsonl.zst");
+    let mut valid = stream::encode_all(b"{}\n".as_slice(), 0).unwrap();
+    valid.pop();
+    for bytes in [
+        b"not zstd".to_vec(),
+        valid,
+        stream::encode_all(b"\xff\n".as_slice(), 0).unwrap(),
+    ] {
+        atomic_write(&path, bytes).unwrap();
+        let error = read_transcript(&path).unwrap_err();
+        assert!(error.to_string().contains(path.as_str()));
+    }
 }

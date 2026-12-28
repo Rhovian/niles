@@ -1,44 +1,49 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use camino::Utf8Path;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
-use super::{Buckets, SessionLink, read_acp_usage, read_session};
+use super::transcript::Opening;
+use super::{Buckets, SessionLink, with_transcript};
 use crate::store;
 
 /// An inactive session's buckets, read once and stored in its state directory.
 ///
-/// A session whose transcript is gone stores empty buckets, so it is not searched for again.
+/// Missing evidence can arrive after close. Only confirmed usage is final.
 pub(crate) fn historical_buckets(
     dir: &Utf8Path,
-    moved_from: Option<&Utf8Path>,
-    mut link: SessionLink,
+    link: SessionLink,
     workspace: &Utf8Path,
-    needle: super::transcript::Opening<'_>,
+    needle: &Opening,
     created_at: DateTime<Utc>,
 ) -> Result<Buckets> {
-    // A worker-local Pi transcript moves with its directory. Older caches can hold
-    // counts from a replacement worker, so only reuse buckets keyed to the archive.
-    let path = if let (Some(live), SessionLink::Pi { session_dir }) = (moved_from, &mut link)
-        && let Ok(relative) = session_dir.strip_prefix(live)
-    {
-        *session_dir = dir.join(relative);
-        dir.join("pi-usage.json")
-    } else {
-        dir.join("usage.json")
-    };
+    // Earlier caches can contain a different conversation or a permanent
+    // negative result. Never treat them as evidence for this launch.
+    let path = dir.join("usage-v2.json");
     if let Some(buckets) = store::read_optional_json(&path)? {
         return Ok(buckets);
     }
-    // Closing moves the ACP journal. The recorded live path can belong to a replacement.
-    let usage = if matches!(link, SessionLink::Acp { .. }) {
-        let Ok(usage) = read_acp_usage(dir, workspace) else {
-            return Ok(Buckets::default()); // Allow a repaired journal to be read next time.
-        };
-        usage
-    } else {
-        read_session(&link, workspace, needle, created_at)?.and_then(|record| record.usage)
+    // Codex has no index of failed launches. Back off only for inactive
+    // sessions, separately from confirmed counts so a racing miss cannot erase them.
+    // https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rollout/src/recorder.rs
+    let retry = dir.join("codex-retry.json");
+    if matches!(link, SessionLink::Codex)
+        && store::read_optional_json::<DateTime<Utc>>(&retry)?.is_some_and(|at| at > Utc::now())
+    {
+        return Ok(Buckets::default());
+    }
+    let buckets = with_transcript(&link, workspace, needle, created_at, |reader| {
+        reader.historical_usage(workspace)
+    });
+    // with_transcript records errors. Failed scans need the same backoff as misses.
+    let Ok(Some(buckets)) = buckets else {
+        if matches!(link, SessionLink::Codex) {
+            let retry_at = Utc::now()
+                .checked_add_signed(TimeDelta::minutes(5))
+                .context("retry time overflow")?;
+            store::write_json(&retry, &retry_at)?;
+        }
+        return Ok(Buckets::default());
     };
-    let buckets = usage.map_or_else(Buckets::default, |usage| usage.buckets);
     store::write_json(&path, &buckets)?;
     Ok(buckets)
 }

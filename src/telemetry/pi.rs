@@ -1,29 +1,6 @@
-use super::{StopReason, TokenCounts, Turn, TurnState, Usage, parse_lines, read_transcript};
-use crate::util::read_dir_utf8_paths;
-use anyhow::Result;
-use camino::Utf8Path;
+use super::{StopReason, TokenCounts, Turn, TurnState, Usage, parse_lines};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-
-pub(super) fn read_pi(session_dir: &Utf8Path) -> Result<Option<super::SessionRecord>> {
-    let Some(body) = read_body(session_dir)? else {
-        return Ok(None);
-    };
-    Ok(pi_session(&body))
-}
-
-fn read_body(session_dir: &Utf8Path) -> Result<Option<String>> {
-    transcript_path(session_dir)?
-        .map(|path| read_transcript(&path))
-        .transpose()
-}
-
-pub(super) fn transcript_path(session_dir: &Utf8Path) -> Result<Option<camino::Utf8PathBuf>> {
-    Ok(read_dir_utf8_paths(session_dir)?
-        .into_iter()
-        .filter(|path| path.extension() == Some("jsonl"))
-        .max())
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

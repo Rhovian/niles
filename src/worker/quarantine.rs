@@ -14,6 +14,11 @@ fn evidence_root(project: &Utf8Path) -> Result<Utf8PathBuf> {
     Ok(root)
 }
 
+// Damaged metadata cannot rule out sharing any checkout in this project.
+pub(super) fn has_evidence(project: &Utf8Path) -> Result<bool> {
+    Ok(!util::read_dir_utf8_paths(&evidence_root(project)?)?.is_empty())
+}
+
 // The evidence directory itself reserves the name, even after a crash.
 // Keep the original spelling for operators and exclude every lock alias.
 pub(super) fn ensure_available(project: &Utf8Path, id: &str) -> Result<()> {

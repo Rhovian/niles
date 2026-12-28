@@ -361,18 +361,18 @@ async fn mcp_verifies_bearers_and_enforces_issuer_project_and_access_grants() {
     );
 
     let project = json!({"project": "mcp-project"});
-    let worker = json!({"project": "mcp-project", "worker_id": "worker"});
+    let worker =
+        json!({"project":"mcp-project","worker_id":"worker","generation":uuid::Uuid::nil()});
+    let mut message = worker.clone();
+    message["text"] = "hello".into();
     for (name, arguments) in [
         ("start_lead", project.clone()),
-        ("stop_lead", project.clone()),
+        ("stop_lead", json!({"project":"mcp-project","workers":{}})),
         (
             "message_lead",
-            json!({"project": "mcp-project", "text": "hello"}),
+            json!({"project":"mcp-project","text":"hello"}),
         ),
-        (
-            "message_worker",
-            json!({"project": "mcp-project", "worker_id": "worker", "text": "hello"}),
-        ),
+        ("message_worker", message),
         ("close_worker", worker.clone()),
     ] {
         assert_tool_error(

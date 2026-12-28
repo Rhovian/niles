@@ -89,14 +89,6 @@ impl Pack {
         let mut command = self.command(&["spawn", "--skill", "worker"]);
         command.args(args).output().unwrap()
     }
-    fn discover(&self, id: &str, args: &[&str]) -> Output {
-        let mut command = self.command(args);
-        command.env(
-            "NILES_AGENT_DIR",
-            state_dir(&self.env.root).join("worker").join(id),
-        );
-        command.output().unwrap()
-    }
     fn update(&self) -> String {
         document(&self.repo, "skills/pdf", "pdf", "pdf version two");
         self.commit("update")
@@ -208,15 +200,16 @@ fn resting_refs_load_offline_and_work_in_all_instruction_lists_and_entry() {
     for provenance in ["always_skill", "on_stage_skill", "with_skill"] {
         assert!(stdout_of(&output).contains(&format!("{provenance}: pdf (import ")));
     }
-    let launch =
-        fs::read_to_string(state_dir(&pack.env.root).join("worker/job/launch.sh")).unwrap();
-    assert_eq!(launch.matches("pdf version one").count(), 1);
-    atomic_write(
-        state_dir(&pack.env.root).join("worker/job/report.md"),
-        "report",
-    )
+    let launch = fs::read_to_string(launch::script(
+        &state_dir(&pack.env.root).join("worker/job"),
+    ))
     .unwrap();
-    let staged = pack.discover("job", &["agent", "status", "stage", "ready"]);
+    assert_eq!(launch.matches("pdf version one").count(), 1);
+    let staged = launch::submit_report(
+        pack.command(&["agent", "status", "stage", "ready"]),
+        &state_dir(&pack.env.root).join("worker/job"),
+        "report",
+    );
     assert_success_contains("imported stage skill", &staged, "pdf version one");
     let listing = pack.run(&["skills"]);
     assert_command_success("listing", &listing);

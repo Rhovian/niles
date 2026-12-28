@@ -34,7 +34,7 @@ fn worker_close_kills_a_window_whose_agent_has_exited() {
 #[test]
 fn worker_close_tears_down_worker() {
     let env = TestEnv::new("niles-close");
-    let worker_dir = write_worker(
+    let worker_dir = launch::worker(
         &env.root,
         "auth-fix",
         "niles:niles-auth-fix",
@@ -108,7 +108,7 @@ fn worker_close_by_task_closes_matching_workers_only() {
         ("auth-two", "auth", b"working: two".as_slice()),
         ("docs-one", "docs", b"working: docs".as_slice()),
     ] {
-        write_worker(
+        launch::worker(
             &env.root,
             id,
             &format!("niles:niles-{id}"),
@@ -201,7 +201,7 @@ fn worker_close_zero_match_behaviors_are_distinct() {
     assert_command_success("empty close --all", &close_all);
     assert_eq!(stdout_of(&close_all), "no live workers\n");
 
-    write_worker(
+    launch::worker(
         &workspace,
         "docs-one",
         "niles:niles-docs-one",
@@ -220,39 +220,45 @@ fn worker_close_zero_match_behaviors_are_distinct() {
 
 #[test]
 fn worker_close_selection_reports_partial_failures_without_aborting_rest() {
-    for (suffix, args, task, summary) in [
-        (
-            "task",
-            &["close", "--task", "auth"][..],
-            Some("auth"),
-            "close --task auth failed for 1 worker(s): bad-meta",
-        ),
-        (
-            "all",
-            &["close", "--all"][..],
-            None,
-            "close --all failed for 1 worker(s): bad-meta",
-        ),
+    for (suffix, args) in [
+        ("--task auth", &["close", "--task", "auth"][..]),
+        ("--all", &["close", "--all"][..]),
     ] {
         let env = TestEnv::new(&format!("niles-close-{suffix}-partial"));
         write_corrupt_worker_fixture(&env.root, "bad-meta");
-        write_worker(
+        launch::worker(
             &env.root,
             "good-worker",
             "niles:niles-good-worker",
-            task,
+            Some("auth"),
             b"working: close me",
         );
 
+        let path = launch::worker(&env.root, "last", "niles:niles-last", Some("auth"), b"")
+            .join("meta.json");
+        let pending = env.root.join("replacement");
+        let mut replacement = launch::replacement_meta(&path);
+        replacement["task_label"] = "other".into();
+        atomic_write(&pending, replacement.to_string()).unwrap();
         let close = env
             .niles(&env.root, args)
+            .env("TMUX_WINDOWS", "niles-good-worker\t0")
+            .env("TMUX_KILL_HOOK", r#"mv "$PENDING" "$META""#)
+            .env("PENDING", pending)
+            .env("META", &path)
             .env("TMUX_CAPTURE", "pane")
             .output()
             .unwrap();
 
-        assert_failure_contains("partial close", &close, summary);
+        assert_failure_contains(
+            "partial close",
+            &close,
+            &format!("close {suffix} failed for 2 worker(s): bad-meta, last"),
+        );
+        assert!(stderr_of(&close).contains("worker last changed before close"));
+        assert_eq!(read_json(path), replacement);
         let stdout = stdout_of(&close);
-        assert!(stdout.contains("workers[2]{id,status,archive}:"));
+        assert!(stdout.contains("workers[3]{id,status,archive}:"));
         assert!(stdout.contains("bad-meta,failed,-"));
         assert!(stdout.contains("good-worker,closed,"));
         let stderr = stderr_of(&close);

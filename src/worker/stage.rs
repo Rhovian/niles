@@ -6,7 +6,7 @@ use crate::util::append_line;
 use crate::wake::{self, WakeKind};
 use crate::workspace_manifest::Rounds;
 use anyhow::{Context, Result, ensure};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 
@@ -18,7 +18,7 @@ struct LockedState {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Round {
+pub(crate) struct Round {
     log_len: usize,
     failed: Vec<SkillName>,
 }
@@ -44,6 +44,7 @@ fn locked_state(target: &StatusTarget) -> Result<LockedState> {
     };
     lock.lock()
         .with_context(|| format!("failed to lock {path}"))?;
+    let _launch = target.lock()?;
     let log = wake::status_log_path(dir);
     let bytes = fs::read(&log).with_context(|| format!("failed to read {log}"))?;
     let boundary = wake::complete_lines(&bytes)
@@ -71,8 +72,9 @@ fn locked_state(target: &StatusTarget) -> Result<LockedState> {
     })
 }
 
-fn report_path(dir: &Utf8Path) -> Result<Utf8PathBuf> {
-    let report = super::meta::report_path(dir);
+fn report_path(target: &StatusTarget) -> Result<Utf8PathBuf> {
+    let _launch = target.lock()?;
+    let report = target.dir.join(target.meta.report_path()?);
     ensure!(
         fs::metadata(&report)
             .with_context(|| format!("missing report: {report}"))?
@@ -85,8 +87,8 @@ fn report_path(dir: &Utf8Path) -> Result<Utf8PathBuf> {
 
 pub(super) fn done(target: &StatusTarget, detail: &str) -> Result<()> {
     let dir = &target.dir;
-    let report = report_path(dir)?;
-    let meta = super::meta::read_meta(dir)?;
+    let report = report_path(target)?;
+    let meta = &target.meta;
     let state = if meta.on_stage.is_empty() && meta.gates.is_none() {
         None
     } else {
@@ -104,9 +106,9 @@ pub(super) fn done(target: &StatusTarget, detail: &str) -> Result<()> {
                 annotation = format!("; gates: passed ({})", gates.post.len());
             } else {
                 ensure!(
-                    state.count >= limit(&meta),
+                    state.count >= limit(meta),
                     "{}",
-                    retry(state.count, limit(&meta))
+                    retry(state.count, limit(meta))
                 );
                 let names: Vec<_> = latest.failed.iter().map(SkillName::as_str).collect();
                 annotation = format!("; gates: failed {} (round limit reached)", names.join(", "));
@@ -129,15 +131,15 @@ pub(super) fn done(target: &StatusTarget, detail: &str) -> Result<()> {
 )]
 pub(super) fn stage(target: &StatusTarget, detail: &str, output: &mut Output<'_>) -> Result<()> {
     let dir = &target.dir;
-    let report = report_path(dir)?;
-    let meta = super::meta::read_meta(dir)?;
+    let report = report_path(target)?;
+    let meta = &target.meta;
     ensure!(
         !meta.on_stage.is_empty() || meta.gates.is_some(),
         "skill {} has no stage configuration; report done",
         meta.skill
     );
     let mut state = locked_state(target)?;
-    let limit = limit(&meta);
+    let limit = limit(meta);
     ensure!(
         state.count < limit,
         "round limit {limit} reached; report done, the lead will see the failed gates"
@@ -153,7 +155,7 @@ pub(super) fn stage(target: &StatusTarget, detail: &str, output: &mut Output<'_>
         .map_or(&[][..], |gates| gates.post.as_slice());
     let number = state.rounds.len() + 1;
     for gate in gates {
-        if !super::gates::run(gate, meta.agent_dir(), target, number, output)? {
+        if !super::gates::run(gate, target, number, output)? {
             round.failed.push(gate.name.clone());
         }
     }

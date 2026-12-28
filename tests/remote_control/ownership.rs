@@ -101,7 +101,9 @@ fi"#,
     session(&default, &lead_id, &managed.pane(), None, None);
     session(&first, &lead_id, &desk.pane(), None, None);
     session(&second, &lead_id, &other.pane(), None, None);
+    let mut launches = json!({});
     for id in ["research", "review"] {
+        launches[id] = json!(uuid::Uuid::new_v4());
         desk.add_worker("custom", id, &custom);
         let dir = common::state_dir_at(&env.home, &custom)
             .join("worker")
@@ -110,7 +112,7 @@ fi"#,
         atomic_write(
             dir.join("meta.json"),
             json!({
-                "id": id, "project": custom, "agent": "codex", "skill": "worker", "created_at": now,
+                "generation": launches[id], "phase": "active", "id": id, "project": custom, "agent": "codex", "skill": "worker", "created_at": now,
                 "window": format!("herdr://{}/custom:niles-{id}", fingerprint(&desk_socket)),
                 "brief": dir.join("brief.md"), "launch": dir.join("launch.sh"),
             })
@@ -196,9 +198,10 @@ fi"#,
                     .find(|link| link.get("id").is_some_and(|id| id == worker))
                     .unwrap();
                 assert_eq!(link.get("lost"), Some(&json!(false)), "{link}");
+                let generation = link["generation"].as_str().unwrap();
                 let mut events = server.socket(
                     "GET",
-                    &format!("/api/projects/custom/workers/{worker}/events?candidate={ownership}"),
+                    &format!("/api/projects/custom/workers/{worker}/launches/{generation}/events?candidate={ownership}"),
                     "",
                 );
                 let mut head = [0; 12];
@@ -245,7 +248,7 @@ fi"#,
             };
             assert!(
                 server
-                    .status("DELETE", "/api/projects/api/session", "", 409)
+                    .status("DELETE", "/api/projects/api/session", "{}", 409)
                     .contains("Session ownership is ambiguous")
             );
             server.status(
@@ -267,7 +270,7 @@ fi"#,
             server.status(
                 "DELETE",
                 &format!("/api/projects/api/session?candidate={}", choice("tmux")),
-                "",
+                "{}",
                 409,
             );
             assert!(managed.closed().is_empty());
@@ -287,7 +290,7 @@ fi"#,
                     .status("GET", "/api/sessions", "", 200)
                     .contains(&format!("desk:{lead_id}"))
             );
-            server.status("DELETE", "/api/projects/desk/session", "", 200);
+            server.status("DELETE", "/api/projects/desk/session", "{}", 200);
             assert!(
                 read_json(record(&first))
                     .get("ended_at")
@@ -295,16 +298,21 @@ fi"#,
             );
             assert_eq!(desk.closed(), ["desk"]);
             assert!(other.closed().is_empty());
-            server.status("DELETE", "/api/projects/managed/session", "", 200);
+            server.status("DELETE", "/api/projects/managed/session", "{}", 200);
             assert_eq!(managed.closed(), ["managed"]);
-            server.status("DELETE", "/api/projects/stale/session", "", 409);
-            server.status("DELETE", "/api/projects/custom/session", "", 200);
+            server.status("DELETE", "/api/projects/stale/session", "{}", 409);
+            server.status(
+                "DELETE",
+                "/api/projects/custom/session",
+                &launches.to_string(),
+                200,
+            );
             assert_eq!(
                 desk.closed(),
                 ["desk", "niles-research", "niles-review", "custom"]
             );
             assert!(marker(&env, "custom.running").exists());
-            server.status("DELETE", "/api/projects/api/session", "", 200);
+            server.status("DELETE", "/api/projects/api/session", "{}", 200);
             assert!(env.tmux_log().contains("kill-session -t $1"));
             assert!(
                 read_json(saved)
@@ -318,13 +326,13 @@ fi"#,
             server.status(
                 "DELETE",
                 &format!("/api/projects/api/session?candidate={}", choice("tmux")),
-                "",
+                "{}",
                 409,
             );
             server.status(
                 "DELETE",
                 &format!("/api/projects/api/session?candidate={}", choice("herdr")),
-                "",
+                "{}",
                 200,
             );
             assert_eq!(managed.closed(), ["managed", "api"]);

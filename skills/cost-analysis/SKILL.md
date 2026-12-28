@@ -79,16 +79,23 @@ line and record the observation time; don't silently skip malformed completed li
 | Family | Match | Count |
 | --- | --- | --- |
 | Claude | `session_link.session_id` to `~/.claude/projects/*/<session-id>.jsonl`, plus that project's `<session-id>/subagents/*.jsonl` | Sum assistant `message.usage` once per `message.id`, main first, with one shared ID set across main and subagents. |
-| Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` or `.jsonl.zst`; require matching `session_meta.cwd` and the original matching path below in the Niles user message | Take the last non-null `event_msg` / `token_count` / `info.total_token_usage`; do not sum cumulative snapshots or `last_token_usage`. |
+| Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` or `.jsonl.zst`; require matching `session_meta.cwd` and the opening brief match below in the Niles user message | Take the last non-null `event_msg` / `token_count` / `info.total_token_usage`; do not sum cumulative snapshots or `last_token_usage`. |
 | Pi | `session_link.session_dir`, latest lexicographic `.jsonl` as the current reader selects | Sum `message` records with assistant role and `usage`. |
 
 For Codex, use the worker's `tree` if present, otherwise `project`; for leads use `workspace`.
-The matching path is `report.md` beside the original worker `brief` (the brief's `report_file`),
-or the original lead `brief` parent directory. See `src/worker/usage.rs` for these needles.
+For a worker with a generation UUID, require the matching `generation:` header
+in the opening brief. Ignore identifiers quoted in task or handoff text. For a
+worker without a generation, match the original `report_file` path beside the
+brief. For leads, match the original lead `brief` parent directory.
+Read a worker report relative to the live or archived record root. Use
+`<generation>/report.md` for current launches. Historical root reports are
+available through the initial baseline capture only. Never switch layouts on
+a missing report.
+See `src/worker/usage.rs` and `src/telemetry/transcript.rs` for matching rules.
 The reader searches from launch through two minutes later, using local dates and rollout
 filename times, including a crossed midnight. Timestamp proximity alone is not a match.
 If expanding that search for historical recovery, document the departure and still require
-the workspace and original matching path; unresolved or multiple matches stay unknown.
+the workspace and opening brief match. Unresolved or multiple matches stay unknown.
 For compressed Codex files, decompress to memory or scratch; prefer plain `.jsonl` when both
 represent the same rollout. Never sum both representations. If decompression is unavailable,
 report unsupported coverage. Do not rewrite or materialize files beside the originals.

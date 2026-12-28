@@ -4,10 +4,8 @@ use crate::mux::{self, TargetState, WindowTarget};
 use crate::skills::SkillName;
 use crate::store;
 #[cfg(feature = "remote")]
-use crate::telemetry::transcript::TranscriptSource;
+use crate::telemetry::transcript::{Opening, TranscriptSource};
 use crate::telemetry::{SessionState, Usage};
-#[cfg(feature = "remote")]
-use anyhow::Context;
 
 pub(crate) mod agent_status;
 mod archive;
@@ -20,6 +18,7 @@ pub(crate) mod pane;
 mod quarantine;
 mod report;
 mod resolve;
+pub(crate) mod retained;
 #[cfg(feature = "remote")]
 pub(crate) use resolve::project_window_state;
 mod skills;
@@ -30,8 +29,10 @@ pub(crate) mod usage;
 mod validation;
 mod worktree;
 
-pub(crate) use close::close_owned_worker;
+pub(crate) use archive::UNPUBLISHED;
 pub use close::worker_close;
+pub(crate) use close::{close_owned_worker, reserve_empty_session};
+pub(crate) use gates::gate_log;
 pub(crate) use list::{print_json, workers};
 pub(crate) use pane::DEFAULT_PEEK_LINES;
 pub use pane::{peek, send};
@@ -44,17 +45,18 @@ pub(crate) use snapshot::worker_snapshot;
 pub(crate) use snapshot::{ActionableWake, WorkerSnapshot, status_log_len};
 pub(crate) use spawn::Spawned;
 pub use spawn::{Assignment, SpawnTask, spawn};
+pub(crate) use stage::Round as GateRound;
 pub(crate) use usage::lead_session;
 pub use usage::usage;
 pub(crate) use usage::worker_session;
 pub(crate) use validation::{validate_id, validate_task_label};
 pub use worktree::SpawnTree;
+pub(crate) use worktree::remove_project_worktrees;
 #[cfg(test)]
 pub(crate) use worktree::{checkout, create_or_join, git};
-pub(crate) use worktree::{remove_project_worktrees, trashed_worktrees};
 
 pub(crate) struct StatusWorker {
-    pub id: String,
+    pub launch: PublishedWorker,
     pub skill: SkillName,
     pub window: String,
     pub recorded_socket: Option<String>,
@@ -94,7 +96,11 @@ pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec
             created_at: meta.created_at,
             usage: record.usage,
             state: record.state,
-            id: worker.id,
+            launch: PublishedWorker {
+                generation: meta.generation(),
+                id: worker.id,
+                worker_dir: worker.worker_dir,
+            },
         });
     }
     Ok(workers)
@@ -113,10 +119,37 @@ pub(crate) fn window_labels(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<
     Ok(labels)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PublishedWorker {
     pub(crate) id: String,
     pub(crate) worker_dir: camino::Utf8PathBuf,
     pub(crate) generation: meta::Generation,
+}
+
+#[cfg(feature = "remote")]
+impl PublishedWorker {
+    pub(crate) fn find(
+        project: &camino::Utf8Path,
+        id: &str,
+        generation: uuid::Uuid,
+    ) -> anyhow::Result<Option<Self>> {
+        if validate_id(id).is_err() {
+            return Ok(None);
+        }
+        let Some((worker_dir, meta)) = resolve::live_record(project, id)? else {
+            return Ok(None);
+        };
+        let generation = meta::Generation::Launch(generation);
+        anyhow::ensure!(
+            meta.generation() == generation,
+            mux::OwnershipError::StaleWorker
+        );
+        Ok(Some(Self {
+            generation,
+            id: id.to_owned(),
+            worker_dir,
+        }))
+    }
 }
 
 /// Worker directories whose metadata is present and readable.
@@ -168,20 +201,6 @@ pub(crate) fn wait_health(
 }
 
 #[cfg(feature = "remote")]
-pub(crate) fn location(
-    project: &camino::Utf8Path,
-    id: &str,
-) -> anyhow::Result<Option<camino::Utf8PathBuf>> {
-    if validation::validate_id(id).is_err() {
-        return Ok(None);
-    }
-    let Some(dir) = store::worker_location(project, id)? else {
-        return Ok(None);
-    };
-    Ok(meta::meta_path(&dir).try_exists()?.then_some(dir))
-}
-
-#[cfg(feature = "remote")]
 pub(crate) struct ChatTarget {
     pub transcript: TranscriptSource,
     pub window: Option<(&'static dyn mux::Backend, WindowTarget)>,
@@ -189,17 +208,21 @@ pub(crate) struct ChatTarget {
 
 #[cfg(feature = "remote")]
 pub(crate) fn chat_target(
-    dir: &camino::Utf8Path,
+    worker: &PublishedWorker,
     workspace: &camino::Utf8Path,
-    id: &str,
     scope: Option<(&dyn mux::Backend, &mux::SessionName)>,
 ) -> anyhow::Result<Option<ChatTarget>> {
-    let Some(meta) = meta::read_meta_if_exists(dir)? else {
+    let id = worker.id.as_str();
+    let Some(meta) = meta::read_meta_if_exists(&worker.worker_dir)? else {
         return Ok(None);
     };
     anyhow::ensure!(
         meta.project == workspace && meta.id == id,
         "worker metadata ownership mismatch"
+    );
+    anyhow::ensure!(
+        meta.generation() == worker.generation,
+        mux::OwnershipError::StaleWorker
     );
     let resolved = resolve::action_window(&meta, workspace, id);
     diagnostics::observe_result(
@@ -223,9 +246,8 @@ pub(crate) fn chat_target(
     };
     Ok(Some(ChatTarget {
         transcript: TranscriptSource {
-            generation: meta.launch_id(),
+            opening: Opening::Worker(meta.launch_id(), worker.worker_dir.clone()),
             workspace: meta.agent_dir().to_owned(),
-            needle: meta::report_path(meta.brief.parent().context("worker brief has no parent")?),
             link: meta.session_link,
             created_at: meta.created_at,
         },

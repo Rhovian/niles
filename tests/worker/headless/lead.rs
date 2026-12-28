@@ -42,8 +42,8 @@ fn headless_lead_wakes_once_for_reports_still_pending_after_a_turn() {
     let report = |id: &str| {
         let dir = workers.join(id);
         assert!(dir.join("checkin").exists());
-        atomic_write(dir.join("report.md"), "result").unwrap();
-        assert_command_success(id, &status(&env, &dir, "done", &["private detail"]));
+        let command = env.niles(&env.root, &["agent", "status", "done", "private detail"]);
+        assert_command_success(id, &launch::submit_report(command, &dir, "result"));
     };
     let windows =
         "niles-a\t0\nniles-b\t0\nniles-late\t0\nniles-next\t0\nniles-lost\t0\nniles-probe\t0";

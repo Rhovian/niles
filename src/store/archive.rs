@@ -17,23 +17,42 @@ pub(crate) fn archive_key(id: &str) -> String {
     }
 }
 
-// chrono 0.4.45 NaiveDateTime::parse_from_str parses the timestamp only.
-// Pre-sequence archives sort by time within sequence zero.
-fn archive_date(suffix: &str) -> Option<(u64, DateTime<Utc>)> {
-    let (sequence, stamp) = match suffix.split_once('.') {
-        None => (0, suffix),
-        Some((order, rest)) => {
-            let (stamp, generation) = rest.split_once('.')?;
-            if order.len() != 16 || Uuid::try_parse(generation).is_err() {
-                return None;
+pub(crate) struct ArchiveName<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) time: DateTime<Utc>,
+    sequence: u64,
+}
+
+impl<'a> ArchiveName<'a> {
+    pub(crate) fn hashed_key(&self) -> bool {
+        self.key.strip_prefix('@').is_some_and(|hash| {
+            hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    }
+
+    // chrono 0.4.45 NaiveDateTime::parse_from_str parses the timestamp only.
+    // Pre-sequence archives sort by time within sequence zero.
+    pub(crate) fn parse(name: &'a str) -> Option<Self> {
+        let (key, suffix) = name.rsplit_once('-')?;
+        let (sequence, stamp) = match suffix.split_once('.') {
+            None => (0, suffix),
+            Some((order, rest)) => {
+                let (stamp, generation) = rest.split_once('.')?;
+                if order.len() != 16 || Uuid::try_parse(generation).is_err() {
+                    return None;
+                }
+                let Ok(order) = u64::from_str_radix(order, 16) else {
+                    return None;
+                };
+                (order, stamp)
             }
-            let Ok(order) = u64::from_str_radix(order, 16) else {
-                return None;
-            };
-            (order, stamp)
-        }
-    };
-    Some((sequence, parse_timestamp_id(stamp)?))
+        };
+        Some(Self {
+            key,
+            sequence,
+            time: parse_timestamp_id(stamp)?,
+        })
+    }
 }
 
 pub(crate) fn latest_worker_archive(
@@ -42,12 +61,8 @@ pub(crate) fn latest_worker_archive(
 ) -> Result<Option<(u64, Utf8PathBuf)>> {
     let key = archive_key(worker);
     let archives = dated_directories(&archive_dir(workspace)?, |name| {
-        let (id, suffix) = name.rsplit_once('-')?;
-        if id == worker || id == key {
-            archive_date(suffix)
-        } else {
-            None
-        }
+        let archive = ArchiveName::parse(name)?;
+        (archive.key == worker || archive.key == key).then_some((archive.sequence, archive.time))
     })?;
     Ok(archives
         .into_iter()
@@ -58,6 +73,6 @@ pub(crate) fn latest_worker_archive(
 /// Every archived worker directory, with the time it was archived.
 pub(crate) fn worker_archives(workspace: &Utf8Path) -> Result<Vec<(DateTime<Utc>, Utf8PathBuf)>> {
     dated_directories(&archive_dir(workspace)?, |name| {
-        Some(archive_date(name.rsplit_once('-')?.1)?.1)
+        Some(ArchiveName::parse(name)?.time)
     })
 }

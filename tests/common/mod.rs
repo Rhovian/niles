@@ -84,6 +84,7 @@ case "$1" in
     exit 0
     ;;
   kill-window)
+    [ -z "${TMUX_KILL_HOOK:-}" ] || sh -c "$TMUX_KILL_HOOK"
     if [ "${TMUX_FAIL_KILL_WINDOW:-}" = 1 ]; then printf 'kill-window failed\n' >&2; exit 1; fi
     exit 0 ;;
   send-keys)
@@ -436,14 +437,7 @@ pub(crate) fn wake_batch(output: &Output) -> WakeBatch {
     }
 }
 
-pub fn status(env: &TestEnv, dir: &Path, kind: &str, detail: &[&str]) -> Output {
-    let mut command = env.niles(&env.root, &["agent", "status", kind]);
-    command
-        .env("NILES_AGENT_DIR", dir)
-        .args(detail)
-        .output()
-        .unwrap()
-}
+pub mod launch;
 
 pub fn append_status(path: &Path, bytes: &[u8]) {
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();

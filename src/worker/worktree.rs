@@ -1,16 +1,14 @@
-use super::meta::{WorkerTree, read_meta_if_exists};
-use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
-use crate::store::{self, Lock, Scope};
+use super::meta::WorkerTree;
+use super::{quarantine, retained};
+use crate::store::{self, Lock};
 use crate::util;
 use crate::workspace_manifest::WorktreeConfig;
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::{fs, io};
-use uuid::Uuid;
 
 pub enum SpawnTree {
     Path(Utf8PathBuf),
@@ -48,7 +46,7 @@ pub(crate) fn git(workspace: &Utf8Path, args: &[&str]) -> Result<String> {
     String::from_utf8(output.stdout).context("git output is not UTF-8")
 }
 
-fn root(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
+pub(super) fn root(workspace: &Utf8Path) -> Result<Utf8PathBuf> {
     let home = util::home_dir()?.join(".niles");
     let checkouts = home.join("checkouts");
     let base = if metadata(&checkouts)?.is_some() {
@@ -184,10 +182,8 @@ pub(super) fn retire(workspace: &Utf8Path, tree: &Utf8Path, _lock: Lock) -> Resu
             "kept: cannot verify branch, registration or setup at {tree}"
         ));
     }
-    for entry in store::worker_locations(workspace)? {
-        if read_meta_if_exists(&entry.worker_dir)?.is_some_and(|meta| meta.agent_dir() == tree) {
-            return Ok(format!("kept: in use by {}", entry.id));
-        }
+    if let Some(reason) = retained::blocked_by(workspace, tree)? {
+        return Ok(format!("kept: {reason}"));
     }
     let dirty = git(tree, &["status", "--porcelain"])?.lines().count();
     if dirty > 0 {
@@ -208,71 +204,27 @@ pub(super) fn retire(workspace: &Utf8Path, tree: &Utf8Path, _lock: Lock) -> Resu
     {
         bail!("working trees containing submodules cannot be moved or removed");
     }
-    trash_worktree(workspace, tree, &root(workspace)?.join("retired"))?;
-    Ok(format!("removed: {tree}"))
-}
-
-fn trash_worktree(workspace: &Utf8Path, tree: &Utf8Path, trash: &Utf8Path) -> Result<()> {
-    let _trash_lock = Scope::Trash(trash).reserve()?;
-    fs::create_dir_all(trash).with_context(|| format!("create {trash}"))?;
-    require_canonical(trash)?;
-    let id = Uuid::new_v4();
-    let moving = trash.join(format!(".{id}"));
-    let entry = trash.join(id.to_string());
-    fs::rename(tree, &moving).with_context(|| format!("move {tree} to {moving}"))?;
-    if let Err(error) = git(workspace, &["worktree", "remove", tree.as_str()]) {
-        fs::rename(&moving, tree)
-            .with_context(|| format!("{error:#}; failed to restore {tree} from {moving}"))?;
-        return Err(error);
-    }
-    // Only publish after Git removal. Partial background deletion leaves
-    // the UUID directory recognizable until its last child is gone.
-    fs::rename(&moving, &entry).with_context(|| format!("publish {moving} as {entry}"))?;
-    let cleanup = Command::new("rm")
-        .args(["-rf", "--", entry.as_str()])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(anyhow::Error::from);
-    diagnostics::observe_result(
-        Operation::WorktreeTrash,
-        DiagnosticContext::project(workspace),
-        &cleanup,
-    );
-    Ok(())
-}
-
-/// Snapshot entries after any in-flight Git removal or rollback completes.
-pub(crate) fn trashed_worktrees(workspace: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
-    let trash = root(workspace)?.join("retired");
-    let _trash_lock = Scope::Trash(&trash).reserve()?;
-    let mut entries = Vec::new();
-    for path in util::read_dir_utf8_paths(&trash)? {
-        let name = path.file_name().context("retired entry has no name")?;
-        if Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
-            && metadata(&path)?.is_some_and(|entry| entry.is_dir())
-        {
-            entries.push(path);
-        }
-    }
-    if !entries.is_empty() {
-        require_canonical(&trash)?;
-    }
-    Ok(entries)
+    let retired = root(workspace)?.join("retired");
+    fs::create_dir_all(&retired).with_context(|| format!("create {retired}"))?;
+    require_canonical(&retired)?;
+    retained::detach(workspace, tree, &retired)
 }
 
 /// Use Git to remove only this repository's completed managed trees, including dirty trees.
-pub(crate) fn remove_project_worktrees(workspace: &Utf8Path) -> Result<()> {
+pub(crate) fn remove_project_worktrees(workspace: &Utf8Path) -> Result<Option<&'static str>> {
     let active = root(workspace)?.join("active");
     if metadata(workspace)?.is_none() || metadata(&active)?.is_none() {
-        return Ok(());
+        return Ok(None);
+    }
+    if quarantine::has_evidence(workspace)? {
+        return Ok(Some(
+            "quarantine preserved active worktrees and Git registrations",
+        ));
     }
     for path in registered_checkouts(workspace)? {
         if ready(&path)? {
             git(workspace, &["worktree", "remove", "--force", path.as_str()])?;
         }
     }
-    Ok(())
+    Ok(None)
 }

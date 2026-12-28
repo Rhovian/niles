@@ -70,14 +70,14 @@ pub(super) fn matches_lead(
 
 pub(super) enum WindowKind {
     Lead,
-    Worker(String, SkillName),
+    Worker(worker::PublishedWorker, SkillName),
     Plain,
 }
 
 impl WindowKind {
-    pub(super) fn worker_id(&self) -> Option<&str> {
+    pub(super) fn worker(&self) -> Option<&worker::PublishedWorker> {
         match self {
-            Self::Worker(id, _) => Some(id),
+            Self::Worker(worker, _) => Some(worker),
             Self::Lead | Self::Plain => None,
         }
     }
@@ -94,8 +94,8 @@ pub(super) struct AgentWindow {
 
 pub(super) struct SessionAgents {
     pub windows: Vec<AgentWindow>,
-    /// Ids of live workers whose recorded window is not in the session.
-    pub lost: Vec<(String, SkillName)>,
+    /// Live workers whose recorded window is not in the session.
+    pub lost: Vec<(worker::PublishedWorker, SkillName)>,
 }
 
 pub(super) fn session_agents(
@@ -120,7 +120,7 @@ pub(super) fn session_agents(
     let lost = workers
         .iter()
         .filter(|(_, target)| !windows.iter().any(|window| target.window() == window.name))
-        .map(|(worker, _)| (worker.id.clone(), worker.skill.clone()))
+        .map(|(worker, _)| (worker.launch.clone(), worker.skill.clone()))
         .collect();
     let windows = windows
         .into_iter()
@@ -138,7 +138,7 @@ pub(super) fn session_agents(
             {
                 let (state, tokens) = usage_fields(worker.state, worker.usage.as_ref())?;
                 (
-                    WindowKind::Worker(worker.id.clone(), worker.skill.clone()),
+                    WindowKind::Worker(worker.launch.clone(), worker.skill.clone()),
                     state,
                     tokens,
                     Some(age(now, worker.created_at)),
@@ -146,7 +146,7 @@ pub(super) fn session_agents(
             } else {
                 (WindowKind::Plain, None, None, None)
             };
-            let label = window_label(&window.name, true, kind.worker_id());
+            let label = window_label(&window.name, true, kind.worker().map(|w| w.id.as_str()));
             Ok(AgentWindow {
                 name: window.name,
                 kind,

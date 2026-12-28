@@ -72,7 +72,7 @@ impl Sink for RecordingSink {
         match self.activity {
             Some(state) => Ok(ResolvedSession {
                 state,
-                blocker: None,
+                blocker: Ok(None),
                 usage: None,
             }),
             None => worker::worker_session(worker, now),

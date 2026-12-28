@@ -1,3 +1,4 @@
+use super::transcript::TranscriptIssue;
 use super::{SessionFailure, SessionLink, SessionState, StopReason, Turn, TurnState, Usage};
 #[cfg(test)]
 use crate::store::atomic_write;
@@ -13,16 +14,37 @@ pub(crate) struct SessionRecord {
 }
 
 /// Why a due check-in reports `blocked:` for the worker instead of nudging about it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Blocker {
     Refused(SessionFailure),
     NoRecord,
+    Transcript(TranscriptIssue),
 }
 
 pub(crate) struct ResolvedSession {
     pub(crate) state: SessionState,
-    pub(crate) blocker: Option<Blocker>,
+    pub(crate) blocker: Result<Option<Blocker>>,
     pub(crate) usage: Option<Usage>,
+}
+
+impl ResolvedSession {
+    pub(super) fn transcript_failure(error: anyhow::Error) -> Self {
+        Self {
+            state: Unknown,
+            blocker: error
+                .downcast::<TranscriptIssue>()
+                .map(|issue| Some(Blocker::Transcript(issue))),
+            usage: None,
+        }
+    }
+
+    pub(crate) fn transcript_error(&self) -> Option<String> {
+        match &self.blocker {
+            Err(err) => Some(format!("failed to read activity: {err:#}")),
+            Ok(Some(Blocker::Transcript(error))) => Some(error.to_string()),
+            Ok(Some(Blocker::NoRecord | Blocker::Refused(_)) | None) => None,
+        }
+    }
 }
 
 pub(crate) fn initial_deadline(
@@ -41,16 +63,23 @@ pub(crate) fn initial_deadline(
 pub(crate) fn resolve_session(
     link: Option<&SessionLink>,
     workspace: &Utf8Path,
-    needle: super::transcript::Opening<'_>,
+    needle: &super::transcript::Opening,
     created_at: DateTime<Utc>,
     starting_until: DateTime<Utc>,
     now: DateTime<Utc>,
     process_activity: impl FnOnce(Option<DateTime<Utc>>) -> Result<Option<bool>>,
 ) -> Result<ResolvedSession> {
-    let record = link
-        .map(|link| super::read_session(link, workspace, needle, created_at))
-        .transpose()?
-        .flatten();
+    let record = match link
+        .map(|link| {
+            super::with_transcript(link, workspace, needle, created_at, |reader| {
+                reader.session(workspace)
+            })
+        })
+        .transpose()
+    {
+        Ok(record) => record.flatten(),
+        Err(error) => return Ok(ResolvedSession::transcript_failure(error)),
+    };
     let (turn, usage) = match record {
         Some(record) => (record.turn, record.usage),
         None => (None, None),
@@ -86,7 +115,7 @@ pub(crate) fn resolve_session(
     };
     Ok(ResolvedSession {
         state,
-        blocker,
+        blocker: Ok(blocker),
         usage,
     })
 }
@@ -110,7 +139,7 @@ mod tests {
             let session = resolve_session(
                 Some(&link),
                 &dir,
-                Opening::Path(&dir),
+                &Opening::Lead(dir.clone()),
                 at(1000),
                 at(1300),
                 at(now),
@@ -120,15 +149,28 @@ mod tests {
                 },
             )
             .unwrap();
-            (session.state, session.blocker.is_some())
+            (session.state, session.blocker.unwrap())
         };
-        assert_eq!(resolve(1299, Some(true)), (Starting, false));
-        assert_eq!(resolve(1300, Some(true)), (Unknown, true));
+        assert_eq!(resolve(1299, Some(true)), (Starting, None));
+        assert_eq!(
+            resolve(1300, Some(true)),
+            (Unknown, Some(Blocker::NoRecord))
+        );
         assert_eq!(Unknown.displayed(), Waiting);
         atomic_write(&path, concat!(r#"{"type":"message","timestamp":"1970-01-01T00:16:40Z","message":{"role":"user"}}"#, "\n")).unwrap();
-        assert_eq!(resolve(100000, Some(true)), (Working, false));
-        assert_eq!(resolve(100000, Some(false)), (Waiting, false));
-        assert_eq!(resolve(100000, None), (Unknown, false));
+        let duplicate = dir.join("duplicate.jsonl");
+        fs::copy(&path, &duplicate).unwrap();
+        assert_eq!(
+            resolve(100000, Some(true)),
+            (
+                Unknown,
+                Some(Blocker::Transcript(TranscriptIssue::Ambiguous))
+            )
+        );
+        fs::remove_file(duplicate).unwrap();
+        assert_eq!(resolve(100000, Some(true)), (Working, None));
+        assert_eq!(resolve(100000, Some(false)), (Waiting, None));
+        assert_eq!(resolve(100000, None), (Unknown, None));
         atomic_write(&path, concat!(r#"{"type":"message","timestamp":"1970-01-01T00:16:40Z","message":{"role":"user"}}"#, "\n",
             r#"{"type":"message","timestamp":"1970-01-01T00:17:00Z","message":{"role":"assistant","stopReason":"stop"}}"#, "\n")).unwrap();
         for (pending, expected) in [
@@ -139,7 +181,7 @@ mod tests {
             let session = resolve_session(
                 Some(&link),
                 &dir,
-                Opening::Path(&dir),
+                &Opening::Lead(dir.clone()),
                 at(1000),
                 at(1300),
                 at(2000),
@@ -150,7 +192,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(session.state, expected);
-            assert!(session.blocker.is_none());
+            assert!(session.blocker.unwrap().is_none());
         }
         fs::remove_dir_all(dir).unwrap();
     }

@@ -190,7 +190,7 @@ impl Lab {
     }
 
     pub(crate) fn worker(&self, id: &str, task_label: Option<&str>, status: &[u8]) -> PathBuf {
-        write_worker(
+        launch::worker(
             &self.workspace,
             id,
             &format!("{}:niles-{id}", self.server.session),

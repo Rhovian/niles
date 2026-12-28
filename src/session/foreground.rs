@@ -104,7 +104,7 @@ fn run_foreground_process(
         .with_context(|| format!("failed to launch foreground agent `{binary}`"))
 }
 
-fn entry_prompt(dir: &Utf8Path) -> String {
+pub(crate) fn entry_prompt(dir: &Utf8Path) -> String {
     format!(
         "# Niles start session\nsession_dir: {dir}\n\n{}",
         skills::COMMANDS

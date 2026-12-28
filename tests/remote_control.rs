@@ -23,7 +23,16 @@ const TMUX: &str = r#"#!/bin/sh
 [ "$1" != -u ] || shift
 printf '%s\n' "$*" >> "$TMUX_LOG"
 case "$1" in
-has-session) [ -f "$TMUX_LOG.running" ] || { echo "can't find session" >&2; exit 1; } ;;
+kill-window)
+  if [ -f "$TMUX_LOG.late" ]; then mv "$TMUX_LOG.late" "$(cat "$TMUX_LOG.path")"; fi ;;
+has-session)
+  if [ -f "$TMUX_LOG.vanish" ]; then
+    mv "$(cat "$TMUX_LOG.path")" "$TMUX_LOG.vanish"
+  fi
+  if [ -f "$TMUX_LOG.replace" ]; then
+    mv "$TMUX_LOG.replace" "$(cat "$TMUX_LOG.path")"
+  fi
+  [ -f "$TMUX_LOG.running" ] || { echo "can't find session" >&2; exit 1; } ;;
 display) case "$5" in
   *session_id*) printf '%s\t%s\n' "$TMUX_PROJECT_TAG" "${TMUX_TEST_SESSION_ID:-\$1}"; exit 0 ;;
   *niles-worker-id*) printf '%s\tlive\n' "$TMUX_PROJECT_TAG"; exit 0 ;;
@@ -179,7 +188,7 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
             .status("PUT", "/api/projects/api/session", "", 409)
             .contains("Project session belongs to another directory")
     );
-    server.status("DELETE", "/api/projects/api/session", "", 404);
+    server.status("DELETE", "/api/projects/api/session", "{}", 404);
     assert!(!env.tmux_log().contains("kill-session"));
     fs::remove_file(marker(&env, "foreign")).unwrap();
     fs::remove_file(marker(&env, "running")).unwrap();
@@ -238,7 +247,10 @@ fn start_checks_manifest_foreign_tag_idempotence_and_duplicate_race() {
     fs::remove_file(marker(&env, "running")).unwrap();
     atomic_write(marker(&env, "race"), "").unwrap();
     server.status("PUT", "/api/projects/api/session", "", 200);
-    for path in ["/api/projects/api/session", "/api/projects/api/workers/w"] {
+    for path in [
+        "/api/projects/api/session",
+        "/api/projects/api/workers/w/launches/00000000-0000-4000-8000-000000000000",
+    ] {
         server.status("POST", path, "", 405);
     }
     for (state, command) in [
@@ -270,28 +282,112 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
     atomic_write(marker(&env, "running"), "").unwrap();
     let live = write_worker(&env.root, "live", "api:w", None, b"");
     let lost = write_worker(&env.root, "lost", "api:gone", None, b"");
-    let foreign = write_worker(&env.root, "foreign", "herdr://other/api:w", None, b"");
+    let live_id = launch::publish(&live);
+    // The transcript cannot resolve a parent, but the window and launch are known.
+    edit_json(live.join("meta.json"), |meta| meta["brief"] = "/".into());
+
     let server = Server::new(&env);
+    let path = lost.join("meta.json");
+    let original = fs::read(&path).unwrap();
+    for record in [original.as_slice(), b"{"] {
+        atomic_write(&path, record).unwrap();
+        let blocked = server.status(
+            "DELETE",
+            "/api/projects/api/session",
+            &json!({"live":live_id}).to_string(),
+            409,
+        );
+        assert!(blocked.contains("Worker unavailable"), "{blocked}");
+        assert!(live.join("meta.json").exists());
+    }
+    atomic_write(&path, original).unwrap();
+    let lost_id = launch::publish(&lost);
+    let foreign = write_worker(&env.root, "foreign", "herdr://other/api:w", None, b"");
+    let foreign_id = launch::publish(&foreign);
     let response = server.status("GET", "/api/projects", "", 200);
     let (_, body) = response.split_once("\r\n\r\n").unwrap();
     assert_fields(
         &serde_json::from_str(body).unwrap(),
         json!({
+            "/projects/0/workers/0/generation": live_id, "/projects/0/workers/1/generation": lost_id,
             "/projects/0/workers/0/id": "live", "/projects/0/workers/0/lost": false,
             "/projects/0/workers/1/id": "lost", "/projects/0/workers/1/lost": true,
         }),
     );
     assert!(body.contains("worker target is unavailable"), "{body}");
     assert!(body.contains("foreign"), "{body}");
-    server.status("DELETE", "/api/projects/api/workers/foreign", "", 409);
+    server.status(
+        "DELETE",
+        &format!("/api/projects/api/workers/foreign/launches/{foreign_id}"),
+        "",
+        409,
+    );
     assert!(foreign.join("meta.json").is_file());
+    let stop = |workers: serde_json::Value| {
+        server.status(
+            "DELETE",
+            "/api/projects/api/session",
+            &workers.to_string(),
+            409,
+        )
+    };
+    assert!(
+        stop(json!({"live":live_id,"lost":lost_id,"foreign":foreign_id}))
+            .contains("Worker unavailable")
+    );
     fs::remove_file(foreign.join("meta.json")).unwrap();
-    server.status("DELETE", "/api/projects/api/workers/lost", "", 200);
-    assert!(!lost.join("meta.json").exists());
+    assert!(stop(json!({"lost":lost_id})).contains("Worker selection is stale"));
+    let replacement = launch::replacement_meta(&path);
+    atomic_write(marker(&env, "path"), path.to_str().unwrap()).unwrap();
+    atomic_write(marker(&env, "replace"), replacement.to_string()).unwrap();
+    let close = |id: &str, code| {
+        server.status(
+            "DELETE",
+            &format!("/api/projects/api/workers/lost/launches/{id}"),
+            "",
+            code,
+        )
+    };
+    let stale = close(&lost_id, 409);
+    assert!(stale.contains("Worker selection is stale"));
     server.status("DELETE", "/api/projects/api/workers/lost", "", 404);
-    atomic_write(marker(&env, "stop-race"), "").unwrap();
-    server.status("DELETE", "/api/projects/api/session", "", 200);
+    close(&lost_id, 409);
+    server.status(
+        "DELETE",
+        "/api/projects/api/session",
+        &json!({"live":live_id,"lost":lost_id}).to_string(),
+        409,
+    );
+    assert!(live.join("meta.json").exists());
+    assert_eq!(read_json(&path), replacement);
+    let current = replacement["generation"].as_str().unwrap();
+    close(current, 200);
+    assert!(!lost.join("meta.json").exists());
+    close(current, 404);
+    fs::create_dir(&lost).unwrap();
+    atomic_write(lost.join("status.log"), "").unwrap();
+    atomic_write(&path, replacement.to_string()).unwrap();
+    atomic_write(marker(&env, "vanish"), "").unwrap();
+    close(current, 404);
+    fs::remove_file(marker(&env, "vanish")).unwrap();
+    atomic_write(marker(&env, "late"), replacement.to_string()).unwrap();
+    server.status("DELETE", "/api/projects/api/session", "", 400);
+    server.status(
+        "DELETE",
+        "/api/projects/api/session",
+        &json!({"live":live_id}).to_string(),
+        409,
+    );
     assert!(!live.join("meta.json").exists());
+    assert_eq!(read_json(&path), replacement);
+    assert!(!env.tmux_log().contains("kill-session"));
+    atomic_write(marker(&env, "stop-race"), "").unwrap();
+    server.status(
+        "DELETE",
+        "/api/projects/api/session",
+        &json!({"lost":current}).to_string(),
+        200,
+    );
     let log = env.tmux_log();
     assert!(
         log.find("kill-window").unwrap() < log.find("kill-session").unwrap(),
@@ -303,7 +399,7 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
             .count()
             >= 2
     );
-    server.status("DELETE", "/api/projects/api/session", "", 404);
+    server.status("DELETE", "/api/projects/api/session", "{}", 404);
 }
 
 #[test]
@@ -327,8 +423,13 @@ fn phone_server_uses_each_project_default_despite_workspace_selection() {
     assert_eq!(log.matches("new-session").count(), 2);
     assert!(!log.contains("NILES_SETUP="));
     assert!(!log.contains("--setup"));
-    write_worker(&other, "worker", "other:w", None, b"");
-    server.status("DELETE", "/api/projects/other/workers/worker", "", 200);
+    let id = launch::publish(&write_worker(&other, "worker", "other:w", None, b""));
+    server.status(
+        "DELETE",
+        &format!("/api/projects/other/workers/worker/launches/{id}"),
+        "",
+        200,
+    );
 }
 
 #[test]

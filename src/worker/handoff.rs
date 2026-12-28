@@ -37,7 +37,7 @@ pub(super) fn prepare(
         .0;
     let report = format!(
         "report_file: {}",
-        util::escape_controls(meta::report_path(&dir).as_str())
+        util::escape_controls(dir.join(meta.report_path()?).as_str())
     );
     ensure!(
         header.lines().any(|line| line == report)
@@ -47,8 +47,8 @@ pub(super) fn prepare(
         "source brief does not match this worker"
     );
     link.check_worker(&dir, header)?;
-    let opening = Opening::Brief(brief);
-    let reader = TranscriptReader::open(link, meta.agent_dir(), opening, meta.created_at)?
+    let opening = Opening::Worker(meta.launch_id(), dir.clone());
+    let reader = TranscriptReader::open(link, meta.agent_dir(), &opening, meta.created_at)?
         .context("source transcript is unavailable")?;
     Ok((source, reader.handoff(id, family, brief)?))
 }

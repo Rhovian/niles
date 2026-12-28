@@ -1,5 +1,5 @@
 //! Background diagnostics cross this boundary as typed categories, without display text.
-use crate::{mux::OwnershipError, util};
+use crate::{mux::OwnershipError, telemetry::transcript::TranscriptIssue, util};
 use camino::Utf8Path;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ pub(crate) enum Operation {
     PanelTelemetry,
     WorkerActivity,
     WorkerCost,
-    WorktreeTrash,
+    Transcript,
     AcpUsage,
     AcpUsageRecord,
     ProjectStartRace,
@@ -65,8 +65,8 @@ impl Operation {
             Self::LeadHistory => "session",
             Self::StatusLead | Self::StatusProjects => "status",
             Self::PanelTelemetry => "panels",
-            Self::WorkerActivity | Self::WorkerCost | Self::WorktreeTrash => "workers",
-            Self::AcpUsage | Self::AcpUsageRecord => "telemetry",
+            Self::WorkerActivity | Self::WorkerCost => "workers",
+            Self::Transcript | Self::AcpUsage | Self::AcpUsageRecord => "telemetry",
             Self::ProjectStartRace => "multiplexer",
             Self::GatewayMetadata => "gateway",
             Self::AcpSocketCleanup | Self::AcpSocketReply => "acp",
@@ -89,23 +89,36 @@ impl Operation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Cause {
+    AmbiguousTranscript,
+    ChangedTranscript,
     AmbiguousOwnership,
     OwnershipUnavailable,
+    StaleWorker,
+    WorkerUnavailable,
     Io,
     PermissionDenied,
     NotFound,
     Timeout,
     InvalidJson,
     IncompleteJson,
+    ReadLimit,
     Other,
 }
 
 impl Cause {
     pub(crate) fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(issue) = error.downcast_ref::<TranscriptIssue>() {
+            return match issue {
+                TranscriptIssue::Ambiguous => Self::AmbiguousTranscript,
+                TranscriptIssue::Changed => Self::ChangedTranscript,
+            };
+        }
         if let Some(ownership) = error.downcast_ref::<OwnershipError>() {
             return match ownership {
                 OwnershipError::Ambiguous => Self::AmbiguousOwnership,
+                OwnershipError::StaleWorker => Self::StaleWorker,
                 OwnershipError::Unavailable => Self::OwnershipUnavailable,
+                OwnershipError::WorkerUnavailable => Self::WorkerUnavailable,
             };
         }
         match error.downcast_ref::<io::Error>().map(io::Error::kind) {
@@ -127,13 +140,18 @@ impl Cause {
 
     pub(crate) fn status_label(self) -> &'static str {
         match self {
+            Self::AmbiguousTranscript => "ambiguous provider transcript",
+            Self::ChangedTranscript => "source transcript changed",
             Self::AmbiguousOwnership => "ambiguous session ownership",
+            Self::WorkerUnavailable => "worker unavailable",
+            Self::StaleWorker => "stale worker selection",
             Self::OwnershipUnavailable => "session ownership unavailable",
             Self::Io
             | Self::PermissionDenied
             | Self::NotFound
             | Self::Timeout
             | Self::InvalidJson
+            | Self::ReadLimit
             | Self::IncompleteJson
             | Self::Other => "status unavailable",
         }

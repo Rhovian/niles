@@ -1,7 +1,7 @@
 use super::chat::{Chat, Lookup};
 use crate::harness::acp::{self, Permission};
 use crate::telemetry::transcript::{
-    TextBlock, TextRole, TextTurn, TranscriptReader, TranscriptSource,
+    Opening, TextBlock, TextRole, TextTurn, TranscriptReader, TranscriptSource,
 };
 use crate::util;
 use anyhow::Result;
@@ -103,7 +103,13 @@ impl Feed {
             return Ok(None);
         };
         let pending = match self.chat.acp_dir() {
-            Some(dir) => acp::permissions(dir)?,
+            Some(dir) => {
+                let generation = match self.chat.transcript.opening {
+                    Opening::Worker(id, _) => id,
+                    Opening::Lead(_) => None,
+                };
+                acp::permissions(dir, generation)?
+            }
             None => Vec::new(),
         };
         if previous.iter().eq(pending.iter().map(|p| &p.instance)) {
@@ -137,6 +143,9 @@ impl Feed {
         let Some(chat) = lookup()? else {
             return Ok(None);
         };
+        if chat.transcript != self.chat.transcript {
+            return Ok(None);
+        }
         let mut events = Vec::new();
         if let Some(status) = &chat.status
             && (!self.status_sent || chat.status != self.chat.status)

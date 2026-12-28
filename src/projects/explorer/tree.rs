@@ -90,7 +90,7 @@ pub(super) enum Item<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Member<'a> {
     Window(&'a AgentWindow),
-    Lost(&'a str),
+    Lost(&'a crate::worker::PublishedWorker),
 }
 
 /// What the cursor is on, by name, so a refresh that reorders rows keeps the selection.
@@ -135,8 +135,8 @@ impl<'a> Item<'a> {
             Item::Member(project, _, Member::Window(window)) => {
                 Key::Window(project.row.entry.name.as_str(), &window.name)
             }
-            Item::Member(project, _, Member::Lost(id)) => {
-                Key::Lost(project.row.entry.name.as_str(), id)
+            Item::Member(project, _, Member::Lost(worker)) => {
+                Key::Lost(project.row.entry.name.as_str(), &worker.id)
             }
         }
     }

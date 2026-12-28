@@ -220,7 +220,11 @@ pub(crate) fn arm_checkin(
 /// Returns whether one was armed to begin with.
 pub(crate) fn quiet(id: &str) -> Result<bool> {
     let worker_dir = worker::worker_dir(id)?;
-    let _lock = Checkin::lock(&worker_dir)?;
+    let selected =
+        worker::meta::read_meta_if_exists(&worker_dir)?.context("worker metadata missing")?;
+    let generation = selected.generation().require_launch()?;
+    let _lock = Checkin::lock_current(&worker_dir, Some(Generation::Launch(generation)))?
+        .context(crate::mux::OwnershipError::StaleWorker)?;
     Checkin::disarm(&worker_dir)
 }
 

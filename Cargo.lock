@@ -2443,6 +2443,7 @@ dependencies = [
  "ratatui-themes",
  "rmcp",
  "rmcp-macros",
+ "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",

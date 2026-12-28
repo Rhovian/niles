@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { connectionError, isReadableWorker, startProject, TAILNET_UNREACHABLE, incompatibleMessage, leadBase, workerBase, type Project, type Session } from './api';
+import { connectionError, isReadableWorker, startProject, TAILNET_UNREACHABLE, incompatibleMessage, leadBase, workerBase, type Project, type Worker, type Session } from './api';
 import { hostPrefix, qualified, useHosts, type Host, type HostState } from './hosts';
 import { Navigation } from './Navigation';
 import { Chat } from './Chat';
@@ -22,7 +22,7 @@ export function App({ signInError }: { signInError?: string }) {
   const { hosts, error, refresh, onStatus: hostStatus } = useHosts();
   const [active, setActive] = useState<string | null>(() => localStorage.getItem('niles.activeProject'));
   const [selected, setSelected] = useState<string | undefined>(selectedSession(window.location.hash));
-  const [worker, setWorker] = useState<{ host: Host; project: string; id: string; candidate?: string }>();
+  const [worker, setWorker] = useState<Worker & { host: Host; project: string; candidate?: string }>();
   const [target, setTarget] = useState<{ host: Host; id: string; project: string; label: string; candidate: string }>();
   const [opening, setOpening] = useState<OpeningLead>();
   const [openError, setOpenError] = useState<{ project: string; message: string }>();
@@ -73,11 +73,11 @@ export function App({ signInError }: { signInError?: string }) {
   const onStatus = useCallback((status: Session) => {
     if (currentHostId !== undefined) hostStatus(currentHostId, status);
   }, [currentHostId, hostStatus]);
-  const openProject = (host: Host, project: string, id?: string, candidate?: string) => {
+  const openProject = (host: Host, project: string, member?: Worker, candidate?: string) => {
     setTelemetry(false);
     setOpenError(undefined);
     const name = qualified(host, project);
-    setWorker(id ? { host, project, id, candidate } : undefined);
+    setWorker(member ? { ...member, host, project, candidate } : undefined);
     setTarget(undefined);
     setActive(name); localStorage.setItem('niles.activeProject', name);
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -105,13 +105,16 @@ export function App({ signInError }: { signInError?: string }) {
       if (host.state !== 'ready') continue;
       for (const project of host.projects) {
         const member = project.workers.filter(isReadableWorker).find(item =>
-          qualified(host, `${project.name}/${item.id}`) === selected);
-        if (member) return openProject(host, project.name, member.id);
+          qualified(host, `${project.name}/${item.id}/${item.generation}`) === selected);
+        if (member) return openProject(host, project.name, member, project.session_target);
       }
     }
   }, [hosts, selected]);
   const workerHost = hosts.find(host => host.id === worker?.host.id);
-  const member = workerHost?.state === 'ready' ? workerHost.projects.find(project => project.name === worker?.project)?.workers.filter(isReadableWorker).find(item => item.id === worker?.id) : undefined;
+  const member = worker && workerHost?.state === 'ready'
+    ? workerHost.projects.find(project => project.name === worker.project)?.workers
+      .filter(isReadableWorker).find(item => item.id === worker.id && item.generation === worker.generation) ?? worker
+    : undefined;
   const compatible = hosts.some(host => host.state === 'ready');
   const loaded = hosts.some(host => host.state !== 'loading');
   return <div class="app">
@@ -133,7 +136,7 @@ export function App({ signInError }: { signInError?: string }) {
             openProject(host, project.name);
             setTarget({ host, project: project.name, id: `${project.name}:target:${candidate.id}`, label: candidate.label, candidate: candidate.id });
           }}
-          openWorker={(project, id, candidate) => openProject(host, project.name, id, candidate)} /> :
+          openWorker={(project, member, candidate) => openProject(host, project.name, member, candidate)} /> :
           host.state === 'loading' ? <p>Connecting…</p> : null}
         {host.state === 'ready' && host.projects.length === 0 && <p class="empty">No registered projects.</p>}
       </section>)}
@@ -150,7 +153,7 @@ export function App({ signInError }: { signInError?: string }) {
     {telemetry ? <Telemetry /> : help ? <main class="empty"><p>Expand a project and choose <strong>Open … lead chat</strong>. With operate access, this starts a stopped project’s saved default lead. Expand a worker row to open its chat. Stop and Close ask for confirmation. Workers are grouped by skill. Lost means their recorded window is gone.</p>
       <a href="https://github.com/Rhovian/niles/blob/main/docs/remote.md" target="_blank" rel="noopener noreferrer">Remote setup guide</a></main> :
       target ? <Chat key={qualified(target.host, target.id)} base={leadBase(target.id, hostPrefix(target.host))} id={target.id} title={target.project} subtitle={target.label} headerTarget={headerTarget} /> :
-      worker && workerHost?.state === 'ready' ? <Chat key={workerBase(worker.project, worker.id, hostPrefix(worker.host))} base={workerBase(worker.project, worker.id, hostPrefix(worker.host))} candidate={worker.candidate} id={`${worker.project}/${worker.id}`} title={worker.id} pane={`${member?.skill ?? 'worker'} · ${worker.id}`} subtitle={member?.model ?? ''} headerTarget={headerTarget} /> :
+      worker && member ? <Chat key={workerBase(worker.project, worker, hostPrefix(worker.host))} base={workerBase(worker.project, worker, hostPrefix(worker.host))} candidate={worker.candidate} id={`${worker.project}/${worker.id}/${worker.generation}`} title={worker.id} pane={`${member.skill} · ${worker.id}`} subtitle={member.model ?? ''} headerTarget={headerTarget} /> :
       current ? <Chat key={JSON.stringify([qualified(current.host, current.session.id), currentCandidate])} base={leadBase(current.session.id, hostPrefix(current.host))} candidate={currentCandidate} id={current.session.id} title={current.session.project} pane={current.session.agent.entry_skill} subtitle={current.session.agent.model ?? current.session.agent.family} headerTarget={headerTarget} working={!current.session.waiting} onStatus={onStatus} /> :
       <main class="empty welcome"><img src="/icon-192.png" alt="Niles logo" width="192" height="192" />
         {opening && qualified(opening.host, opening.project) === active && !selected ? <p role="status">Opening {opening.project} lead chat…</p> :

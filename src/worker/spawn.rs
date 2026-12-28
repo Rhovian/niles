@@ -1,6 +1,6 @@
 use super::archive::Archive;
 use super::meta::{LaunchIdentity, LaunchPhase, WorkerMeta, report_path, write_meta};
-use super::resolve::resolve_live_worker_if_exists;
+use super::resolve::live_record;
 use super::snapshot::status_log_len;
 use super::validation::{validate_id, validate_task_label};
 use super::worktree::{self, SpawnTree};
@@ -101,7 +101,7 @@ pub fn spawn(
     if let Some(link) = &session_link {
         invocation.args.extend(link.args());
     }
-    if resolve_live_worker_if_exists(&id)?.is_some() {
+    if live_record(&project, &id)?.is_some() {
         bail!("worker id '{id}' already exists");
     }
     // Hold the source against close and ID reuse through window and metadata publication.
@@ -125,7 +125,16 @@ pub fn spawn(
     let agent_dir = tree.as_ref().map_or(project.as_path(), |tree| tree.path());
     let brief_path = dir.join("brief.md");
     let generation = Uuid::new_v4();
-    let brief = worker_brief(&dir, &id, generation, &skill, agent_dir, history, &task)?;
+    let launch_dir = super::meta::launch_dir(&dir, generation);
+    let brief = worker_brief(
+        &launch_dir,
+        &id,
+        generation,
+        &skill,
+        agent_dir,
+        history,
+        &task,
+    )?;
     let _tree_lock = tree
         .as_ref()
         .map(|tree| Scope::Tree(tree.path()).reserve())
@@ -169,29 +178,29 @@ pub fn spawn(
     launch
         .configure(&mut invocation, &dir, &resolved.prompt, true)
         .map_err(|err| abandon_spawn(err, &dir, &format!("configure worker {id}")))?;
-    let launch_path = dir.join("launch.sh");
+    let failed = |err| abandon_spawn(err, &dir, &format!("launch worker {id}"));
+    fs::create_dir(&launch_dir)
+        .with_context(|| format!("failed to create {launch_dir}"))
+        .map_err(failed)?;
+    let launch_path = launch_dir.join("launch.sh");
+    // An unbound legacy writer must never see a new log without its UUID.
+    let publication = watch::Checkin::lock(&dir).map_err(failed)?;
     let status_path = wake::status_log_path(&dir);
     fs::OpenOptions::new()
         .create(true)
         .append(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&status_path)
-        .with_context(|| format!("failed to create {status_path}"))?;
+        .with_context(|| format!("failed to create {status_path}"))
+        .map_err(failed)?;
 
     // The status log exists and is empty; read it as the check-in baseline *before* the window is
     // launched, so a line the worker writes on its way up can still answer this dispatch.
     let armed_len = status_log_len(&dir)?;
     let created_at = Utc::now();
-    let failed = |err| abandon_spawn(err, &dir, &format!("launch worker {id}"));
-    let (target, command) = agent_window::prepare_worker(
-        session,
-        &id,
-        &invocation,
-        &brief_path,
-        &launch_path,
-        &status_path,
-    )
-    .map_err(failed)?;
+    let (target, command) =
+        agent_window::prepare_worker(session, &id, &invocation, &dir, &launch_path)
+            .map_err(failed)?;
 
     let agent_spec = &invocation.spec;
     let identity = |phase| Some(LaunchIdentity { generation, phase });
@@ -226,6 +235,7 @@ pub fn spawn(
         .context("locking worker cursor")
         .map_err(failed)?;
     write_meta(&dir, &meta).map_err(failed)?;
+    drop(publication);
     if let Err(error) = mux::backend().launch_worker(
         &target,
         meta.agent_dir(),
@@ -310,6 +320,41 @@ fn print_worker_tier(meta: &WorkerMeta, output: &mut Output<'_>) -> Result<()> {
     Ok(())
 }
 
+impl WorkerMeta {
+    pub(crate) fn baseline_header(&self, root: &Utf8Path, generation: Uuid) -> String {
+        brief_header(
+            root,
+            &self.id,
+            generation,
+            &self.skill,
+            self.agent_dir(),
+            self.task_label.as_deref(),
+        )
+    }
+}
+
+fn brief_header(
+    dir: &Utf8Path,
+    id: &str,
+    generation: Uuid,
+    skill: &SkillName,
+    project: &Utf8Path,
+    task_label: Option<&str>,
+) -> String {
+    let report = report_path(dir);
+    let label = match task_label {
+        Some(label) => label,
+        None => UNLABELED_TASK_LABEL,
+    };
+    format!(
+        "# Niles {skill} brief\nYou are niles worker `{id}`. Read the reporting contract in `niles agent status --help`.\n{}\n\n\
+         id: {id}\ngeneration: {generation}\ntask_label: {label}\nproject: {}\nreport_file: {}\n\n",
+        skills::COMMANDS,
+        escape_controls(project.as_str()),
+        escape_controls(report.as_str())
+    )
+}
+
 fn worker_brief(
     dir: &Utf8Path,
     id: &str,
@@ -319,18 +364,7 @@ fn worker_brief(
     history: Option<History>,
     task: &SpawnTask,
 ) -> Result<String> {
-    let report = report_path(dir);
-    let label = match task.label.as_deref() {
-        Some(label) => label,
-        None => UNLABELED_TASK_LABEL,
-    };
-    let mut brief = format!(
-        "# Niles {skill} brief\nYou are niles worker `{id}`. Read the reporting contract in `niles agent status --help`.\n{}\n\n\
-         id: {id}\ngeneration: {generation}\ntask_label: {label}\nproject: {}\nreport_file: {}\n\n",
-        skills::COMMANDS,
-        escape_controls(project.as_str()),
-        escape_controls(report.as_str())
-    );
+    let mut brief = brief_header(dir, id, generation, skill, project, task.label.as_deref());
     // launch.sh supplies one argument via command substitution, stripping final newlines.
     const TASK: &str = "## Task\n\n";
     let room = agents::MAX_EXEC_BYTES

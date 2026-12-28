@@ -11,6 +11,11 @@ pub(crate) fn write(path: &Utf8Path, body: &str) {
     atomic_write(path, body).unwrap();
 }
 
+pub(crate) fn pi_transcript(brief: &str) -> String {
+    let user = json!({"type":"message","timestamp":"2026-10-01T00:00:00Z","message":{"role":"user","content":brief}});
+    format!("{user}\n{PI}")
+}
+
 pub(crate) fn pi_link(dir: &Utf8Path) -> Value {
     write(&dir.join("session.jsonl"), PI);
     json!({ "family": "pi", "session_dir": dir })

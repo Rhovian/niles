@@ -1,8 +1,8 @@
 use super::agent_status::StatusTarget;
 use crate::commands::Output;
+use crate::skills::SkillName;
 use crate::workspace_manifest::RunGate;
 use anyhow::{Context, Result};
-use camino::Utf8Path;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
@@ -16,25 +16,36 @@ const LOG_CAP: usize = 1_048_576;
 const TAIL_CAP: usize = 4096;
 const POLL: Duration = Duration::from_millis(10);
 
+// Rust 1.89 str::split_once separates fields. Only canonical stage round
+// numbers and SkillName values can identify files written by this module.
+pub(crate) fn gate_log(name: &str) -> Option<(usize, SkillName)> {
+    let (round, gate) = name
+        .strip_prefix("gate-")?
+        .strip_suffix(".log")?
+        .split_once('-')?;
+    let Ok(number) = round.parse::<usize>() else {
+        return None;
+    };
+    let Ok(skill) = gate.parse() else { return None };
+    (number > 0 && number.to_string() == round).then_some((number, skill))
+}
+
 pub(super) fn run(
     gate: &RunGate,
-    cwd: &Utf8Path,
     target: &StatusTarget,
     round: usize,
     output: &mut Output<'_>,
 ) -> Result<bool> {
     let path = target.dir.join(format!("gate-{round}-{}.log", gate.name));
-    let log = {
-        let _launch = target.lock()?;
-        File::create(&path)?
-    };
+    let launch = target.lock()?;
+    let log = File::create(&path)?;
     let (reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
     let stderr = writer.try_clone()?;
     let (command, args) = gate.run.split_first().context("gate has no command")?;
     let mut child = match Command::new(command)
         .args(args)
-        .current_dir(cwd)
+        .current_dir(target.meta.agent_dir())
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(writer))
         .stderr(OwnedFd::from(stderr))
@@ -51,6 +62,7 @@ pub(super) fn run(
             return Ok(false);
         }
     };
+    drop(launch);
     let (reason, tail) = collect(&mut child, reader, log, gate.timeout)?;
     let passed = reason.is_none();
     let outcome = reason.map_or_else(|| "pass".to_owned(), |reason| format!("fail ({reason})"));

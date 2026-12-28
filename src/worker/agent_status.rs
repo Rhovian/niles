@@ -1,4 +1,4 @@
-use super::meta::Generation;
+use super::meta::{self, WorkerMeta};
 use crate::commands::Output;
 use crate::skills::SkillName;
 use crate::util::append_line;
@@ -12,12 +12,12 @@ use std::{env, fs};
 const ORCHESTRATION_CONTRACT: &str = "Niles orchestration contract (binding for every spawned worker, independent of skills):
 Submit each dispatch's outcome with niles agent status <kind> <detail>; never write status.log directly.
 Only a status line wakes the lead. done, failed, blocked and needs-decision wake the lead; working wakes nobody. stage wakes nobody.
-For a skill with staging configured, write report.md and run niles agent status stage <detail> first, apply its post-work skills, then report done. Stage rounds are limited per worker task.
-Write deliverables to report.md before done; it must exist and be non-empty.
+Before stage or done, write a non-empty report at the report_file path in the brief.
+For a skill with staging configured, run niles agent status stage <detail> first, apply its post-work skills, then report done. Stage rounds are limited per worker task.
 done means hand back, not exit: stay open until the lead closes you. Follow-up arrives through niles send.
 Report uncertainty with blocked or needs-decision; report inability to complete with failed.
 Details must be non-empty and contain no control characters. Invalid submissions fail before appending a status line; correct the error and resubmit.
-NILES_AGENT_DIR must name an absolute worker directory with an existing status.log. done and stage also require valid meta.json.
+NILES_AGENT_DIR must name an absolute worker directory with an existing status.log. Preserve the worker launch UUID in NILES_AGENT_GENERATION. done and stage also require valid meta.json.
 closed, gone and attention are reserved for Niles. A gone wake means a worker exited or stayed idle without reporting.
 Finding tags, roles and routing are skill conventions, not requirements of this contract.";
 
@@ -59,18 +59,22 @@ impl From<WorkerWake> for WakeKind {
 
 pub(super) struct StatusTarget {
     pub(super) dir: Utf8PathBuf,
-    expected: Option<Generation>,
+    pub(super) meta: WorkerMeta,
 }
 
 impl StatusTarget {
     // Hold only across writes to reusable paths. Stage can wait on another gate run.
-    pub(super) fn lock(&self) -> Result<Option<fs::File>> {
-        self.expected
-            .map(|generation| {
-                Checkin::lock_current(&self.dir, Some(generation))?
-                    .context("worker generation changed before status")
-            })
-            .transpose()
+    pub(super) fn lock(&self) -> Result<fs::File> {
+        Checkin::lock_current(&self.dir, Some(self.meta.generation()))?
+            .context("worker generation changed before status")
+    }
+}
+
+pub(crate) fn generation_from_env() -> Result<Option<uuid::Uuid>> {
+    match env::var("NILES_AGENT_GENERATION") {
+        Ok(id) => Ok(Some(id.parse()?)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -85,25 +89,32 @@ pub(crate) fn run(command: AgentCommand, output: &mut Output<'_>) -> Result<()> 
             );
             let detail = detail.trim();
             ensure!(!detail.is_empty(), "detail must not be empty");
-            let dir = super::meta::worker_dir_from_env()?;
+            let dir = meta::worker_dir_from_env()?;
             let log = wake::status_log_path(&dir);
-            fs::metadata(&log).with_context(|| format!("missing status log: {log}"))?;
-            let expected = match env::var("NILES_AGENT_GENERATION") {
-                Ok(id) => Some(Generation::Launch(id.parse()?)),
-                Err(env::VarError::NotPresent) => None,
-                Err(error) => return Err(error.into()),
+            let status = crate::util::open_regular_file(&log)
+                .with_context(|| format!("missing status log: {log}"))?;
+            let launch = Checkin::lock_for_status(&dir, &status)?;
+            let expected = generation_from_env()?;
+            let meta = meta::read_meta_if_exists(&dir)?;
+            ensure!(
+                meta.as_ref()
+                    .map(|record| record.generation().require_launch())
+                    .transpose()?
+                    == expected,
+                "worker generation changed or missing NILES_AGENT_GENERATION"
+            );
+            if !matches!(kind, WorkerWake::Stage | WorkerWake::Done) {
+                return append_line(&log, &wake::line(kind.into(), detail));
+            }
+            drop(launch);
+            let target = StatusTarget {
+                meta: meta.with_context(|| format!("worker metadata missing at {dir}"))?,
+                dir,
             };
-            let target = StatusTarget { dir, expected };
-            match kind {
-                WorkerWake::Stage => super::stage::stage(&target, detail, output),
-                WorkerWake::Done => super::stage::done(&target, detail),
-                WorkerWake::Working
-                | WorkerWake::Blocked
-                | WorkerWake::Failed
-                | WorkerWake::NeedsDecision => {
-                    let _launch = target.lock()?;
-                    append_line(&log, &wake::line(kind.into(), detail))
-                }
+            if matches!(kind, WorkerWake::Stage) {
+                super::stage::stage(&target, detail, output)
+            } else {
+                super::stage::done(&target, detail)
             }
         }
     }

@@ -13,6 +13,7 @@ mod config;
 mod diagnostics;
 mod doctor;
 mod duration;
+mod export;
 mod harness;
 mod herdr;
 mod models;
@@ -62,7 +63,12 @@ async fn main() -> ExitCode {
 async fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     diagnostics::configure()?;
-    mux::select()?;
+    if !matches!(
+        cli.command,
+        Some(CommandName::Export(_) | CommandName::VerifyExport(_))
+    ) {
+        mux::select()?;
+    }
     let selection = || {
         cli.setup
             .as_deref()
@@ -75,6 +81,8 @@ async fn run() -> Result<ExitCode> {
         err: &mut io::stderr(),
     };
     match cli.command {
+        Some(CommandName::Export(options)) => options.run()?,
+        Some(CommandName::VerifyExport(options)) => options.run()?,
         Some(CommandName::Agent { command }) => worker::agent_status::run(command, &mut output)?,
         Some(CommandName::AgentExit { code }) => agent_window::report_exit(code)?,
         None => projects::explorer::home()?,
@@ -147,6 +155,7 @@ async fn run() -> Result<ExitCode> {
         Some(CommandName::Compat { families }) => {
             return compat::compat(&families, selection()?.as_ref());
         }
+        Some(CommandName::Checkouts(command)) => command.run()?,
         Some(CommandName::Prune { older_than, apply }) => projects::prune::run(older_than, apply)?,
         Some(CommandName::Spawn { args, message }) => {
             let worker = args.run(message.resolve()?, selection()?.as_ref(), &mut output)?;

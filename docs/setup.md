@@ -1,5 +1,74 @@
 # Interface
 
+## Worker cutover
+
+Complete this transition on each source machine before installing the first
+version that uses UUID-specific worker reports. This includes local-only setups.
+
+1. Pause new launches and automation. In every workspace, use the old
+   `niles workers` to inventory all slots, including lost workers. Let agents
+   and gates finish. Complete outstanding reports, stages and handoffs.
+2. **Before any close or project stop, preserve and verify the data.** The old
+   version may remove a worker checkout even when it contains valuable files.
+   Make a private backup outside all managed checkouts and Niles cleanup paths.
+   Save staged and unstaged changes, untracked and ignored files, local commits,
+   caches, and private evidence such as reports, logs and transcripts. Include
+   files behind links separately if needed. Keep sensitive copies access-restricted.
+   Check that you can restore the work and read the evidence. A Git diff omits
+   untracked files. The later record capture cannot recover deleted checkout
+   data. If ownership, preservation or recovery is uncertain, stop here.
+3. With the old version, close every worker individually in its workspace
+   (`niles close <id>`), including lost slots and workers with older briefs. Verify every
+   inventory is empty. Resolve unreadable records and failed closes locally
+   before continuing. Quarantine does not stop a process or close a worker.
+4. Capture and verify the initial private Niles record baseline once per source
+   machine, including the resulting archives. Review skipped records. If capture
+   is unavailable or incomplete, defer the upgrade. Only then replace the runtime
+   and [coordinate remote clients](remote.md#worker-launch-selection-and-cutover).
+
+If you upgraded early, pause automation and restore the previous runtime from
+a trusted copy. Follow the steps above from the beginning. Keep a separate copy
+of the new executable for export and verification. Never start new workers during
+this transition.
+
+For example, use the following in **each workspace** with the old executable.
+Repeat the close command for every listed ID only after step 2 succeeds.
+
+```sh
+niles workers
+niles close -- "$WORKER_ID"
+niles workers
+```
+
+After every inventory is empty, use the new executable by absolute path without
+replacing the installed one. Set `NEW_NILES` to that path. Choose a unique machine
+key and a fresh directory in a trusted location outside Git and Niles state.
+
+```sh
+umask 077
+"$NEW_NILES" export --baseline --machine laptop --all --output "$HOME/niles-initial"
+```
+
+Save the printed lowercase digest separately over a trusted channel. Set
+`SAVED_MANIFEST_SHA256` to that value. Run this read-only check on the source,
+then on the manually transferred private copy with the destination's new binary
+and copy path. Do not derive the expected hash from the received manifest.
+
+```sh
+"$NEW_NILES" verify-export "$HOME/niles-initial" --sha256 "$SAVED_MANIFEST_SHA256"
+```
+
+Inspect coverage, unresolved reports and [usage outcomes](usage-baseline.md).
+Record one verified export ID and digest per machine outside Niles. Keep backups
+and defer switching if preservation is uncertain. Upgrade v2 servers and web clients
+together, refresh MCP schemas and discard old notification links.
+
+The new version refuses mutations, including close, on pre-UUID workers.
+Older briefs may name shared reports that the new runtime cannot use for done,
+stage, handoff or `niles report`, even after archival. Consult the private
+baseline for historical reports. Never invent UUIDs or move old reports into
+a new launch.
+
 ## Backend selection
 
 Both backends ship in every binary. Niles uses tmux by default. To opt in to Herdr, put

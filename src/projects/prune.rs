@@ -5,7 +5,7 @@ use camino::Utf8Path;
 use chrono::{DateTime, Duration, Utc};
 
 use super::registry;
-use crate::{store, util, worker};
+use crate::store;
 
 mod leads;
 
@@ -41,14 +41,7 @@ pub(super) fn project(
         (true, true) => Some(project.reserve()?),
         (true, false) => Some(project.reserve_shared()?),
     };
-    let trash = worker::trashed_worktrees(&entry.path)?;
     let link = entry.checked_link()?;
-    for path in trash {
-        if apply {
-            util::remove_dir_all_if_exists(&path)?;
-        }
-        print_removal(&path, apply);
-    }
     if was_missing && missing()? {
         if apply {
             fs::remove_file(&link).with_context(|| format!("failed to remove {link}"))?;

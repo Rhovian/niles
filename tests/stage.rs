@@ -11,6 +11,7 @@ use std::{
 struct Worker {
     env: TestEnv,
     dir: PathBuf,
+    generation: String,
 }
 impl Worker {
     fn new(rounds: Option<u8>, skills: &[&str]) -> Self {
@@ -22,7 +23,11 @@ impl Worker {
                 .map(|rounds| serde_json::json!({"rounds": rounds}))
                 .into();
         });
-        Self { env, dir }
+        Self {
+            generation: launch::publish(&dir),
+            env,
+            dir,
+        }
     }
     fn command(&self, kind: &str) -> Command {
         let mut command = self
@@ -30,6 +35,7 @@ impl Worker {
             .niles(&self.env.root, &["agent", "status", kind, "ready"]);
         command
             .env("NILES_AGENT_DIR", &self.dir)
+            .env("NILES_AGENT_GENERATION", &self.generation)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
@@ -43,7 +49,11 @@ impl Worker {
         assert_failure_contains(kind, &self.command(kind).output().unwrap(), cause);
     }
     fn report(&self) {
-        atomic_write(self.dir.join("report.md"), "deliverable").unwrap();
+        atomic_write(
+            self.dir.join(&self.generation).join("report.md"),
+            "deliverable",
+        )
+        .unwrap();
     }
 }
 #[test]
@@ -147,9 +157,8 @@ fn metadata_rounds_are_parsed_and_metadata_errors_do_not_disable_staging() {
     worker.report();
     let path = worker.dir.join("meta.json");
     let original = fs::read(&path).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    for (field, value) in [("generation", id.as_str()), ("phase", "active")] {
-        edit_json(&path, |meta| meta[field] = value.into());
+    for field in ["generation", "phase"] {
+        edit_json(&path, |meta| meta[field] = serde_json::Value::Null);
         worker.fails("done", "incomplete worker launch identity");
         atomic_write(&path, &original).unwrap();
     }
@@ -163,7 +172,7 @@ fn metadata_rounds_are_parsed_and_metadata_errors_do_not_disable_staging() {
     atomic_write(&path, "invalid json").unwrap();
     worker.fails("done", "meta.json");
     fs::remove_file(path).unwrap();
-    worker.fails("done", "worker metadata missing");
+    worker.fails("done", "generation changed");
     assert!(!worker.dir.join("stage.lock").exists());
     assert_eq!(fs::read(worker.dir.join("status.log")).unwrap(), b"");
 }
@@ -213,11 +222,14 @@ fn spawn_snapshots_stage_skills_and_gate_provenance() {
         }),
     );
     atomic_write(&manifest, text).unwrap();
-    let worker = Worker { env, dir };
-    worker.report();
-    assert!(worker.succeeds("stage").contains("check pass"));
+    let command = env.niles(&env.root, &["agent", "status", "stage", "ready"]);
+    assert_success_contains(
+        "stage",
+        &launch::submit_report(command, &dir, "ready"),
+        "check pass",
+    );
     assert_eq!(
-        fs::read_to_string(worker.dir.join("gate-1-check.log")).unwrap(),
+        fs::read_to_string(dir.join("gate-1-check.log")).unwrap(),
         "literal; $(false)"
     );
 }

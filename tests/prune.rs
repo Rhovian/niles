@@ -6,7 +6,7 @@ mod common;
 use chrono::{Duration, Utc};
 use common::{TestEnv, assert_command_success, register_project, state_dir, stderr_of, stdout_of};
 use sha2::{Digest, Sha256};
-use std::{fs, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink};
 
 #[test]
 fn prune_previews_then_removes_only_eligible_metadata_across_projects() {
@@ -29,12 +29,6 @@ fn prune_previews_then_removes_only_eligible_metadata_across_projects() {
         .join(".niles/trees")
         .join(env.root.strip_prefix("/").unwrap())
         .join(".trash/child");
-    let retired = |path: &Path| {
-        env.home
-            .join(".niles/checkouts")
-            .join(state_dir(path).parent().unwrap().file_name().unwrap())
-            .join("retired")
-    };
     let abandoned = sessions.join("19991229T000000000000000Z");
     let preparing = sessions.join("19991228T000000000000000Z");
     let ambiguous = sessions.join("20000105T000000000000000Z");
@@ -42,16 +36,12 @@ fn prune_previews_then_removes_only_eligible_metadata_across_projects() {
     let recent = sessions.join("20000101T000000000000000Z");
     let published = sessions.join("20000102T000000000000000Z");
     let removed = [
-        retired(&missing).join(uuid::Uuid::new_v4().to_string()),
         registry.join("a-missing"),
         archive.join("auth-fix-20000101T000000000000000Z"),
-        retired(&other).join(uuid::Uuid::new_v4().to_string()),
         abandoned.clone(),
         expired.clone(),
     ];
     let kept = [
-        retired(&other).join(format!(".{}", uuid::Uuid::new_v4())),
-        retired(&other).join(uuid::Uuid::new_v4().simple().to_string()),
         legacy,
         archive.join(format!(
             "new-{}",
@@ -106,12 +96,11 @@ fn prune_previews_then_removes_only_eligible_metadata_across_projects() {
         atomic_write(file, "keep").unwrap();
     }
     let links = [
-        retired(&other).join(uuid::Uuid::new_v4().to_string()),
         archive.join("link-20000101T000000000000000Z"),
         sessions.join("20000104T000000000000000Z"),
     ];
     for link in &links {
-        symlink(&kept[1], link).unwrap();
+        symlink(&recent, link).unwrap();
     }
     for apply in [false, true] {
         let mut command = env.niles(&env.root, &["prune"]);

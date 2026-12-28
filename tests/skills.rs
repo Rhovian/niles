@@ -60,7 +60,7 @@ fn listing_and_launch_show_the_winner_and_deliver_exact_primary_bytes() {
     );
     let args = env.root.join("args");
     let output = Command::new("sh")
-        .arg(state_dir(&env.root).join("worker/job/launch.sh"))
+        .arg(launch::script(&state_dir(&env.root).join("worker/job")))
         .env("PATH", path_with_bin(&env.bin))
         .env("NILES_TEST_ARGS", &args)
         .output()
@@ -222,7 +222,7 @@ fn explicit_injection_and_named_loading_in_any_session() {
         json_field(&meta, "/on_stage"),
         &serde_json::json!(["reviewer"])
     );
-    let launch = fs::read_to_string(dir.join("launch.sh")).unwrap();
+    let launch = fs::read_to_string(launch::script(&dir)).unwrap();
     assert!(launch.contains("## Skill: solo"));
     assert!(launch.contains("## Skill: forced\nforced body"));
     let positions = ["worker", "solo", "forced"]

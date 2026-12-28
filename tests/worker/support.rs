@@ -70,7 +70,7 @@ pub(crate) fn close_auth_fix(
     status: &[u8],
     envs: &[(&str, &str)],
 ) -> Output {
-    write_worker(&env.root, "auth-fix", window, None, status);
+    launch::worker(&env.root, "auth-fix", window, None, status);
     env.niles(&env.root, &["close", "auth-fix"])
         .envs(envs.iter().copied())
         .output()

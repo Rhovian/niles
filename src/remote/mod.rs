@@ -41,7 +41,7 @@ pub(crate) mod setup;
 #[cfg(test)]
 mod tests;
 
-const API_VERSION: u32 = 1;
+const API_VERSION: u32 = 2;
 const SUBSCRIPTION_BODY_BYTES: usize = 4096;
 const POLL: Duration = Duration::from_secs(1);
 type Source = Arc<dyn Fn() -> Result<navigation::PushSessions> + Send + Sync>;
@@ -180,19 +180,19 @@ fn router(state: AppState, auth: Auth) -> Router {
             put(control::start).delete(control::stop),
         )
         .route(
-            "/api/projects/{project}/workers/{id}",
+            "/api/projects/{project}/workers/{id}/launches/{generation}",
             delete(control::close),
         )
         .route(
-            "/api/projects/{project}/workers/{id}/events",
+            "/api/projects/{project}/workers/{id}/launches/{generation}/events",
             get(worker_events),
         )
         .route(
-            "/api/projects/{project}/workers/{id}/message",
+            "/api/projects/{project}/workers/{id}/launches/{generation}/message",
             post(worker_message).layer(DefaultBodyLimit::max(message::MAX_BODY_BYTES)),
         )
         .route(
-            "/api/projects/{project}/workers/{id}/permission",
+            "/api/projects/{project}/workers/{id}/launches/{generation}/permission",
             post(worker_permission).layer(DefaultBodyLimit::max(message::MAX_BODY_BYTES)),
         )
         .route("/api/sessions", get(sessions))
@@ -293,14 +293,18 @@ async fn events(
 }
 
 async fn worker_events(
-    Path((project, id)): Path<(String, String)>,
+    Path((project, id, generation)): Path<(String, String, uuid::Uuid)>,
     Extension(grants): Extension<Arc<Grants>>,
     selection: control::Selection,
 ) -> Result<Response, ApiError> {
     if !grants.allows(&project, Read) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    stream(chat::worker(project, id, selection.candidate), grants).await
+    stream(
+        chat::worker(project, id, generation, selection.candidate),
+        grants,
+    )
+    .await
 }
 
 async fn lead_message(
@@ -332,7 +336,7 @@ async fn lead_message(
     .map_err(Into::into)
 }
 async fn worker_message(
-    Path((project, id)): Path<(String, String)>,
+    Path((project, id, generation)): Path<(String, String, uuid::Uuid)>,
     Extension(grants): Extension<Arc<Grants>>,
     selection: control::Selection,
     message: Json<message::Message>,
@@ -341,9 +345,13 @@ async fn worker_message(
         return Ok(StatusCode::FORBIDDEN);
     }
     blocking(move || {
-        chat::with_worker_input(&project, &id, selection.candidate.as_deref(), |chat| {
-            message::send(chat, message, None)
-        })
+        chat::with_worker_input(
+            &project,
+            &id,
+            generation,
+            selection.candidate.as_deref(),
+            |chat| message::send(chat, message, None),
+        )
     })
     .await
     .map_err(Into::into)
@@ -355,17 +363,16 @@ async fn lead_permission(
     selection: control::Selection,
     Json(decision): Json<Decision>,
 ) -> Result<StatusCode, ApiError> {
-    message::decide(
-        chat::lead(state.source, id, selection.candidate, move |name| {
-            grants.allows(name, Operate)
-        }),
-        decision,
-    )
-    .await
+    let lookup = chat::lead(state.source, id, selection.candidate, move |name| {
+        grants.allows(name, Operate)
+    });
+    blocking(move || message::decide(lookup()?, decision))
+        .await
+        .map_err(Into::into)
 }
 
 async fn worker_permission(
-    Path((project, id)): Path<(String, String)>,
+    Path((project, id, generation)): Path<(String, String, uuid::Uuid)>,
     Extension(grants): Extension<Arc<Grants>>,
     selection: control::Selection,
     Json(decision): Json<Decision>,
@@ -373,7 +380,17 @@ async fn worker_permission(
     if !grants.allows(&project, Operate) {
         return Ok(StatusCode::FORBIDDEN);
     }
-    message::decide(chat::worker(project, id, selection.candidate), decision).await
+    blocking(move || {
+        chat::with_worker_input(
+            &project,
+            &id,
+            generation,
+            selection.candidate.as_deref(),
+            |chat| message::decide(chat, decision),
+        )
+    })
+    .await
+    .map_err(Into::into)
 }
 
 async fn stream(lookup: chat::Lookup, grants: Arc<Grants>) -> Result<Response, ApiError> {

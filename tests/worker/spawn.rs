@@ -30,9 +30,10 @@ fn manifest_tiers_bound_spawn_before_worker_state() {
             .unwrap();
         assert!(meta.contains(&format!("\"agent\": \"{agent}\"")), "{meta}");
         assert!(!meta.contains("\"setup\""));
-        let script =
-            fs::read_to_string(state_dir(&env.root).join(format!("worker/{id}/launch.sh")))
-                .unwrap();
+        let script = fs::read_to_string(launch::script(
+            &state_dir(&env.root).join(format!("worker/{id}")),
+        ))
+        .unwrap();
         for var in [
             "ANTHROPIC_BASE_URL='http://127.0.0.1:3425'",
             "ANTHROPIC_MODEL=claude-haiku-4-5-20251001",
@@ -142,7 +143,7 @@ fn spawn_maps_model_effort_specs_into_worker_launches_and_metadata() {
     let created = json_field(&meta, "/created_at").as_str().unwrap();
     chrono::DateTime::parse_from_rfc3339(created).unwrap();
 
-    let codex_launch = fs::read_to_string(dir.join("launch.sh")).unwrap();
+    let codex_launch = fs::read_to_string(launch::script(&dir)).unwrap();
     assert!(!codex_launch.contains("mcp_servers.niles"));
     for flag in [
         "'--dangerously-bypass-approvals-and-sandbox'",
@@ -377,7 +378,7 @@ import(require('node:url').pathToFileURL(arg('--extension'))).then(({default:ins
             .env_clear()
             .env("HOME", &env.home)
             .env("NILES_TEST_KEY", "fixture")
-            .arg(worker.join(id).join("launch.sh"))
+            .arg(launch::script(&worker.join(id)))
             .current_dir(&env.root)
             .env("PATH", path_with_bin(&env.bin))
             .output()

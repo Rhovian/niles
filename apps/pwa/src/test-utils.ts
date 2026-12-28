@@ -28,8 +28,8 @@ export function deferred<T>() {
 }
 export function serveLocal({ projects, sessions }: { projects: Project[]; sessions: Session[] | (() => Promise<Response>) }) {
   const fetcher = vi.fn<typeof fetch>(input => String(input) === '/hosts.json' ? Promise.resolve(json(standaloneManifest))
-    : String(input) === '/api/projects' ? Promise.resolve(json({ api_version: 1, projects }))
-    : typeof sessions === 'function' ? sessions() : Promise.resolve(json({ api_version: 1, sessions })));
+    : String(input) === '/api/projects' ? Promise.resolve(json({ api_version: 2, projects }))
+    : typeof sessions === 'function' ? sessions() : Promise.resolve(json({ api_version: 2, sessions })));
   vi.stubGlobal('fetch', fetcher);
   return fetcher;
 }

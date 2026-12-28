@@ -132,7 +132,7 @@ mod tests {
     use crate::store::paths;
     use crate::telemetry::fixtures::{self, PI};
     use crate::test_support;
-    use crate::test_support::telemetry::{archive, lead, pi_link, write};
+    use crate::test_support::telemetry::{archive, lead, pi_link, pi_transcript, write};
     use serde_json::json;
     use std::{collections::BTreeSet, fs};
 
@@ -153,7 +153,10 @@ mod tests {
             ),
         );
 
-        let older = lead(&root, "2026-10-01T00:00:00Z", None, link.clone());
+        let old = root.join("old");
+        let older = lead(&root, "2026-10-01T00:00:00Z", None, pi_link(&old));
+        let opening = format!("# Niles start session\nsession_dir: {older}\n");
+        write(&old.join("session.jsonl"), &pi_transcript(&opening));
         let latest = lead(&root, "2026-10-02T00:00:00Z", None, link.clone());
         let live = state.join("worker/impl/pi");
         let closed = archive(
@@ -163,6 +166,9 @@ mod tests {
             "2026-10-03T00:00:00Z",
             Some(pi_link(&live)),
         );
+        let brief = "# Niles worker brief\noriginal";
+        write(&closed.join("brief.md"), brief);
+        write(&live.join("session.jsonl"), &pi_transcript(brief));
         fs::rename(&live, closed.join("pi")).unwrap();
         write(&live.join("new.jsonl"), &PI.repeat(2));
         write(&closed.join("usage.json"), "{}"); // Legacy cache may already be wrong.
@@ -177,7 +183,7 @@ mod tests {
         let active = fs::File::open(&older).unwrap();
         active.try_lock().unwrap();
         let sessions = project(&entry, since).unwrap();
-        assert!(!older.join("usage.json").exists());
+        assert!(!older.join("usage-v2.json").exists());
         drop(active);
         assert_eq!(sessions.len(), 3);
         assert!(sessions.iter().all(|s| s.entry == s.closed_at.is_none()));
@@ -192,7 +198,7 @@ mod tests {
         fs::remove_dir_all(closed.join("pi")).unwrap();
         let clipped = project(&entry, "2026-10-01T12:00:00Z".parse().unwrap()).unwrap();
         assert_eq!(clipped.iter().map(tokens).collect::<Vec<_>>(), [140; 3]);
-        assert!(older.join("usage.json").is_file());
+        assert!(older.join("usage-v2.json").is_file());
         let recent = project(&entry, "2026-10-02T12:00:00Z".parse().unwrap()).unwrap();
         assert_eq!(
             recent.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),

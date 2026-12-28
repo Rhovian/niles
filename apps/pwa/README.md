@@ -34,7 +34,7 @@ blocks chat and shows an update banner. Once the service worker has installed th
 shell and assets, offline navigation serves that cached shell and shows a tailnet
 connection banner; it does not replay transcripts or queue messages for later.
 
-## API v1 contract
+## API v2 contract
 
 `src/api.ts` is the single client contract and runtime JSON parse boundary. All
 API URLs are same origin. `hosts.json` supplies the issuer and OAuth client IDs.
@@ -46,12 +46,11 @@ An invalid refresh grant prompts sign-in for that host. The API applies read or 
 project. JSON property names use snake_case. IDs are opaque strings;
 the client percent-encodes session IDs in URL path segments.
 
-- `GET /api/projects` → `200 {"api_version":1,"projects":[Project]}`. Additive v1
-  endpoint using the explorer's registered-project snapshot. `Project` contains
+- `GET /api/projects` → `200 {"api_version":2,"projects":[Project]}`. The endpoint uses the explorer's registered-project snapshot. `Project` contains
   `name`, `state` (`missing`, `not running`, `running`, `starting`, `waiting`), and
-  `workers: [{id, skill, lost, model?}]`. Skill names are nonempty ASCII letters, digits,
+  `workers: [{id, generation, skill, lost, model?}]`. Skill names are nonempty ASCII letters, digits,
   hyphens and underscores; groups are alphabetical. Filesystem paths, window targets, and agent prompts are excluded.
-- `GET /api/sessions` → `200 {"api_version":1,"sessions":[Session]}`.
+- `GET /api/sessions` → `200 {"api_version":2,"sessions":[Session]}`.
   `Session = {id, project, agent:{family, entry_skill, model?}, waiting, worker_count}`.
   `id`, `project`, `family`, `entry_skill` are strings; `id` is nonempty;
   `waiting` reflects the entry agent alone, independently of worker activity; `worker_count` is a nonnegative integer. The foreground
@@ -100,9 +99,9 @@ the client percent-encodes session IDs in URL path segments.
   new windows use that URL. Invalid payloads still show a generic visible notification.
 
 
-- `GET /api/projects/:project/workers/:id/events`, `POST .../message` and `POST .../permission`
+- `GET /api/projects/:project/workers/:id/launches/:generation/events`, `POST .../message` and `POST .../permission`
   use the session chat schemas and limits. Worker SSE omits status. Worker notification
-  links use `project/worker-id` as the session ID.
+  links use `project/worker-id/generation` as the session ID.
   Lost workers have readable transcripts; sending returns 503. Unknown IDs return 404.
 - `PUT /api/projects/:project/session` starts the saved manifest's entry skill,
   bypassing the skill picker. Success returns 200.
@@ -110,14 +109,20 @@ the client percent-encodes session IDs in URL path segments.
   `Project directory missing`, `No saved manifest; start once at the desk`,
   or `Project session belongs to another directory`.
 - `DELETE /api/projects/:project/session` closes workers then stops the tagged project
-  session; `DELETE /api/projects/:project/workers/:id` closes a live or lost worker.
+  session. Send a JSON object mapping each listed worker ID to its generation UUID,
+  including lost workers. Send `{}` for an empty list. The server checks the selected
+  session before closing any worker and rechecks each launch under its reservation.
+  Worker errors disable Stop. An unreadable worker or missing launch UUID blocks
+  remote stop with a worker-unavailable conflict. Resolve it locally.
+  `DELETE /api/projects/:project/workers/:id/launches/:generation` closes one
+  live or lost worker. A stale generation returns 409. Refresh and select again.
   Both return 200 on success, 404 when already gone/unregistered. Stop/Close ask for
   confirmation. Actions refetch the menu; they do not update it optimistically.
 
 An incompatible `api_version` is detected before parsing version-specific session
 data. Malformed JSON/events surface errors; an invalid stream closes and disables
 sending, with an explicit reconnect action. Links open in a separate tab with
-`noopener noreferrer`. The server's errors are status codes except fixed plain-text 409 start conflicts;
+`noopener noreferrer`. The server's errors are status codes except fixed plain-text 409 conflicts;
 all are rendered as text, never trusted HTML.
 
 ## Notifications
@@ -151,7 +156,7 @@ The local mock refuses control and worker chat with 501.
 Chat panes share a toolbar with the menu button, pane skill/name, recorded
 model label, and Niles logo. Connection notices appear in the chat. Older leads
 use their agent family when the model is missing. Legacy workers use their
-saved agent label. Model fields are additive optional API v1 metadata. The
+saved agent label. Model fields are optional API v2 metadata. The
 chat follows the latest content through viewport and content resizing.
 Scrolling up pauses following until the operator scrolls back to the bottom.
 No extra scroll controls are shown.

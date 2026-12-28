@@ -1,11 +1,10 @@
-use super::{Choice, Decision, DecisionResult, Permission, State};
+use super::{Choice, Decision, DecisionResult, Permission, SessionDir, State};
 use crate::harness::operations::PermissionAnswer;
 use crate::harness::{Capabilities, SessionFailure, StopReason, Turn, TurnState};
-use crate::telemetry::transcript::{TextBlock, TextRole, TextTurn};
+use crate::telemetry::transcript::{TextBlock, TextRole};
 use crate::{agents::AcpProfile, store, telemetry, util, wake};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
-use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Utc;
 use sdk::v1::{Responder, schema as acp};
 use std::collections::{BTreeMap, HashMap, btree_map::Entry};
@@ -15,7 +14,7 @@ use uuid::Uuid;
 
 type PermissionResponder = Responder<acp::RequestPermissionResponse>;
 pub(super) struct View {
-    dir: Utf8PathBuf,
+    pub(super) dir: SessionDir,
     profile: AcpProfile,
     pub(super) state: State,
     pub(super) replaying: bool,
@@ -28,8 +27,9 @@ pub(super) struct View {
     reply: String,
 }
 impl View {
-    pub(super) fn open(dir: &Utf8Path, profile: AcpProfile) -> Result<Self> {
-        let state = match super::read_state(dir)? {
+    pub(super) fn open(dir: SessionDir, profile: AcpProfile) -> Result<Self> {
+        let _launch = dir.lock()?;
+        let state = match super::read_state(&dir.path)? {
             Some(state) => state,
             None => State {
                 session: None,
@@ -43,7 +43,7 @@ impl View {
             },
         };
         Ok(Self {
-            dir: dir.into(),
+            dir,
             profile,
             state,
             replaying: false,
@@ -66,7 +66,24 @@ impl View {
     }
     pub(super) fn start(&mut self, text: &str) -> Result<()> {
         self.render(format!("\n[user] {text}\n"))?;
-        self.record(TextRole::User, TextBlock::Text { text: clean(text) })?;
+        let binding = super::Binding {
+            session: self
+                .state
+                .session
+                .clone()
+                .context("session is not initialized")?,
+            generation: self
+                .dir
+                .generation
+                .map(super::Generation::require_launch)
+                .transpose()?,
+        };
+        super::append(
+            &self.dir,
+            TextRole::User,
+            TextBlock::Text { text: clean(text) },
+            Some(binding),
+        )?;
         self.cancelling = false;
         self.state.assignment_submitted = true;
         self.set_state(TurnState::Running)
@@ -255,10 +272,11 @@ impl View {
     fn attention(&mut self, display: String) -> Result<()> {
         self.flush_reply()?;
         self.render(display)?;
-        self.set_state(TurnState::RequiresAction)?;
-        if self.dir.join("status.log").exists() {
+        let launch = self.dir.lock()?;
+        self.persist_state(TurnState::RequiresAction)?;
+        if launch.is_some() {
             util::append_line(
-                &wake::status_log_path(&self.dir),
+                &wake::status_log_path(&self.dir.path),
                 &wake::line(
                     wake::WakeKind::Attention,
                     "headless request requires operator input",
@@ -278,7 +296,8 @@ impl View {
         match response {
             Ok(response) => {
                 if let Some(usage) = response.usage {
-                    telemetry::record_acp_usage(&self.dir, usage)?;
+                    let _launch = self.dir.lock()?;
+                    telemetry::record_acp_usage(&self.dir.path, usage)?;
                 }
                 self.show_state(response.stop_reason.into())
             }
@@ -310,13 +329,10 @@ impl View {
             }
             acp::SessionUpdate::ToolCall(call) => {
                 self.flush_reply()?;
-                self.record(
-                    TextRole::Assistant,
-                    TextBlock::ToolUse {
-                        name: clean(&call.title),
-                        input: call.raw_input.clone().into(),
-                    },
-                )?;
+                self.record(TextBlock::ToolUse {
+                    name: clean(&call.title),
+                    input: call.raw_input.clone().into(),
+                })?;
                 self.tool(call.into())?;
             }
             acp::SessionUpdate::ToolCallUpdate(update) => self.tool(update)?,
@@ -358,13 +374,10 @@ impl View {
             && let Some(call) = self.tools.remove(id)
             && call.kind == acp::ToolKind::Execute
         {
-            self.record(
-                TextRole::Assistant,
-                TextBlock::CommandOutcome {
-                    title: clean(&call.title),
-                    failed: status == acp::ToolCallStatus::Failed,
-                },
-            )?;
+            self.record(TextBlock::CommandOutcome {
+                title: clean(&call.title),
+                failed: status == acp::ToolCallStatus::Failed,
+            })?;
         }
         let output = self.profile.terminal_output(&update).map(str::to_owned);
         let title = match update.fields.title {
@@ -392,32 +405,29 @@ impl View {
         if matches!(state, TurnState::Idle(_)) {
             self.flush_reply()?;
         }
+        let _launch = self.dir.lock()?;
+        self.persist_state(state)
+    }
+    fn persist_state(&mut self, state: TurnState) -> Result<()> {
         self.state.turn.state = state;
         self.state.permission_pending = !self.permissions.is_empty();
-        store::write_json(&self.dir.join("acp-state.json"), &self.state)
+        store::write_json(&self.dir.path.join("acp-state.json"), &self.state)
     }
     fn render(&self, text: String) -> Result<()> {
         print!("{}", clean(&text));
         io::stdout().flush()?;
         Ok(())
     }
-    fn record(&self, role: TextRole, content: TextBlock) -> Result<()> {
+    fn record(&self, content: TextBlock) -> Result<()> {
         if !self.replaying {
-            util::append_line(
-                &self.dir.join("transcript.jsonl"),
-                &serde_json::to_string(&TextTurn {
-                    role,
-                    timestamp: Some(Utc::now()),
-                    content,
-                })?,
-            )?;
+            super::append(&self.dir, TextRole::Assistant, content, None)?;
         }
         Ok(())
     }
     pub(super) fn flush_reply(&mut self) -> Result<()> {
         if !self.reply.is_empty() {
             let text = mem::take(&mut self.reply);
-            self.record(TextRole::Assistant, TextBlock::Text { text: clean(&text) })?;
+            self.record(TextBlock::Text { text: clean(&text) })?;
         }
         Ok(())
     }
@@ -440,60 +450,5 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
-#[tokio::test]
-async fn withdrawal_beats_a_selection_before_the_notification_is_processed() {
-    use crate::{
-        agents,
-        harness::SessionId,
-        test_support::{only, temp_dir},
-    };
-    use futures::{StreamExt, channel::mpsc};
-    use sdk::TransportFrame::Single;
-    use serde_json::json;
-    use std::time::Duration;
-    use tokio::time::timeout;
-
-    let (transport, mut peer) = sdk::Channel::duplex();
-    let (tx, mut requests) = mpsc::unbounded();
-    let client = sdk::Client.v1().on_receive_request(
-        async move |request: acp::RequestPermissionRequest, responder, _| {
-            tx.unbounded_send((request, responder)).unwrap();
-            Ok(())
-        },
-        sdk::on_receive_request!(),
-    );
-    let run = client.connect_with(transport, async move |_| {
-        let send = |message| {
-            let frame = Single(serde_json::from_value(message).unwrap());
-            peer.tx.unbounded_send(frame).unwrap();
-        };
-        send(
-            json!({"jsonrpc":"2.0", "id":1, "method":"session/request_permission", "params":{
-            "sessionId":"s", "toolCall":{"toolCallId":"cmd"},
-            "options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}),
-        );
-        let (request, responder) = requests.next().await.unwrap();
-        let marker = responder.cancellation();
-        let dir = temp_dir("withdrawal");
-        let profile = agents::profile_for("claude").unwrap().acp.unwrap();
-        let mut view = View::open(&dir, profile).unwrap();
-        view.state.session = Some(SessionId::new("s".into()).unwrap());
-        view.permission(request, responder, true).unwrap();
-        let instance = only(&view.permissions()).instance.clone();
-        send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}));
-        marker.cancelled().await;
-        let decision = Decision {
-            instance,
-            answer: PermissionAnswer::Selected(0),
-        };
-        assert!(matches!(
-            view.decide(decision).unwrap(),
-            DecisionResult::Stale
-        ));
-        let expected = json!({"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"cancelled"}}});
-        let reply = peer.rx.next().await.unwrap();
-        assert!(matches!(reply, Single(msg) if json!(msg) == expected));
-        Ok(())
-    });
-    timeout(Duration::from_secs(3), run).await.unwrap().unwrap();
-}
+#[cfg(test)]
+mod tests;

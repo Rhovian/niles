@@ -25,6 +25,10 @@ socket = str(Path.cwd() / "h.sock")
 scroll = dict(offset_from_bottom=0, max_offset_from_bottom=1200, viewport_rows=24)
 
 
+def launcher(directory):
+    return Path(json.loads((directory / "meta.json").read_text())["launch"])
+
+
 def pane(key, command=None):
     return dict(pane_id=key, terminal_id="term-" + key, tab_id="tab-" + key,
                 workspace_id="w", focused=False, scroll=scroll, command=command)
@@ -50,8 +54,9 @@ def reply(method, p):
         if key == "installed:niles-b":
             phase = "offline"
             directory = workers / "b"
-            (directory / "report.md").write_text("ready")
-            run("agent", "status", "done", "fast", NILES_AGENT_DIR=str(directory))
+            generation = json.loads((directory / "meta.json").read_text())["generation"]
+            (directory / generation / "report.md").write_text("ready")
+            run("agent", "status", "done", "fast", NILES_AGENT_DIR=str(directory), NILES_AGENT_GENERATION=generation)
             raise LookupError("new layout unavailable")
         if key == worker:
             return None  # applied, then disconnected before the reply
@@ -138,7 +143,8 @@ def reply(method, p):
             return dict(text="current screen")
         assert p["anchor"]["row"] == 0
         if phase == "quota" and log.stat().st_size == 1014:
-            run("agent", "status", "failed", "x", NILES_AGENT_DIR=str(log.parent))
+            run("agent", "status", "failed", "x", NILES_AGENT_DIR=str(log.parent),
+                NILES_AGENT_GENERATION=json.loads((log.parent / "meta.json").read_text())["generation"])
         return dict(text="last" if phase == "moving" else "stale")
     elif method == "pane.close":
         if phase == "report":
@@ -221,7 +227,7 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     assert "kept worker c" in run(*retry, fails=True) and (workers / "c/meta.json").exists()
     assert "c gone:" not in run("wait", "--timeout", "0")
     directory = workers / "c"
-    (directory / "launch.sh").write_text(":")
+    launcher(directory).write_text(":")
     Path("bin/sh").symlink_to("/bin/sh")
     Path("bin/tail").write_text("#!/bin/sh\n: > stranded-holder\n")
     Path("bin/tail").chmod(0o755)
@@ -247,7 +253,7 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     del panes[pending]
     phase = "connected"
     assert "kept worker c" in run(*retry, fails=True)
-    (directory / "launch.sh").write_text('printf "%s" "$HERDR_SOCKET_PATH" > reused-script')
+    launcher(directory).write_text('printf "%s" "$HERDR_SOCKET_PATH" > reused-script')
     for argv, current in [(delayed[-2], False), (delayed[-1], True)]:
         subprocess.run(argv, env=dict(inside, HERDR_SOCKET_PATH=socket + "2"), check=True, timeout=5)
         assert Path("reused-script").exists() == Path("stranded-holder").exists() == current
@@ -290,10 +296,10 @@ os.execv(sys.argv[1], sys.argv[1:])""")
     Path("bin/claude").write_text('#!/bin/sh\ncd "$NILES_AGENT_DIR" && mv status.log old && : > status.log\nexit 7\n')
     with log.open("ab") as original:
         fcntl.flock(original, fcntl.LOCK_EX)
-        launcher = subprocess.Popen(["sh", log.parent / "launch.sh"], env=inside)
+        process = subprocess.Popen(["sh", launcher(log.parent)], env=inside)
         time.sleep(1)
-        assert launcher.poll() is None, "exit bypassed the original log lock"
-    assert launcher.wait(timeout=5) == 0 and not log.read_bytes(), log.read_bytes()
+        assert process.poll() is None, "exit bypassed the original log lock"
+    assert process.wait(timeout=5) == 0 and not log.read_bytes(), log.read_bytes()
     assert log.with_name("old").read_bytes() == b"working: old\nclosed: agent exited (status 7)\n"
     # Give a real watcher a scrolled viewport, then a failing cursor observer.
     Path("bin/claude").write_text("#!/bin/sh\nexec cat\n")

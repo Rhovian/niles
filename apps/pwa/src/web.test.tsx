@@ -35,14 +35,14 @@ it('sanitizes every markdown render, memoizes it and opens links without an open
   expect(container.querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer');
 });
 it('rejects malformed session data at the boundary', () => {
-  expect(() => sessionsSchema.parse({ api_version: 1, sessions: [{ ...session, worker_count: -1 }] })).toThrow();
+  expect(() => sessionsSchema.parse({ api_version: 2, sessions: [{ ...session, worker_count: -1 }] })).toThrow();
 });
 it('upserts streaming revisions', () => {
   const turns = [{ id: 'server', role: 'user' as const, text: 'hello' }];
   expect(upsertTurn(turns, { ...turns[0], text: 'revised' })).toEqual([{ ...turns[0], text: 'revised' }]);
 });
 it('blocks chat on API version mismatch', async () => {
-  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(url === '/hosts.json' ? json(standaloneManifest) : { ok: true, json: async () => ({ api_version: 2, sessions: 'incompatible' }) })));
+  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(url === '/hosts.json' ? json(standaloneManifest) : { ok: true, json: async () => ({ api_version: 1, sessions: 'incompatible' }) })));
   render(<App />);
   await screen.findByText(/Update the web app/);
   expect(screen.getByRole('button', { name: 'Open menu' })).toBeDefined();
@@ -162,7 +162,7 @@ it('dismisses the history notice after five seconds without live turns extending
   expect(screen.queryByText(/Showing the most recent 200 turns/)).toBeNull();
 });
 
-it.each(['/api/sessions/solo', '/api/projects/demo/workers/nav'].flatMap(base => [null, { endpoint: 'https://fcm.googleapis.com/device' }, { endpoint: 'https://wns.example/unregistered' }].map(subscription => ({ base, subscription }))))('animates waiting dots and identifies the sending subscription ($base, $subscription)', async ({ base, subscription }) => {
+it.each(['/api/sessions/solo', '/api/projects/demo/workers/nav/launches/00000000-0000-4000-8000-000000000001'].flatMap(base => [null, { endpoint: 'https://fcm.googleapis.com/device' }, { endpoint: 'https://wns.example/unregistered' }].map(subscription => ({ base, subscription }))))('animates waiting dots and identifies the sending subscription ($base, $subscription)', async ({ base, subscription }) => {
   vi.stubGlobal('crypto', webcrypto);
   const getRegistration = vi.fn(async () => ({ pushManager: { getSubscription: async () => subscription } }));
   vi.stubGlobal('navigator', { serviceWorker: { getRegistration } });
@@ -252,7 +252,7 @@ it('preserves the sending message node, Markdown content and position through ea
 
 it('answers only the displayed permission, including after request ID reuse', async () => {
   const pending = deferred<Response>();
-  const fetcher = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue({ status: 409 });
+  const fetcher = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(new Response(null, { status: 409 }));
   vi.stubGlobal('fetch', fetcher);
   renderChat();
   const request = { instance: 'first', title: '<b>Run fixture</b>',

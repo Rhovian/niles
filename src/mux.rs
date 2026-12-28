@@ -92,6 +92,8 @@ pub(crate) fn environment() -> impl Iterator<Item = (&'static str, &'static str)
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum OwnershipError {
+    StaleWorker,
+    WorkerUnavailable,
     Ambiguous,
     Unavailable,
 }
@@ -99,6 +101,10 @@ pub(crate) enum OwnershipError {
 impl fmt::Display for OwnershipError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::WorkerUnavailable => {
+                "Worker unavailable. Inspect worker errors locally before stopping the project"
+            }
+            Self::StaleWorker => "Worker selection is stale",
             Self::Ambiguous => "Session ownership is ambiguous",
             Self::Unavailable => "Session ownership is unavailable",
         })

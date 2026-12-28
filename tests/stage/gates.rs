@@ -124,22 +124,29 @@ fn capped_log_is_drained_and_failure_tail_obeys_both_limits() {
 }
 
 #[test]
+fn late_gate_cannot_publish_into_a_reused_slot() {
+    let worker = gated(
+        1,
+        json!([{"run":["sh", "-c", r#"mv "$NILES_AGENT_DIR" retired && mv replacement "$NILES_AGENT_DIR"; echo late"#]}]),
+    );
+    let replacement = worker.env.root.join("replacement");
+    fs::create_dir(&replacement).unwrap();
+    let meta = launch::replacement_meta(&worker.dir.join("meta.json"));
+    atomic_write(replacement.join("meta.json"), meta.to_string()).unwrap();
+    atomic_write(replacement.join("status.log"), "").unwrap();
+    worker.fails("stage", "generation changed");
+    assert!(!worker.dir.join("gates.json").exists());
+    assert!(fs::read(worker.dir.join("status.log")).unwrap().is_empty());
+}
+
+#[test]
 fn killed_stage_records_no_round() {
     let worker = gated(
         1,
         json!([{"run":["sh", "-c", "echo started > started; sleep 0.2"]}]),
     );
-    let generation = uuid::Uuid::new_v4();
-    edit_json(worker.dir.join("meta.json"), |meta| {
-        meta["phase"] = "active".into();
-        meta["generation"] = json!(generation);
-    });
     let checkin = fs::File::create(worker.dir.join("checkin.lock")).unwrap();
-    let mut child = worker
-        .command("stage")
-        .env("NILES_AGENT_GENERATION", generation.to_string())
-        .spawn()
-        .unwrap();
+    let mut child = worker.command("stage").spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !worker.env.root.join("started").exists() {
         assert!(Instant::now() < deadline);

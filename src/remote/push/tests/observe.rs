@@ -230,14 +230,23 @@ async fn polling_failure_is_reported_without_any_browser_connection() {
         .concat()
     };
     tracker.changes(&records());
+    let duplicate = late.root.join("002.jsonl");
+    atomic_write(&duplicate, tests::message("duplicate")).unwrap();
     atomic_write(
         late.root.join("001.jsonl"),
         "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"old prompt\"}}\n",
     )
     .unwrap();
+    assert!(tracker.changes(&records()).is_empty());
+    fs::remove_file(duplicate).unwrap();
     assert!(
         tracker.changes(&records()).is_empty(),
         "late history is a baseline"
+    );
+    late.append("{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"new\"}}\n");
+    assert_eq!(
+        only(&tracker.changes(&records())).session.id,
+        "project:late"
     );
     for bad in ["not JSON\n", "{\"timestamp\":\"invalid\"}\n"] {
         // A fresh observer proves each failure independently stops only the bad session.

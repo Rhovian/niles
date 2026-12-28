@@ -5,6 +5,7 @@ use super::{
 };
 use crate::projects::ownership::Candidate;
 use crate::store::Scope;
+use crate::worker::PublishedWorker;
 use anyhow::Context;
 use ratatui::Frame;
 use ratatui::layout::Constraint::{Fill, Length};
@@ -20,7 +21,7 @@ pub(super) enum Action {
     Select(registry::Entry, Candidate),
     Open(registry::Entry),
     Close(Closing),
-    CloseWorker(String, registry::Entry, Option<String>),
+    CloseWorker(PublishedWorker, registry::Entry, Option<String>),
     Deregister(registry::Entry, Option<String>),
 }
 
@@ -37,11 +38,11 @@ impl Action {
         let view = |window: &str| Self::View(entry.clone(), window.to_owned(), selection());
         let deregister = || Self::Deregister(entry.clone(), selection());
         if let Item::Member(_, _, member) = item {
-            let (id, window) = match member {
-                Member::Lost(id) => (id, None),
-                Member::Window(window) => (window.kind.worker_id()?, Some(window.name.as_str())),
+            let (worker, window) = match member {
+                Member::Lost(worker) => (worker, None),
+                Member::Window(window) => (window.kind.worker()?, Some(window.name.as_str())),
             };
-            let close = Self::CloseWorker(id.to_owned(), entry.clone(), selection());
+            let close = Self::CloseWorker(worker.clone(), entry.clone(), selection());
             return Some(window.into_iter().map(view).chain([close]).collect());
         }
         if !matches!(item, Item::Project(_)) {
@@ -221,8 +222,8 @@ impl Explorer {
                 self.mode = Mode::Close(closing.clone());
                 return;
             }
-            Action::CloseWorker(id, entry, selection) => {
-                lifecycle::close_entry_worker(entry, id, selection.as_deref())
+            Action::CloseWorker(worker, entry, selection) => {
+                lifecycle::close_entry_worker(entry, worker, selection.as_deref())
             }
             Action::View(entry, window, selection) => entry
                 .local_target(window, selection.as_deref())
@@ -232,9 +233,10 @@ impl Explorer {
                 .map(Target::Window)
                 .and_then(view),
             Action::Deregister(entry, selection) => {
-                registry::deregister(entry, selection.as_deref())
-                    .and_then(|()| mux::backend().close_view(&self.pane))
-                    .map(|()| Some(format!("deregistered {}", entry.name.as_str())))
+                registry::deregister(entry, selection.as_deref()).and_then(|message| {
+                    mux::backend().close_view(&self.pane)?;
+                    Ok(Some(message))
+                })
             }
         };
         self.footer = shown(outcome);

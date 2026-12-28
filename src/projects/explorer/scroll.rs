@@ -117,6 +117,11 @@ mod tests {
         explorer.tree.down();
         explorer.key(KeyCode::Enter);
         assert!(matches!(&explorer.mode, Mode::Menu(menu) if menu.labels().eq(["close"])));
+        let mut rows = tree::tests::projects();
+        let agents = rows[0].agents.as_mut().unwrap();
+        agents.lost[0].0.generation = crate::worker::meta::Generation::Launch(uuid::Uuid::new_v4());
+        explorer.accept_collection(explorer.collected + super::super::REFRESH, Ok(rows));
+        assert!(matches!(explorer.mode, Mode::Browse));
     }
 
     #[test]
