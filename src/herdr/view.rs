@@ -22,7 +22,7 @@ impl Herdr {
         let restore_help = layout
             .find(&tree)
             .and_then(|e| layout.beside(e))
-            .is_some_and(|m| matches(m));
+            .is_some_and(&matches);
         for m in layout.0.iter().filter(|m| matches(m)) {
             m.pane.close(self)?;
         }

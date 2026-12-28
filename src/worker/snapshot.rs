@@ -283,8 +283,8 @@ fn snapshot_with(
         snapshot.published_end = batch
             .as_ref()
             .zip(snapshot.log_identity)
-            .map_or(0, |(batch, identity)| {
-                batch.published_end(&snapshot.id, generation, identity)
+            .map_or(0, |(batch, log_identity)| {
+                batch.published_end(&snapshot.id, generation, log_identity)
             });
         snapshot.wait_running = wait_running;
     }

@@ -233,7 +233,7 @@ impl Explorer {
                 lifecycle::close_entry_worker(entry, worker, selection.as_deref())
             }
             Action::View(entry, worker, selection) => entry
-                .local_target(&worker, selection.as_deref())
+                .local_target(worker, selection.as_deref())
                 .and_then(view),
             Action::Select(entry, candidate) => self.select_candidate(entry, candidate),
             Action::Open(entry) => start_project(entry, &self.theme)

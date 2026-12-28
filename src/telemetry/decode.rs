@@ -228,10 +228,12 @@ pub(super) fn record(
         event.at = turn.timestamp;
         match turn.content {
             TextBlock::Text { text } => event.text(family, turn.role, text),
-            content => event.blocks.push(Block {
-                origin: Origin::Recorded(turn.role),
-                content: Some(content),
-            }),
+            TextBlock::ToolUse { .. } | TextBlock::CommandOutcome { .. } => {
+                event.blocks.push(Block {
+                    origin: Origin::Recorded(turn.role),
+                    content: Some(turn.content),
+                })
+            }
         }
         return Ok(event);
     }
@@ -357,10 +359,10 @@ pub(super) fn record(
                     };
                     event.result(id, outcome);
                 }
-                _ => (),
+                _ => return Ok(event),
             }
         }
-        _ => (),
+        _ => return Ok(event),
     }
     Ok(event)
 }

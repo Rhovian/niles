@@ -20,7 +20,7 @@ fn worker(project: &Utf8Path, mode: Option<Mode>) -> uuid::Uuid {
     let path = dir.join("meta.json");
     let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let execution = mode.map(|mode| Execution::new(mode, None));
-    let socket = crate::mux::backend().recorded_socket_id();
+    let socket = mux::backend().recorded_socket_id();
     set_json_field(&mut meta, "execution", json!(execution));
     set_json_field(&mut meta, "mux_socket", json!(socket));
     atomic_write(path, meta.to_string()).unwrap();
