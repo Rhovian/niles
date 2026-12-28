@@ -48,7 +48,7 @@ impl Exclusion {
     pub(super) fn file(name: &str) -> Self {
         match name {
             "report.md" => Self::LegacyReport,
-            "usage.json" | "pi-usage.json" => Self::UsageCache,
+            "usage.json" | "pi-usage.json" | "usage-v2.json" => Self::UsageCache,
             "usage.jsonl" | "transcript.jsonl" | "pi" => Self::Provider,
             "final-pane.txt" => Self::Pane,
             "launch.sh" => Self::LaunchScript,

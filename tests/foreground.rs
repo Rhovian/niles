@@ -37,16 +37,17 @@ fn entry_agent_is_chosen_apart_from_standard_primary_and_overridable_within_tier
             .output()
             .unwrap()
     };
-    for (extra, model) in [
-        (&[][..], "sonnet"),
-        (&["--agent", "claude:haiku:high"][..], "haiku"),
+    let override_args = ["--agent", "claude:haiku:high"];
+    for (extra, model, selection) in [
+        (&[][..], "sonnet", "entry_agent"),
+        (&override_args, "haiku", "explicit_agent"),
     ] {
         assert_command_success(model, &start(extra));
         let args = fs::read_to_string(&args_log).unwrap();
-        assert!(
-            args.contains(&format!("--model\0{model}\0")),
-            "{model}: {args}"
-        );
+        let (dir, args) = session_args(&args);
+        let meta = read_json(dir.join("session.json"));
+        assert_eq!(json_field(&meta, "/provenance/selection"), selection);
+        assert!(args.windows(2).any(|pair| pair == ["--model", model]));
     }
     write_executable(
         &env.bin.join("claude"),
@@ -70,6 +71,22 @@ exit 42
     );
 }
 
+fn session_args(args: &str) -> (&Path, Vec<&str>) {
+    let args = args
+        .strip_suffix('\0')
+        .unwrap()
+        .split('\0')
+        .collect::<Vec<_>>();
+    let dir = args
+        .last()
+        .unwrap()
+        .strip_prefix("# Niles start session\nsession_dir: ")
+        .unwrap()
+        .strip_suffix("\n\n`niles skills` lists skills; `niles agent skill <name>` loads one.")
+        .unwrap();
+    (Path::new(dir), args)
+}
+
 fn assert_entry(entry: &str, model: &str) {
     let env = start_fixture("niles-foreground-header", |body| {
         let mut body = body.replace("entry: lead", &format!("entry: {entry}"));
@@ -83,17 +100,14 @@ fn assert_entry(entry: &str, model: &str) {
         body
     });
     let manifest = state_dir(&env.root).join("manifest.yaml");
-    let skill = if entry == "reviewer" {
-        env.root.join(format!(".niles/skills/{entry}/SKILL.md"))
+    let (root, origin) = if entry == "reviewer" {
+        (&env.root, "workspace")
     } else {
-        env.home.join(format!(".niles/skills/{entry}/SKILL.md"))
+        (&env.home, "global")
     };
-    write_skill_document(
-        &skill,
-        entry,
-        "Use when testing entry delivery.",
-        "{workspace}\n{manifest}\n{dir}\n{agent}\n{startup_context}\n{unknown}",
-    );
+    let skill = root.join(format!(".niles/skills/{entry}/SKILL.md"));
+    let template = "{workspace}\n{manifest}\n{dir}\n{agent}\n{startup_context}\n{unknown}";
+    write_skill_document(&skill, entry, "Use when testing entry delivery.", template);
     let args_log = env.root.join("args");
     let output = env
         .niles(&env.root, &["start", "--keep-skills"])
@@ -102,16 +116,7 @@ fn assert_entry(entry: &str, model: &str) {
         .output()
         .expect(entry);
     assert_command_success(entry, &output);
-    let source = if entry == "reviewer" {
-        format!("workspace {}", skill.display())
-    } else {
-        format!(
-            "global {}",
-            env.home
-                .join(format!(".niles/skills/{entry}/SKILL.md"))
-                .display()
-        )
-    };
+    let source = format!("{origin} {}", skill.display());
     assert!(
         stderr_of(&output).contains(&format!("skill: {entry} ({source})")),
         "{entry}"
@@ -121,24 +126,22 @@ fn assert_entry(entry: &str, model: &str) {
         "unset"
     );
     let args = fs::read_to_string(args_log).expect(entry);
-    let args = args
-        .strip_suffix('\0')
-        .expect(entry)
-        .split('\0')
-        .collect::<Vec<_>>();
-    let dir = args
-        .last()
-        .expect(entry)
-        .strip_prefix("# Niles start session\nsession_dir: ")
-        .expect(entry)
-        .strip_suffix("\n\n`niles skills` lists skills; `niles agent skill <name>` loads one.")
-        .expect(entry);
-    let dir = Path::new(dir);
+    let (dir, args) = session_args(&args);
     let meta = read_json(dir.join("session.json"));
     assert!(meta.get("ended_at").is_some(), "{meta}");
-    assert_eq!(json_field(&meta, "/entry_skill"), entry, "{entry}");
-    assert!(meta.get("setup").is_none(), "{entry}");
     let primary = fs::read_to_string(dir.join("lead.md")).expect(entry);
+    use sha2::{Digest, Sha256};
+    assert_fields(
+        &meta,
+        serde_json::json!({
+            "/entry_skill": entry,
+            "/provenance/build/git_hash": env!("NILES_BUILD_GIT_HASH"),
+            "/provenance/skills/0/source/local": origin,
+            "/provenance/skills/0/body_sha256": hex::encode(Sha256::digest(template)),
+            "/provenance/prompt_sha256": hex::encode(Sha256::digest(&primary)),
+        }),
+    );
+    assert!(meta.get("setup").is_none(), "{entry}");
     assert_eq!(
         primary,
         format!(
@@ -149,15 +152,10 @@ fn assert_entry(entry: &str, model: &str) {
         ),
         "{entry}"
     );
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--append-system-prompt", primary.as_str()]),
-        "{entry}"
-    );
-    assert!(
-        args.windows(2).any(|pair| pair == ["--model", model]),
-        "{entry}"
-    );
+    let prompt = ["--append-system-prompt", primary.as_str()];
+    for pair in [prompt, ["--model", model]] {
+        assert!(args.windows(2).any(|args| args == pair), "{pair:?}");
+    }
     assert_failure_contains(
         entry,
         &env.spawn(entry, &["job", "task"]),

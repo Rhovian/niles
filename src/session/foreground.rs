@@ -1,5 +1,6 @@
 use super::brief::prepare_manager_session;
 use crate::harness::{Launch, acp};
+use crate::provenance::Selection;
 use crate::workspace_manifest::WorkspaceManifest;
 use crate::{agents, mux, skills, watch};
 use anyhow::{Context, Result, bail};
@@ -14,12 +15,12 @@ pub(super) async fn launch_foreground_agent(
     agent: Option<&str>,
     launch: Launch,
 ) -> Result<()> {
-    let agent = match agent {
+    let (agent, selection) = match agent {
         Some(agent) => {
             manifest.tiers.admit(agent).context("invalid --agent")?;
-            agent
+            (agent, Selection::ExplicitAgent)
         }
-        None => &manifest.entry_agent,
+        None => (manifest.entry_agent.as_str(), Selection::EntryAgent),
     };
     let mut invocation = agents::invocation(agent, agents::InvocationDefaults::Foreground)?;
     let primary = skills::resolve(&manifest.entry, workspace, &skills::global_dir()?)?;
@@ -28,9 +29,9 @@ pub(super) async fn launch_foreground_agent(
         workspace,
         &invocation,
         execution,
-        &manifest.entry,
+        &primary,
         manifest.source.as_ref(),
-        primary.primary_body()?,
+        selection,
     )?;
     invocation.pass_primary(&prepared.brief)?;
     if let Some(file) = &manifest.source {

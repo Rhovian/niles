@@ -291,6 +291,38 @@ Niles doesn't edit your agent CLIs' or tmux configuration. To remove Niles, choo
 in the home view, uninstall the binary, and delete `~/.niles`, any
 `.niles/` directories in your repositories, and branches left by worktree spawns.
 
+### Launch provenance
+
+Lead `session.json` and worker `meta.json` record what Niles prepared at launch.
+Read `provenance` alongside `setup` (name and origin), `agent`, `agent_family`,
+`model`, `effort`, `route` and `execution`. With provenance present, an omitted
+setup means the default manifest and an omitted route means no Niles gateway.
+Historical records without provenance remain readable. Leave missing facts unknown.
+
+- `build` identifies the Niles binary that prepared the original launch by version,
+  Git hash, build and HEAD times and feature set. The exporter records its own build.
+  A headless worker can resume through the saved launch script after an upgrade.
+  The adapter may then run under a different Niles build while the original record
+  stays unchanged. A dirty stamp cannot identify individual edits, and unavailable
+  build facts may read `unknown`.
+- `selection` records `entry_agent`, `explicit_agent` (see `agent`), `default_standard`
+  or a requested tier such as `{"tier":"economy"}`. A later observed model switch
+  is separate from this initial choice. The route cannot establish upstream handling.
+- `skills` lists the lead entry or the worker primary, always and `--with` skills in
+  prompt order, keeping the first occurrence of each name. Each entry records its
+  local origin or full pinned import and the SHA-256 of its exact UTF-8 body after
+  frontmatter, before template expansion. Edits to descriptions alone leave it unchanged.
+- `prompt_sha256` covers the rendered lead instructions or composed worker instructions
+  including skill headings, before adapter encoding. It excludes the separate user brief.
+  Lead templates can include the session directory and startup context, so the rendered
+  hash can vary by launch. Compare `body_sha256` across launches for skill changes.
+
+These facts survive setup edits and import changes. They cannot show whether an agent
+read or followed the instructions. Worker `on_stage` names record what was configured at launch.
+Stage instructions are resolved later and may change. This record cannot identify the
+versions supplied at stage time, later skill loads, supporting files or instructions
+loaded outside Niles. The private export copies the original metadata.
+
 ## Local export format
 
 `niles export --machine laptop --project api --output "$HOME/niles-review"` captures
@@ -309,14 +341,13 @@ niles export --baseline --machine laptop --all --output "$HOME/niles-initial"
 The command writes no marker. Track one verified capture per machine by label, export ID and manifest digest.
 If capture fails, retry with a fresh output name. Omit `--baseline` for ordinary exports.
 In baseline mode the manifest's separate `legacy_usage` array links each original
-`usage.json` or `pi-usage.json` to the project alias, record kind, source directory,
+`usage.json`, `usage-v2.json` or `pi-usage.json` to the project alias, record kind, source directory,
 original name and relative payload path. Join that path to `files` for its size and digest.
 These bytes may be empty, malformed or associated with another generation. They are
 preserved unchanged. Each row has a single [historical usage outcome](usage-baseline.md).
-For archived UUID workers and explicitly ended leads with ACP metadata, the
-baseline checks local runner evidence in memory. Neither mode copies
-`usage.jsonl`, `acp-state.json` or `transcript.jsonl`, consults external
-provider stores or updates the dashboard.
+Only the baseline consults provider histories. Its optional `observation` links
+the original transcript and journal payloads to session-level token categories.
+Neither mode copies runner state, writes conversation pins or updates the dashboard.
 
 Version 1 publishes `manifest.json` last. It contains a fresh `export_id`, UTC start and
 export times, the operator's machine label, exporter build, requested selection and observed
@@ -324,9 +355,10 @@ projects. Each registration includes the local alias, absolute workspace and sta
 Directory coverage counts records and excluded entries. A null directory was absent.
 Each inventory row counts skipped entries within its own directory in `excluded_entries`.
 The manifest records `mode` and totals skipped entries by category in `excluded`. Only
-observed categories appear. Counts cover scanned directories and count a skipped
-subdirectory once, without examining its contents. They exclude unselected projects and
-trees outside the session and worker roots, including quarantine.
+observed categories appear. A skipped directory counts once. For a nonempty
+Pi directory scanned in baseline mode, each skipped child counts instead.
+Counts exclude unselected projects and trees outside the session and worker
+roots, including quarantine.
 `files` lists every payload, including `inventory.json`, with its bundle-relative `path`,
 byte length and lowercase SHA-256 digest.
 
@@ -334,10 +366,11 @@ byte length and lowercase SHA-256 digest.
 directory name. Match the alias to the manifest within that export. Each row describes one
 retained location, even when worker IDs repeat. Neither machine labels nor paths establish
 historical project identity. The exporter build describes the capture only. Consult the
-original metadata for recorded launch facts. A null `launch_id` means no verified metadata
-marker or generation was available. Never substitute an archive suffix or timestamp.
-`launch_phase` preserves a recorded worker phase when available. It describes the launch
-at the time of recording.
+original metadata for [recorded launch facts](#launch-provenance). A null
+`launch_id` means no verified metadata marker or generation was available.
+Never substitute an archive suffix or timestamp. `launch_phase` preserves a
+recorded worker phase when available. It describes the launch at the time of
+recording.
 
 - `lead` includes `session.json`, `lead.md` and `decisions.log`. Only a recorded
   `ended_at` establishes an end. A newer lead leaves an unknown end unknown.
@@ -360,22 +393,30 @@ includes optional records never written. `invalid` flags undecodable metadata or
 `mismatch` flags inconsistent ownership and `partial` flags empty briefs or reports and
 unterminated status or decision lines. Original bytes remain available. `included` means
 copied without those flags. Live writers may still have more to add. All other content,
-including unpublished archives, quarantine, panes, provider data, other caches, scripts,
+including unpublished archives, quarantine, panes, unattributed provider data, other caches, scripts,
 environment dumps and credential files, stays out. Exclusion categories describe
 filenames only. For example, `auth.json` and `credentials.json` count as
 `credentials` without inspecting their contents.
 
-The scan permits 100,000 registrations and state entries combined, 16 MiB per evidence
+The scan permits 100,000 registrations and state entries combined, 16 MiB per
 file, 2 GiB of copied evidence and 256 MiB per generated JSON index. Baseline
-classification has a separate 2 GiB read budget with a 16 MiB limit per input
-(runner state, first transcript line or usage journal). Exceeding either classification
-limit records a `read_limit` gap and preserves the export. Niles reads the registry
-before filtering by name. An invalid registration can prevent selection. Once selected, projects stay fixed for this export.
-Export requires real directories under HOME, including `~/.niles`, `projects` and
-`state`. It rechecks evidence file and directory identity, change time and
-size before publication. This cannot freeze concurrent writers. Detected changes, unsafe
-links, read errors and exceeded mandatory limits stop export. Discard any directory lacking a
-manifest and retry with a new name.
+classification has separate limits of 100,000 provider directory entries and
+2 GiB of reads with 16 MiB per input, including decoded rollouts. Excess
+optional input yields a `read_limit` gap. An oversized ACP transcript can
+still establish identity through a bounded opening read. Its journal can
+supply usage without a transcript copy.
+
+Niles reads the registry before filtering by name. An invalid registration
+can prevent selection. Once selected, projects stay fixed for this export.
+Use real directories under HOME for `~/.niles`, `projects`, `state` and any
+provider stores consulted under `~/.claude` or `~/.codex`. Unsafe links,
+changes to mandatory evidence and exceeded mandatory limits stop export.
+Missing or inaccessible optional inputs and undecodable provider directory
+names leave coverage gaps. Discard any directory lacking a manifest and
+retry with a new name. If a selected source disappears or is replaced during
+capture (for example, a rollout is compressed during discovery), wait for the
+writer to finish before retrying. A selected transcript can grow on the same
+inode if the captured bytes remain intact.
 
 ### Verify a manual transfer
 
@@ -389,7 +430,7 @@ niles verify-export "$HOME/niles-initial" --sha256 "$SAVED_MANIFEST_SHA256"
 ```
 
 Verification checks the manifest digest before reading its paths, then checks the byte
-length and SHA-256 of every listed file, including the inventory and baseline caches.
+length and SHA-256 of every listed file, including the inventory, baseline caches and provider sources.
 A missing or changed payload fails verification. Treat any unlisted files as unverified.
 A successful check does not establish completeness of the historical evidence, session
 liveness, ownership of legacy counts or acceptance of any work.

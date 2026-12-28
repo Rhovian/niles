@@ -13,3 +13,22 @@ pub(crate) const CLAP_VERSION: &str = concat!(
     env!("NILES_BUILD_FEATURES"),
     ")"
 );
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Build {
+    version: String,
+    git_hash: String,
+    built_at: String,
+    head_time: String,
+    features: String,
+}
+
+pub(crate) fn current() -> Build {
+    Build {
+        version: VERSION.into(),
+        git_hash: GIT_HASH.into(),
+        built_at: BUILD_TIMESTAMP.into(),
+        head_time: BUILD_HEAD_TIMESTAMP.into(),
+        features: FEATURES.into(),
+    }
+}

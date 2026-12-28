@@ -2,7 +2,8 @@ use super::sessions_dir;
 use super::startup::startup_context;
 use crate::agents::gateway::Route;
 use crate::harness::Execution;
-use crate::skills::SkillName;
+use crate::provenance::{Provenance, Selection};
+use crate::skills::{Skill, SkillName};
 use crate::store::{self, atomic_write};
 use crate::telemetry::SessionLink;
 use crate::util::{render_template, timestamp_id};
@@ -16,6 +17,8 @@ use std::{env, fs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provenance: Option<Provenance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<Setup>,
     pub id: String,
@@ -57,10 +60,11 @@ pub(super) fn prepare_manager_session(
     workspace: &Utf8Path,
     invocation: &agents::AgentInvocation,
     execution: Execution,
-    skill: &SkillName,
+    skill: &Skill,
     source: Option<&workspace_manifest::setup::SetupFile>,
-    template: &str,
+    selection: Selection,
 ) -> Result<ManagerSession> {
+    let template = skill.primary_body()?;
     let agent = &invocation.spec;
     let now = Utc::now();
     let id = timestamp_id(&now);
@@ -69,12 +73,13 @@ pub(super) fn prepare_manager_session(
     let startup_context = startup_context(workspace)?;
     let body = render_entry_brief(agent, workspace, &dir, &startup_context, template, source)?;
     let meta = SessionMeta {
+        provenance: Some(Provenance::new(selection, vec![skill.into()], &body)),
         setup: source.map(|file| file.setup.clone()),
         id: id.clone(),
         agent: agent.canonical(),
         route: invocation.route.clone(),
         execution: Some(execution),
-        entry_skill: skill.clone(),
+        entry_skill: skill.name.clone(),
         agent_family: Some(agent.family().to_owned()),
         model: Some(agent.model().to_owned()),
         effort: agent.effort().map(str::to_owned),
@@ -181,6 +186,7 @@ mod tests {
         let workspace = temp_dir("session-lead-pane");
         let mut meta = SessionMeta {
             setup: None,
+            provenance: None,
             entry_skill: "lead".parse().unwrap(),
             id: "session".to_owned(),
             agent: "claude".to_owned(),

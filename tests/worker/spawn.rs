@@ -7,33 +7,30 @@ fn manifest_tiers_bound_spawn_before_worker_state() {
     let env = TestEnv::with_manifest("niles-worker-groups", "claude");
     let path = state_dir(&env.root).join("manifest.yaml");
     let haiku = "claude:claude-haiku-4-5-20251001";
+    let standard = "codex:gpt-6-sol:medium";
     let body = format!(
-        "entry: lead\nentry_agent: codex:gpt-6-sol:medium\ntiers:\n  standard: {{primary: codex:gpt-6-sol:medium, secondaries: [{haiku}]}}\n  economy: {{primary: {haiku}, secondaries: []}}\n"
+        "entry: lead\nentry_agent: {standard}\ntiers:\n  standard: {{primary: {standard}, secondaries: [{haiku}]}}\n  economy: {{primary: {haiku}, secondaries: []}}\n"
     );
     atomic_write(&path, body).unwrap();
     env.routes(&format!(
         "claude:*: {{via: http://127.0.0.1:3424}}, {haiku}: {{via: http://127.0.0.1:3425}}, codex:gpt-6-luna: {{via: http://127.0.0.1:3426}}"
     ));
-    for (id, flags, agent) in [
-        ("default", &[][..], "codex:gpt-6-sol:medium"),
-        ("economy", &["--tier", "economy"], haiku),
-        ("listed", &["--agent", haiku], haiku),
+    use serde_json::json;
+    let explicit = json!("explicit_agent");
+    let economy = json!({"tier":"economy"});
+    for (id, flags, agent, selection) in [
+        ("default", &[][..], standard, json!("default_standard")),
+        ("economy", &["--tier", "economy"], haiku, economy),
+        ("listed", &["--agent", haiku], haiku, explicit),
     ] {
-        let result = env
-            .spawn_command("solo", &[id])
-            .args(flags)
-            .arg("Task")
-            .output()
-            .unwrap();
+        let result = env.spawn("solo", &[&[id][..], flags, &["Task"]].concat());
         assert_command_success(id, &result);
-        let meta = fs::read_to_string(state_dir(&env.root).join(format!("worker/{id}/meta.json")))
-            .unwrap();
-        assert!(meta.contains(&format!("\"agent\": \"{agent}\"")), "{meta}");
-        assert!(!meta.contains("\"setup\""));
-        let script = fs::read_to_string(launch::script(
-            &state_dir(&env.root).join(format!("worker/{id}")),
-        ))
-        .unwrap();
+        let dir = state_dir(&env.root).join(format!("worker/{id}"));
+        let meta = read_json(dir.join("meta.json"));
+        assert_eq!(json_field(&meta, "/agent"), agent);
+        assert_eq!(json_field(&meta, "/provenance/selection"), &selection);
+        assert!(meta.get("setup").is_none());
+        let script = fs::read_to_string(launch::script(&dir)).unwrap();
         for var in [
             "ANTHROPIC_BASE_URL='http://127.0.0.1:3425'",
             "ANTHROPIC_MODEL=claude-haiku-4-5-20251001",

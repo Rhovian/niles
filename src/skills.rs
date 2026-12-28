@@ -90,7 +90,7 @@ pub(crate) mod reference;
 pub(crate) use import::{ImportMode, SkillsCommand, import};
 pub(crate) mod files;
 mod resolve;
-pub(crate) use resolve::{Skill, find, global_dir, locate, resolve};
+pub(crate) use resolve::{Skill, Source, find, global_dir, locate, resolve};
 
 pub(crate) const COMMANDS: &str =
     "`niles skills` lists skills; `niles agent skill <name>` loads one.";

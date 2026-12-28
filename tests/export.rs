@@ -1,5 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 mod common;
+#[path = "export/native.rs"]
+mod native;
+#[path = "export/transfer.rs"]
+mod transfer;
+use transfer::{manifest_digest, verify_copy};
 
 use common::{
     TestEnv, assert_command_success, assert_failure_contains, assert_fields, atomic_write,
@@ -32,10 +37,7 @@ fn assert_private_inputs_excluded(root: &Path) {
             let body = fs::read_to_string(&path).unwrap();
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(!body.contains("foreign-only-private"), "{path:?}");
-            assert!(
-                !["transcript.jsonl", "usage.jsonl", "acp-state.json"].contains(&name),
-                "{path:?}"
-            );
+            assert_ne!(name, "acp-state.json");
         }
     }
 }
@@ -101,6 +103,7 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         "",
     );
     journal(&prior, binding(), current_prompt(), "");
+    atomic_write(prior.join("usage.json"), "{}").unwrap();
     let lead = |dir: &Path| {
         let dir = dir.display();
         format!("# Niles start session\nsession_dir: {dir}\n\n{commands}")
@@ -167,7 +170,7 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         }
         atomic_write(dir.join("session.json"), meta.to_string()).unwrap();
     }
-    let unbound = state.join("sessions").join(stamp).join("usage.json");
+    let unbound = state.join("sessions").join(stamp).join("usage-v2.json");
     atomic_write(unbound, saved).unwrap();
     let home = env.root.join("linked");
     symlink(&env.home, &home).unwrap();
@@ -325,21 +328,15 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     let limited_row = row(&duplicates, "a-20000106T000000000000000Z");
     let gap = json!({"status":"gap","value":"read_limit"});
     assert_eq!(field(limited_row, "/historical_usage"), &gap);
+    let repeated = row(&duplicates, "a-20000103T000000000000000Z");
+    assert_eq!(field(repeated, "/observation/sources"), &json!([]));
     fs::remove_dir_all(duplicate).unwrap();
     fs::remove_dir_all(limited).unwrap();
     fs::remove_file(foreign.join("usage.jsonl")).unwrap();
     journal(&foreign, None, old_prompt(wave_id), "");
     journal(&ended, None, lead(&ended), "");
     journal(&other, None, lead(&other), "[");
-    let retry = export("initial", &baseline);
-    assert_command_success("baseline retry", &retry);
-    let summary = stdout_of(&retry);
-    let digest = summary
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("manifest_sha256 ")
-        .unwrap();
+    let digest = manifest_digest(&export("initial", &baseline));
     assert!(!current.join("usage-v2.json").exists());
     assert!(!relocated.join("usage-v2.json").exists());
     fs::remove_dir_all(state).unwrap();
@@ -347,8 +344,13 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     assert!(manifest.get("legacy_usage").is_none());
     assert_fields(
         &manifest,
-        json!({"/mode":"regular", "/excluded/usage_cache":5,
-        "/excluded/legacy_report":5, "/excluded/unpublished_archive":1}),
+        json!({"/mode":"regular", "/excluded/usage_cache":6,
+        "/excluded/legacy_report":5, "/excluded/unpublished_archive":1,
+        "/exporter": {
+            "version": env!("NILES_BUILD_VERSION"), "git_hash": env!("NILES_BUILD_GIT_HASH"),
+            "built_at": env!("NILES_BUILD_TIMESTAMP"), "head_time": env!("NILES_BUILD_HEAD_TIMESTAMP"),
+            "features": env!("NILES_BUILD_FEATURES")
+        }}),
     );
     let initial = env.root.join("initial");
     assert_private_inputs_excluded(&initial);
@@ -359,7 +361,7 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
         "/excluded/environment":3, "/excluded/configuration":5}),
     );
     let caches = field(&first, "/legacy_usage").as_array().unwrap();
-    assert_eq!(caches.len(), 5);
+    assert_eq!(caches.len(), 6);
     let cache_path = |name: &str| {
         let item = caches
             .iter()
@@ -372,14 +374,29 @@ fn private_snapshot_survives_relocation_and_separates_retained_launches() {
     assert_eq!(fs::read(&cache).unwrap(), b"legacy\n");
     assert_eq!(fs::read(cache_path("pi-usage.json")).unwrap(), b"{}");
     let baseline_records = read_json(initial.join("inventory.json"));
-    let verify = || {
-        env.niles(&env.root, &["verify-export", "initial", "--sha256", digest])
-            .env("HOME", env.root.join("absent"))
-            .env("PATH", "")
-            .output()
-            .unwrap()
-    };
+    let archived = row(&baseline_records, "a-20000103T000000000000000Z");
+    let archived_usage = field(archived, "/observation");
+    assert_fields(
+        archived_usage,
+        json!({
+            "/usage/input_tokens":7,"/usage/cache_read_tokens":3,"/usage/cache_write_tokens":1,
+            "/usage/output_tokens":2,"/usage/reasoning_output_tokens":null,
+            "/sources/0/role":"journal","/transcript_gap":"read_limit"
+        }),
+    );
+    let journal_path = initial.join(field(archived_usage, "/sources/0/path").as_str().unwrap());
+    let original = fs::read(&journal_path).unwrap();
+    assert!(original.starts_with(br#"["2026-10-01T08:00:00Z",{"input":7"#));
+    let partial = row(&baseline_records, "20000104T000000000000000Z");
+    assert_fields(
+        partial,
+        json!({"/observation/sources/1/role":"main","/observation/usage":null}),
+    );
+    let verify = || verify_copy(&env, &initial, &digest);
     assert_command_success("offline baseline", &verify());
+    atomic_write(&journal_path, b"edited").unwrap();
+    assert_failure_contains("journal edit", &verify(), "integrity mismatch");
+    atomic_write(journal_path, original).unwrap();
     atomic_write(cache, b"edited\n").unwrap();
     assert_failure_contains("same-length cache edit", &verify(), "integrity mismatch");
     atomic_write(initial.join("manifest.json"), b"{}").unwrap();

@@ -2,13 +2,13 @@ use super::{
     Bundle,
     coverage::{Exclusion, LegacyUsage, Mode},
 };
+mod provider;
 use crate::diagnostics::Cause;
-use crate::harness::acp;
 use crate::session::{self, SessionMeta};
 use crate::skills::SkillName;
 use crate::store::ArchiveName;
 use crate::telemetry::transcript::{
-    Opening, TranscriptIssue,
+    Opening,
     baseline::{self, Classification, Prior},
 };
 use crate::telemetry::{Buckets, SessionLink};
@@ -17,10 +17,13 @@ use crate::{store, util, worker};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, Utc};
+use provider::Observation;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
+use std::str;
+use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,17 +92,38 @@ pub(super) struct Record {
     report_source: Option<Utf8PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     historical_usage: Option<Classification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation: Option<Observation>,
     #[serde(skip)]
-    opening: Option<Opening>,
+    pending: Option<Pending>,
+    #[serde(skip)]
+    provider_entries: usize,
     excluded_entries: usize,
     files: BTreeMap<String, Evidence>,
+}
+
+enum Selection {
+    Missing,
+    Rollout(Utf8PathBuf, Option<Uuid>),
+    Gap(Cause),
+}
+
+struct Pending {
+    link: SessionLink,
+    opening: Opening,
+    legacy: Option<String>,
+    prior: Prior,
+    workspace: Utf8PathBuf,
+    dir: Utf8PathBuf,
+    created_at: DateTime<Utc>,
+    selection: Selection,
 }
 
 pub(super) struct Capture<'a> {
     record: Record,
     key: &'a str,
     gates: GateCoverage,
-    legacy_header: Option<String>,
+    binding: Option<(SessionLink, Opening, Option<String>)>,
 }
 
 impl<'a> Capture<'a> {
@@ -127,7 +151,9 @@ impl<'a> Capture<'a> {
             missing_gate_logs: None,
             report_source: None,
             historical_usage: None,
-            opening: None,
+            pending: None,
+            observation: None,
+            provider_entries: 0,
             excluded_entries: 0,
             project: alias.to_owned(),
             kind,
@@ -148,7 +174,7 @@ impl<'a> Capture<'a> {
             record,
             key,
             gates: GateCoverage::default(),
-            legacy_header: None,
+            binding: None,
         })
     }
 
@@ -160,6 +186,14 @@ impl<'a> Capture<'a> {
         path: String,
         bytes: &[u8],
     ) -> Evidence {
+        if name == "brief.md"
+            && !bytes.is_empty()
+            && let Some((SessionLink::Pi { .. }, Opening::Worker(None, _), legacy)) =
+                &mut self.binding
+            && let Ok(brief) = str::from_utf8(bytes)
+        {
+            *legacy = Some(brief.trim_end_matches('\n').to_owned());
+        }
         match name {
             "session.json" => {
                 let Ok(meta) = serde_json::from_slice::<SessionMeta>(bytes) else {
@@ -169,17 +203,19 @@ impl<'a> Capture<'a> {
                     return Evidence::Mismatch { path };
                 }
                 if matches!(mode, Mode::Baseline { .. })
-                    && meta.ended_at.is_some()
                     && meta.brief.is_absolute()
                     && meta
                         .brief
                         .ends_with(format!("sessions/{}/lead.md", meta.id))
                     && let Some(dir) = meta.brief.parent()
-                    && let Some(SessionLink::Acp { dir: recorded }) = meta.session_link
-                    && recorded == dir
+                    && let Some(link) = meta.session_link
+                    && link.valid_for(dir)
                 {
-                    self.legacy_header = Some(session::entry_prompt(&recorded));
-                    self.record.opening = Some(Opening::Lead(recorded));
+                    let legacy = meta
+                        .ended_at
+                        .filter(|_| matches!(link, SessionLink::Acp { .. }))
+                        .map(|_| session::entry_prompt(dir));
+                    self.binding = Some((link, Opening::Lead(dir.to_owned()), legacy));
                 }
                 self.record.id = Some(meta.id);
                 self.record.launch_id = meta.lead_launch;
@@ -211,15 +247,26 @@ impl<'a> Capture<'a> {
                 self.record.launch_phase = meta.launch_phase();
                 self.record.launch_id = meta.launch_id().map(|id| id.to_string());
                 if matches!(mode, Mode::Baseline { .. })
-                    && self.record.kind == Kind::Archive
-                    && let Some(id) = meta.launch_id()
-                    && let Some(SessionLink::Acp { ref dir }) = meta.session_link
-                    && meta.recorded_root().is_ok_and(|root| root == dir)
+                    && let Ok(dir) = meta.recorded_root()
+                    && let Some(link) = &meta.session_link
+                    && link.valid_for(dir)
+                    && (meta.launch_id().is_some()
+                        || matches!(link, SessionLink::Claude { .. } | SessionLink::Pi { .. }))
                 {
-                    if self.record.report_source.as_deref() == Some(Utf8Path::new("report.md")) {
-                        self.legacy_header = Some(meta.baseline_header(dir, id));
-                    }
-                    self.record.opening = Some(Opening::Worker(Some(id), dir.clone()));
+                    let legacy = meta
+                        .launch_id()
+                        .filter(|_| {
+                            self.record.kind == Kind::Archive
+                                && matches!(link, SessionLink::Acp { .. })
+                                && self.record.report_source.as_deref()
+                                    == Some(Utf8Path::new("report.md"))
+                        })
+                        .map(|id| meta.baseline_header(dir, id));
+                    self.binding = Some((
+                        link.clone(),
+                        Opening::Worker(meta.launch_id(), dir.to_owned()),
+                        legacy,
+                    ));
                 }
                 self.gates.configured = Some(
                     meta.gates
@@ -250,32 +297,6 @@ impl<'a> Capture<'a> {
 }
 
 impl Bundle {
-    pub(super) fn exclude_duplicate_usage(&mut self) {
-        let mut seen = BTreeMap::new();
-        for row in &mut self.inventory {
-            let key = match &row.opening {
-                Some(Opening::Lead(dir)) => Some(dir.as_str()),
-                Some(Opening::Worker(..)) | None => row.launch_id.as_deref(),
-            };
-            let (Some(key), Some(outcome)) = (key, &mut row.historical_usage) else {
-                continue;
-            };
-            match seen.entry(key) {
-                Entry::Vacant(entry) => {
-                    entry.insert(outcome);
-                }
-                Entry::Occupied(entry) => {
-                    let previous: &mut Classification = entry.into_mut();
-                    for duplicate in [previous, outcome] {
-                        if !matches!(duplicate, Classification::Gap(_)) {
-                            *duplicate = Classification::Ambiguous;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     pub(super) fn capture(
         &mut self,
         workspace: &Utf8Path,
@@ -289,7 +310,7 @@ impl Bundle {
         let mut prior = Prior::Absent;
         // Only validated metadata may expand the allowlist within this record.
         names.sort_by_key(|name| !matches!(name.as_str(), "session.json" | "meta.json"));
-        for mut name in names.iter().cloned() {
+        for mut name in names {
             let mut source = dir.join(&name);
             if name == "report.md"
                 && capture.record.report_source.as_deref() != Some(Utf8Path::new("report.md"))
@@ -324,7 +345,9 @@ impl Bundle {
                     let bytes = self.source.read(&source)?;
                     prior = match serde_json::from_slice::<Buckets>(&bytes) {
                         Ok(buckets) if buckets.iter().next().is_none() => prior,
-                        Ok(buckets) if matches!(prior, Prior::Absent) && name == "usage.json" => {
+                        Ok(buckets)
+                            if matches!(prior, Prior::Absent) && name != "pi-usage.json" =>
+                        {
                             Prior::Cache(buckets)
                         }
                         Ok(_) | Err(_) => Prior::Unbound,
@@ -337,6 +360,13 @@ impl Bundle {
                         path: path.clone(),
                     });
                     self.write(&path, &bytes)?;
+                    continue;
+                }
+                if matches!(self.mode, Mode::Baseline { .. })
+                    && Exclusion::file(&name) == Exclusion::Provider
+                {
+                    capture.record.provider_entries =
+                        capture.record.provider_entries.saturating_add(1);
                     continue;
                 }
                 if capture.record.kind != Kind::Lead
@@ -363,54 +393,26 @@ impl Bundle {
                 });
         }
         if matches!(self.mode, Mode::Baseline { .. }) {
-            capture.record.historical_usage =
-                Some(self.baseline_usage(dir, &names, &capture, prior)?);
+            if let (Some((link, opening, legacy)), Some(created_at)) =
+                (capture.binding, capture.record.created_at)
+            {
+                capture.record.pending = Some(Pending {
+                    link: link.archived(dir),
+                    opening,
+                    legacy,
+                    prior,
+                    workspace: workspace.to_owned(),
+                    dir: dir.to_owned(),
+                    created_at,
+                    selection: Selection::Missing,
+                });
+            } else {
+                capture.record.historical_usage = Some(baseline::classify(&prior, None));
+            }
         }
         capture.record.missing_gate_logs = capture.gates.missing();
         self.inventory.push(capture.record);
         Ok(())
-    }
-
-    // Never stage private runner files, even in an unfinished bundle.
-    fn baseline_usage(
-        &mut self,
-        dir: &Utf8Path,
-        names: &[String],
-        capture: &Capture<'_>,
-        prior: Prior,
-    ) -> Result<Classification> {
-        let present = |file: &str| names.iter().any(|name| name == file);
-        let Some(opening) = capture
-            .record
-            .opening
-            .as_ref()
-            .filter(|_| present("acp-state.json") && present("transcript.jsonl"))
-        else {
-            return Ok(baseline::classify(prior, Ok(None)));
-        };
-        let Some(state) = self.source.usage_input(&dir.join("acp-state.json"))? else {
-            return Ok(Classification::Gap(Cause::ReadLimit));
-        };
-        let Some(first) = self.source.usage_input(&dir.join("transcript.jsonl"))? else {
-            return Ok(Classification::Gap(Cause::ReadLimit));
-        };
-        let verified = match acp::baseline_opening(
-            &state,
-            &first,
-            opening,
-            capture.legacy_header.as_deref(),
-        ) {
-            Ok(true) if present("usage.jsonl") => {
-                let Some(bytes) = self.source.usage_input(&dir.join("usage.jsonl"))? else {
-                    return Ok(Classification::Gap(Cause::ReadLimit));
-                };
-                baseline::journal(&bytes)
-            }
-            Ok(true) => Ok(None),
-            Ok(false) => Err(TranscriptIssue::Ambiguous.into()),
-            Err(error) => Err(error),
-        };
-        Ok(baseline::classify(prior, verified))
     }
 
     fn skip(&mut self, capture: &mut Capture<'_>, name: &str) {

@@ -7,6 +7,7 @@ use super::worktree::{self, SpawnTree};
 use crate::commands::Output;
 use crate::harness::{Launch, LaunchArgs};
 use crate::mux;
+use crate::provenance::{Provenance, Selection};
 use crate::skills::{self, SkillName};
 use crate::store::{self, Scope, atomic_write};
 use crate::telemetry::transcript::History;
@@ -27,7 +28,7 @@ pub struct Assignment {
     pub launch: LaunchArgs,
     pub skill: SkillName,
     pub with: Vec<SkillName>,
-    pub tier: Tier,
+    pub tier: Option<Tier>,
 }
 
 pub struct SpawnTask {
@@ -78,7 +79,7 @@ pub fn spawn(
     let launch = assignment
         .launch
         .resolve(manifest.workers.unwrap_or(Launch::NativeTui {}))?;
-    let agent = resolve_agent(&manifest_path, &manifest, &skill, tier, agent)?;
+    let (agent, selection) = resolve_agent(&manifest_path, &manifest, &skill, tier, agent)?;
     // Resolved with the agent, before any worker state is written: a typo in `--checkin` or in the
     // manifest's check-in keys is the lead's, and it must not leave a launched worker behind it.
     let cadence = watch::resolve_cadence(task.checkin.as_deref(), Some(&manifest), &manifest_path)?;
@@ -165,7 +166,7 @@ pub fn spawn(
         writeln!(output.out, "setup: {setup}")?;
     }
     writeln!(output.out, "skill: {primary_skill}")?;
-    write!(output.out, "{}", resolved.provenance)?;
+    write!(output.out, "{}", resolved.listing)?;
     if dir.try_exists()? {
         // An interrupted allocation never supersedes a published report.
         Archive::prepare(&project, None)?.publish(&dir)?;
@@ -206,6 +207,11 @@ pub fn spawn(
     let identity = |phase| Some(LaunchIdentity { generation, phase });
     let mut meta = WorkerMeta {
         identity: identity(LaunchPhase::Published),
+        provenance: Some(Provenance::new(
+            selection,
+            resolved.supplied,
+            &resolved.prompt,
+        )),
         setup: setup.map(|file| file.setup.clone()),
         id: id.clone(),
         on_stage: binding.on_stage.clone(),
@@ -287,9 +293,9 @@ fn resolve_agent(
     path: &Utf8Path,
     manifest: &workspace_manifest::WorkspaceManifest,
     skill: &SkillName,
-    tier: Tier,
+    tier: Option<Tier>,
     agent: Option<String>,
-) -> Result<String> {
+) -> Result<(String, Selection)> {
     if *skill == manifest.entry {
         bail!("entry skill {skill} cannot be spawned");
     }
@@ -298,9 +304,13 @@ fn resolve_agent(
             .tiers
             .admit(&agent)
             .with_context(|| format!("invalid --agent for manifest {path}"))?;
-        return Ok(agent);
+        return Ok((agent, Selection::ExplicitAgent));
     }
-    Ok(manifest.tiers.tier(tier)?.primary.clone())
+    let (tier, selection) = match tier {
+        Some(tier) => (tier, Selection::Tier(tier)),
+        None => (Tier::Standard, Selection::DefaultStandard),
+    };
+    Ok((manifest.tiers.tier(tier)?.primary.clone(), selection))
 }
 
 #[cfg(test)]

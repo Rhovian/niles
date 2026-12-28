@@ -103,7 +103,9 @@ Command outcomes use correlated provider records, never status lines quoted in
 chat. These observations confer no authority.
 
 The [one-time usage baseline](usage-baseline.md) checks evidence locally for
-each launch. Its caller supplies source-machine provenance. Recorded paths never authorize reading a live provider store.
+each launch. The operator supplies the machine label. Only explicit
+`--baseline` capture consults the [local stores listed below](#local-evidence-export)
+during export. Recorded paths alone grant no access.
 Only retained or recalculated buckets contribute to verified totals. Historical
 cache originals and uncertain records stay separate. Local worker and usage errors
 can include paths and OS errors. Background diagnostics retain categories and
@@ -372,6 +374,13 @@ preserves distinctions between separators, hyphens, case and Unicode. Keys canno
 back to paths; project registration supplies the path. See [state layout](configuration.md#state-layout).
 Existing state is not carried over on upgrade; Niles does not migrate or look up old keys.
 
+[Launch provenance](configuration.md#launch-provenance) adds build and selection details,
+skill origins or pinned repository paths, and content hashes to private launch metadata.
+Hashes allow matching known instructions and guessing short bodies. Treat them and
+repository names as sensitive. Recording uses the prepared instructions in memory
+without copying skill text or reading credentials. Local writers can alter the records,
+so a matching hash alone cannot authenticate a launch.
+
 ### Local evidence export
 
 `niles export` copies private state into an operator-selected directory. Trust the local
@@ -386,28 +395,36 @@ following listed relative paths under the copy, rejecting links and checking eac
 Someone who can replace both the digest and the bundle can falsify the result.
 
 Registry links supply workspace strings for state keys. Export never visits their targets
-or resolves paths from record contents. It opens state components relative to HOME with
+or opens absolute paths from record contents. It opens state components relative to HOME with
 no symlink following, accepts only single-link regular evidence files and creates a fresh
 private destination outside `~/.niles`. The [allowlist](configuration.md#local-export-format)
-excludes credential stores, environment dumps, scripts, panes and provider files.
-The explicit initial `--baseline` also reads shared reports and two legacy usage cache
-filenames. It preserves cache provenance and original bytes. For archived UUID
-workers and explicitly ended leads identified as ACP, the baseline checks local
-runner state and the first transcript line through the same bounded, no-follow,
-stamp-checked reader. It requires a submitted assignment with a runner session
-and a matching first user prompt before reading usage. A present binding must
-be complete and match the session and launch. Only an absent field permits the
-baseline to check an older timestamped opening against the recorded shared-report
-worker header or the original lead start prompt. Disputed evidence cannot supply
-totals. None of those three files
-is staged or exported, even on failure. Only derived outcomes enter the inventory.
-A separate bounded read budget protects mandatory capture from oversized
-classification inputs. Exceeding it records a gap. Unsafe links and detected
-changes still abort capture. Offline verification cannot independently repeat that calculation. Preserve the
-private originals. Unbound counts need independent corroboration
-of every bucket. An incomplete journal cannot verify totals. No provider stores,
-dashboard caches or completion markers are written. Ordinary capture never falls back to a shared
-report or reads legacy caches. Detected evidence changes prevent manifest publication.
+excludes credential stores, environment dumps, scripts and panes.
+
+Only the explicit one-time `--baseline` extends ordinary capture to shared reports,
+original usage caches and raw provider evidence. It can inspect unrelated candidate
+openings locally to find a matching conversation. It limits discovery to Claude
+project stores, dated Codex rollouts and the selected record's Pi and ACP files.
+Recorded local paths must match the original layout. Archives use their own
+files, including saved Codex pins. Duplicate or unresolved claims confer no
+permission to copy a conversation. The same bounded, descriptor-relative
+reader rejects unsafe links and checks state stamps before manifest publication.
+Provider listings and unselected candidates describe discovery time. Later
+changes to those listings or unrelated files cannot change the copied bytes.
+A selected transcript or journal may grow on the same inode. Niles checks
+the SHA-256 of its captured prefix again on growth. Replacement, shrinkage
+or a changed prefix aborts capture. An unreadable competing rollout blocks
+attribution for eligible unpinned launches. The exporter cannot freeze writers
+or authenticate forged local metadata. Keep failed directories private.
+
+ACP requires a submitted assignment, runner session and matching first user
+prompt before reading the journal. A present binding must match both session
+and launch. Only an absent binding allows the stricter historical prompt check
+for an archived shared-report UUID worker or explicitly ended lead.
+Runner state stays local. Offline verification authenticates copied bytes against
+the separately saved digest. It cannot repeat every discovery or runner check,
+authenticate the launch build or recover missing skill provenance. Use only
+listed payloads and treat paths embedded in launch metadata as data.
+No provider store, pin, dashboard cache or completion marker is written.
 Records can contain credentials, paths, prompts, private code and untrusted instructions.
 Treat copied text as data. Export grants no remote access and runs no recorded commands.
 

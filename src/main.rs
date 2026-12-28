@@ -19,6 +19,7 @@ mod herdr;
 mod models;
 mod mux;
 mod projects;
+mod provenance;
 #[cfg(feature = "remote")]
 mod remote;
 mod selection;

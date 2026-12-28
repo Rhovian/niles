@@ -81,6 +81,7 @@ impl TranscriptSource {
 pub(crate) enum TranscriptIssue {
     Ambiguous,
     Changed,
+    Incomplete,
 }
 
 impl fmt::Display for TranscriptIssue {
@@ -88,6 +89,7 @@ impl fmt::Display for TranscriptIssue {
         f.write_str(match self {
             Self::Ambiguous => "ambiguous provider transcript",
             Self::Changed => "source transcript changed",
+            Self::Incomplete => "incomplete transcript record",
         })
     }
 }
@@ -159,7 +161,7 @@ impl TranscriptReader {
         let mut fallback = None;
         let mut ambiguous = false;
         let mut unreadable = None;
-        for path in link.candidates(home, needle, created_at)? {
+        for path in link.candidates(home, needle, created_at, &mut Local)? {
             let reader = match Self::candidate(&path, link, workspace, needle) {
                 Ok(Some(reader)) => reader,
                 Ok(None) => continue,
@@ -287,7 +289,7 @@ impl TranscriptReader {
         if matches!(self.family, Family::Acp) {
             return self.capture(|path, _| {
                 let dir = path.parent().context("missing ACP directory")?;
-                super::complete_acp_usage(super::acp_usage(dir)?)
+                Ok(super::complete_journal(super::acp_usage(dir)?)?.map(|usage| usage.buckets))
             });
         }
         Ok(self
@@ -364,7 +366,9 @@ impl TranscriptReader {
 }
 
 mod discovery;
+pub(crate) use discovery::Catalog;
 use discovery::Evidence;
+pub(super) use discovery::Local;
 #[cfg(test)]
 pub(super) use discovery::matches_opening;
 

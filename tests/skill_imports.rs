@@ -200,14 +200,12 @@ fn resting_refs_load_offline_and_work_in_all_instruction_lists_and_entry() {
     for provenance in ["always_skill", "on_stage_skill", "with_skill"] {
         assert!(stdout_of(&output).contains(&format!("{provenance}: pdf (import ")));
     }
-    let launch = fs::read_to_string(launch::script(
-        &state_dir(&pack.env.root).join("worker/job"),
-    ))
-    .unwrap();
+    let worker = state_dir(&pack.env.root).join("worker/job");
+    let launch = fs::read_to_string(launch::script(&worker)).unwrap();
     assert_eq!(launch.matches("pdf version one").count(), 1);
     let staged = launch::submit_report(
         pack.command(&["agent", "status", "stage", "ready"]),
-        &state_dir(&pack.env.root).join("worker/job"),
+        &worker,
         "report",
     );
     assert_success_contains("imported stage skill", &staged, "pdf version one");
@@ -222,6 +220,11 @@ fn resting_refs_load_offline_and_work_in_all_instruction_lists_and_entry() {
     let output = pack.run(&["start", "--keep-skills"]);
     assert_command_success("imported entry", &output);
     assert!(stderr_of(&output).contains("skill: pdf (import github.com/"));
+    let meta = read_json(worker.join("meta.json"));
+    assert_eq!(
+        json_field(&meta, "/provenance/skills/1/source/import"),
+        &format!("github.com/acme/pack/skills/pdf@{}", pack.sha)
+    );
 }
 
 #[test]
