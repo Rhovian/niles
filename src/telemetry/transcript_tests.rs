@@ -348,11 +348,8 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
     let prefix = body.split_inclusive('\n').take(12).collect::<String>();
     atomic_write(&compressed, encode(prefix.as_bytes())).unwrap();
     let west = "2026-11-02T00:05:00Z".parse().unwrap();
-    assert!(
-        codex::rollouts(&home, west, &mut Local)
-            .unwrap()
-            .contains(&compressed)
-    );
+    let rollouts = codex::rollouts(&home, west, &mut Local).unwrap();
+    assert!(rollouts.contains(&compressed));
     let stale = rollout("a");
     let generation = format!("generation: {}", uuid::Uuid::nil());
     let previous = body.replace(&generation, "generation: previous");
