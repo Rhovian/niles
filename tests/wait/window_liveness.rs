@@ -44,7 +44,7 @@ fn dead_unreported_workers_share_one_batch_and_are_not_replayed() {
 
 #[test]
 fn a_window_that_dies_during_the_wait_produces_a_gone_wake() {
-    let lab = Lab::start("niles-wait-window-died");
+    let lab = Lab::start("niles-wait-é%0A\nwindow-died");
     let dir = lab.worker_window("a", b"working: busy\n", "sleep 600");
     let config = niles_home(&lab.workspace).join(".niles/config.yaml");
     atomic_write(

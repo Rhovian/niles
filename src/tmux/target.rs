@@ -72,12 +72,12 @@ pub(super) struct Row {
     launch: Vec<u8>,
 }
 
-// tmux 3.8a tmux.1 LIST-PANES and FORMATS. Fields are unframed. Reject
-// shifted or truncated rows before inferring absence, even for unrelated panes.
+// tmux 3.8a tmux.1 FORMATS: list-panes emits raw option values. Escape % before
+// newlines in the project tag so literal %0A stays distinct. Reject shifted rows.
 pub(super) fn inventory(server: &Tmux) -> Result<Vec<Row>> {
     let Some(output) = server.session_output(&[
         "list-panes", "-a", "-F",
-        "#{session_name}\t#{window_name}\t#{pane_id}\t#{pane_dead}\t#{@niles-project}\t#{@niles-worker-id}\t#{pane_start_command}\t#{window_id}\t#{pane_pid}",
+        "#{session_name}\t#{window_name}\t#{pane_id}\t#{pane_dead}\t#{s|%|%25|;s|\n|%0A|:@niles-project}\t#{@niles-worker-id}\t#{pane_start_command}\t#{window_id}\t#{pane_pid}",
     ])? else { return Ok(Vec::new()) };
     let malformed = "malformed tmux worker pane inventory";
     ensure!(output.stderr.is_empty(), "{malformed}");
@@ -138,6 +138,8 @@ pub(super) fn resolve_worker(
 ) -> TargetState {
     // Respawn preserves options and pane ID but replaces argv (tmux 3.8a spawn.c).
     let marker = format!("env {WORKER_LAUNCH_ENV}={} ", owner.generation);
+    let project = owner.project.as_str();
+    let project = project.replace('%', "%25").replace('\n', "%0A");
     let mut found = None;
     let mut occupied = false;
     let mut session_exists = false;
@@ -149,8 +151,7 @@ pub(super) fn resolve_worker(
         let here = row.session == recorded.session().as_str().as_bytes();
         session_exists |= here;
         occupied |= here && row.window == recorded.window().as_bytes();
-        let tagged =
-            row.project == owner.project.as_str().as_bytes() && row.worker == owner.id.as_bytes();
+        let tagged = row.project == project.as_bytes() && row.worker == owner.id.as_bytes();
         let marked = row.launch.starts_with(marker.as_bytes());
         if !tagged || !marked {
             conflicting |= tagged || marked;

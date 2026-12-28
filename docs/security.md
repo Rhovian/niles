@@ -39,7 +39,8 @@ all panes on that socket, including inactive and retained panes. Only a unique m
 pane may receive input, be read, resumed, viewed or killed. Names describe location.
 A reused name alone cannot prove absence or authorize cleanup of the checkout.
 A failed, empty, truncated or malformed pane inventory stops close before archival.
-Extra field separators such as tabs in project paths also invalidate the inventory. Niles compares launch
+The tmux query escapes percent signs and newlines in project tags before splitting rows.
+Tabs still invalidate the inventory. Niles compares launch
 evidence as bytes so unrelated non-UTF-8 commands cannot change the result.
 An empty PID field is valid for a retained pane. A missing PID prevents a process
 activity probe but does not weaken the ownership checks.

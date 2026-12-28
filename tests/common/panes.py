@@ -20,4 +20,5 @@ else:
             continue
         dead = windows.get(name, "0")
         print(session, name, f"%{index}", dead,
-              meta.get("project"), meta.get("id"), f"env NILES_WORKER_LAUNCH={meta.get('generation')} sh", f"@{index}", "" if dead == "1" else index, sep="\t")
+              meta["project"].replace("%", "%25").replace("\n", "%0A"), meta.get("id"),
+              f"env NILES_WORKER_LAUNCH={meta.get('generation')} sh", f"@{index}", "" if dead == "1" else index, sep="\t")

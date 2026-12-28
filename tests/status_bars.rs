@@ -55,7 +55,8 @@ fn window_labels_need_metadata_but_never_logs_or_telemetry() {
         "{text}"
     );
     assert!(text.contains("3:w#") && !text.contains("lost"), "{text}");
-    assert_eq!(env.tmux_log().lines().count(), 2);
+    // The list-panes substitution has a literal newline between its delimiters.
+    assert_eq!(env.tmux_log().replace("|\n|", "||").lines().count(), 2);
 }
 
 #[test]
