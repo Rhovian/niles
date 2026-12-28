@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
+use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -141,20 +142,32 @@ fn late_gate_cannot_publish_into_a_reused_slot() {
 
 #[test]
 fn killed_stage_records_no_round() {
-    let worker = gated(
-        1,
-        json!([{"run":["sh", "-c", "echo started > started; sleep 0.2"]}]),
-    );
+    // Only collect writes the log after spawn returns. The gate reads its
+    // duplex stdout socket until killing stage closes the peer.
+    let gate = "[ -e finished ] || { echo started; read -r line <&1; echo done > finished; }";
+    let worker = gated(1, json!([{"run":["sh", "-c", gate]}]));
     let checkin = fs::File::create(worker.dir.join("checkin.lock")).unwrap();
+    let finished = worker.env.root.join("finished");
+    let wait_for = |path: PathBuf, marker: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if fs::read_to_string(&path).is_ok_and(|text| text == marker) {
+                return true;
+            }
+            thread::yield_now();
+        }
+        false
+    };
     let mut child = worker.command("stage").spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !worker.env.root.join("started").exists() {
-        assert!(Instant::now() < deadline);
-        thread::yield_now();
-    }
+    let started = wait_for(worker.dir.join("gate-1-run-1.log"), "started\n");
     let available = checkin.try_lock();
+    let running = !finished.exists();
     child.kill().unwrap();
-    child.wait().unwrap();
+    let status = child.wait().unwrap();
+    let done = status.signal() == Some(libc::SIGKILL) && wait_for(finished, "done\n");
+    assert!(started, "stage never collected gate output: {status}");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(running && done, "gate must exit after stage is killed");
     available.expect("stage gate blocked watcher");
     drop(checkin);
     assert!(!worker.dir.join("gates.json").exists());
@@ -164,7 +177,6 @@ fn killed_stage_records_no_round() {
 
 #[test]
 fn signal_death_prints_the_native_exit_status() {
-    use std::os::unix::process::ExitStatusExt;
     let worker = gated(1, json!([{"run":["sh", "-c", "kill -TERM $$"]}]));
     let status = ExitStatus::from_raw(libc::SIGTERM);
     assert!(
