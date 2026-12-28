@@ -3,7 +3,7 @@ use super::oidc::Principal;
 use super::push;
 use crate::harness::{
     Harness, Prompt,
-    acp::{Decision, DecisionResult},
+    acp::{Decision, DecisionResult, Headless},
 };
 use crate::mux::{Backend, Target};
 use anyhow::{Result, ensure};
@@ -73,7 +73,10 @@ pub(super) fn decide(chat: Option<Chat>, decision: Decision) -> Result<StatusCod
     let Some(chat) = chat else {
         return Ok(StatusCode::NOT_FOUND);
     };
-    let Some(Input::Runner(runner)) = chat.input()? else {
+    let Some(dir) = chat.permission_dir() else {
+        return Ok(StatusCode::CONFLICT);
+    };
+    let Some(runner) = Headless::live(dir)? else {
         return Ok(StatusCode::CONFLICT);
     };
     Ok(match runner.decide(decision)? {

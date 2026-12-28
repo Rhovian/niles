@@ -150,6 +150,27 @@ fn headless_permissions_queue_cancel_resume_and_errors_share_the_harness() {
         .unwrap();
     assert_failure_contains("stale runner", &stale, "ACP worker generation changed");
     assert!(!dir.join("acp.lock").exists());
+    let path = dir.join("meta.json");
+    let mut meta = read_json(&path);
+    edit_json(&path, |value| {
+        value.as_object_mut().unwrap().remove("execution").unwrap();
+    });
+    for command in ["resume", "quiet", "close"] {
+        let denied = env.run(&[command, "job"]);
+        assert_failure_contains(command, &denied, "lacks resolved execution");
+    }
+    let restart = env.run(&["acp", dir.to_str().unwrap(), "late"]);
+    assert_failure_contains("unrecorded ACP", &restart, "requires a headless launch");
+    meta.as_object_mut()
+        .unwrap()
+        .remove("session_link")
+        .unwrap();
+    let mut earlier = meta.clone();
+    *earlier.pointer_mut("/execution/capabilities").unwrap() =
+        json!({"cancel":false,"resume":"unavailable","attention":false});
+    atomic_write(&path, earlier.to_string()).unwrap();
+    assert_no_controls(&env, "job");
+    atomic_write(path, meta.to_string()).unwrap();
     refused_send_preserves_wakes(&env, &dir);
     let socket_dir = PathBuf::from(format!(
         "/tmp/niles-acp-{}",

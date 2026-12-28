@@ -109,19 +109,18 @@ pub(crate) fn stop(
     };
     // Check the entire selected session before closing its first member.
     let scope = (owner.server, &session);
+    let mut inventories = worker::Inventories::default();
     let mut selected = Vec::new();
     for snapshot in worker::snapshot::metadata_snapshot(&entry.path)? {
         let unavailable = mux::OwnershipError::WorkerUnavailable;
         let meta = snapshot.metadata().map_err(|_| unavailable)?;
-        let Some(state) =
-            worker::project_window_state(meta, &entry.path, &snapshot.id, Some(scope))
+        let Some(state) = inventories
+            .project_state(meta, &entry.path, &snapshot.id, Some(scope))
+            .map_err(|_| unavailable)?
         else {
             continue;
         };
-        let generation = meta.generation();
-        let worker::meta::Generation::Launch(id) = generation else {
-            return Err(unavailable.into());
-        };
+        let (id, _) = meta.require_execution().map_err(|_| unavailable)?;
         anyhow::ensure!(
             !matches!(state, mux::TargetState::Unknown { .. }),
             unavailable
@@ -131,7 +130,7 @@ pub(crate) fn stop(
             mux::OwnershipError::StaleWorker
         );
         selected.push(worker::PublishedWorker {
-            generation,
+            generation: worker::meta::Generation::Launch(id),
             id: snapshot.id,
             worker_dir: snapshot.worker_dir,
         });

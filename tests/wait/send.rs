@@ -81,10 +81,9 @@ fn receiving_worker(lab: &Lab, status: &[u8]) -> PathBuf {
         ready.display(),
         lab.workspace.join("delivered").display()
     );
-    lab.server
-        .new_window_running("niles-auth-fix", Some(&command));
+    let dir = lab.worker_window("auth-fix", status, &command);
     wait_for_file(&ready);
-    lab.worker("auth-fix", None, status)
+    dir
 }
 
 /// A submit that the pane swallows must fail the send, not be reported as `sent:`. The pane's
@@ -92,9 +91,7 @@ fn receiving_worker(lab: &Lab, status: &[u8]) -> PathBuf {
 #[test]
 fn send_fails_when_the_submit_key_leaves_the_pane_unchanged() {
     let lab = Lab::start("niles-send-swallowed");
-    lab.server
-        .new_window_running("niles-auth-fix", Some("cat > /dev/null"));
-    lab.worker("auth-fix", None, b"");
+    lab.worker_window("auth-fix", b"", "cat > /dev/null");
 
     let send = lab
         .niles(&["send", "auth-fix", "first", "line", "of", "the", "message"])

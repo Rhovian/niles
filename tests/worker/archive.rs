@@ -119,14 +119,14 @@ fn worker_close_does_not_write_or_advertise_empty_final_pane() {
     let root = state_dir(&env.root).join("worker/archive");
     atomic_write(&root, "occupied").unwrap();
     assert!(!command.output().unwrap().status.success());
-    assert!(!env.tmux_log().contains("kill-window"));
+    assert!(!env.tmux_log().contains("kill-pane"));
     fs::remove_file(root).unwrap();
     let status = dir.join("status.log");
     fs::remove_file(&status).unwrap();
     fs::create_dir(&status).unwrap();
     let refused = command.output().unwrap();
     assert_failure_contains("unwritable log", &refused, "failed to append");
-    assert!(!env.tmux_log().contains("kill-window"));
+    assert!(!env.tmux_log().contains("kill-pane"));
     fs::remove_dir(&status).unwrap();
     atomic_write(status, "working: close requested").unwrap();
     let close = command.env("TMUX_CAPTURE_EMPTY", "1").output().unwrap();

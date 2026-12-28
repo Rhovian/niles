@@ -129,6 +129,9 @@ fn spawn_maps_model_effort_specs_into_worker_launches_and_metadata() {
     assert_command_success("codex tiered spawn", &codex_spawn);
     let dir = state_dir(&env.root).join("worker/codex-hi");
     let meta = read_json(dir.join("meta.json"));
+    assert_eq!(json_field(&meta, "/execution/mode"), "native-tui");
+    assert_eq!(json_field(&meta, "/execution/billing/gateway"), "api-key");
+    assert_eq!(json_field(&meta, "/execution/capabilities/cancel"), false);
     let stdout = stdout_of(&codex_spawn);
     for (field, expected) in [
         ("agent", spec),
@@ -167,8 +170,30 @@ fn spawn_maps_model_effort_specs_into_worker_launches_and_metadata() {
     let output = spawn.env("NILES_TEST_KEY", &key).output().unwrap();
     assert_command_success("gateway ACP", &output);
     let dir = state_dir(&env.root).join("worker/routed");
+    let meta = read_json(dir.join("meta.json"));
+    assert!(!meta.to_string().contains(&key));
+    assert_eq!(json_field(&meta, "/execution/mode"), "headless");
+    assert_eq!(json_field(&meta, "/execution/billing/gateway"), "api-key");
+    assert_eq!(
+        json_field(&meta, "/execution/capabilities/resume"),
+        "negotiated"
+    );
     let session = fs::read_to_string(dir.join("acp.json")).unwrap();
     assert!(!session.contains(&key) && !session.contains("forced_login_method"));
+    for (file, field, wrong) in [
+        ("acp.json", "/family", "claude"),
+        ("acp.json", "/billing", "Subscription"),
+        ("meta.json", "/execution/billing/gateway", "subscription"),
+    ] {
+        let path = dir.join(file);
+        let saved = fs::read(&path).unwrap();
+        edit_json(&path, |value| {
+            *value.pointer_mut(field).unwrap() = wrong.into()
+        });
+        let attempt = env.run(&["acp", dir.to_str().unwrap(), "go"]);
+        assert_failure_contains(field, &attempt, "disagrees with launch");
+        atomic_write(path, saved).unwrap();
+    }
     headless::gateway_turn(&env, &dir);
     let config = read_json(env.root.join("provider.json"));
     assert_eq!(json_field(&config, "/model_provider"), "niles");

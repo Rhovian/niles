@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 use crate::common::atomic_write;
 use common::{
-    TestEnv, assert_command_success, register_project, state_dir, stdout_of, write_worker,
+    TestEnv, assert_command_success, launch, register_project, state_dir, stdout_of, write_worker,
 };
 use std::fs;
 use std::process::Command;
@@ -27,15 +27,22 @@ esac
 fn window_labels_need_metadata_but_never_logs_or_telemetry() {
     let env = TestEnv::new("niles-bar-labels");
     register_project(&env, "api", &env.root);
-    let worker = write_worker(&env.root, "parse", "api:w", None, b"");
+    let worker = write_worker(&env.root, "parse", "api:old", None, b"");
+    let generation = launch::publish(&worker);
     fs::remove_file(worker.join("status.log")).unwrap();
     fs::create_dir(worker.join("status.log")).unwrap();
-    write_worker(&env.root, "lost", "api:gone", None, b"");
+    let joined = launch::publish(&write_worker(&env.root, "lost", "api:gone", None, b""));
+    let root = env.root.display();
+    let panes = format!(
+        "api\tw\t%7\t0\t{root}\tparse\tenv NILES_WORKER_LAUNCH={generation} sh\t@1\t47\n\
+         api\tniles\t%8\t0\t{root}\tlost\tenv NILES_WORKER_LAUNCH={joined} sh\t@0\t48"
+    );
     let output = env
         .niles(&env.root, &["status", "sessions", "api"])
+        .env("TMUX_PANES", panes)
         .env(
             "TMUX_WINDOWS",
-            "0\tniles\n1\tw\n2\tshell#{pane_id},#[fg=red]",
+            "0\t@0\tniles\n1\t@1\tw\n2\t@2\tshell#{pane_id},#[fg=red]\n3\t@3\tw",
         )
         .output()
         .unwrap();
@@ -47,8 +54,9 @@ fn window_labels_need_metadata_but_never_logs_or_telemetry() {
         text.contains("2:shell##{pane_id},##[fg=red]#[default]"),
         "{text}"
     );
-    assert!(!text.contains("lost"), "{text}");
-    assert_eq!(env.tmux_log().lines().count(), 1);
+    assert!(text.contains("3:w#") && !text.contains("lost"), "{text}");
+    // The list-panes substitution has a literal newline between its delimiters.
+    assert_eq!(env.tmux_log().replace("|\n|", "||").lines().count(), 2);
 }
 
 #[test]
@@ -56,7 +64,7 @@ fn cached_bar_output_selects_at_tmux_expansion_time() {
     let env = TestEnv::with_tmux("niles-bar-selection", STATUS_TMUX);
     let output = env
         .niles(&env.root, &["status", "sessions", "api"])
-        .env("TMUX_WINDOWS", "0\tfirst\n1\t#{pane_id},#[fg=red]")
+        .env("TMUX_WINDOWS", "0\t@0\tfirst\n1\t@1\t#{pane_id},#[fg=red]")
         .output()
         .unwrap();
     assert_command_success("window format", &output);

@@ -2,7 +2,7 @@ use super::{Choice, Decision, DecisionResult, Permission, SessionDir, State};
 use crate::harness::operations::PermissionAnswer;
 use crate::harness::{Capabilities, SessionFailure, StopReason, Turn, TurnState};
 use crate::telemetry::transcript::{TextBlock, TextRole};
-use crate::{agents::AcpProfile, store, telemetry, util, wake};
+use crate::{agents::AcpProfile, store, telemetry, wake};
 use agent_client_protocol as sdk;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
@@ -275,13 +275,10 @@ impl View {
         let launch = self.dir.lock()?;
         self.persist_state(TurnState::RequiresAction)?;
         if launch.is_some() {
-            util::append_line(
-                &wake::status_log_path(&self.dir.path),
-                &wake::line(
-                    wake::WakeKind::Attention,
-                    "headless request requires operator input",
-                ),
-            )?;
+            wake::Writer::open(&wake::status_log_path(&self.dir.path))?.append(&wake::line(
+                wake::WakeKind::Attention,
+                "headless request requires operator input",
+            ))?;
         }
         Ok(())
     }

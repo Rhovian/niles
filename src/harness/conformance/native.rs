@@ -66,8 +66,8 @@ fn launch(root: &Utf8Path, agent: &str, cli: &Utf8Path, first: &str) -> Launch {
     ] {
         invocation.env.push((key.into(), value));
     }
-    let brief = root.join("brief.md");
-    atomic_write(&brief, first).unwrap();
+    atomic_write(root.join("brief.md"), first).unwrap();
+    atomic_write(root.join("status.log"), "").unwrap();
     let id = format!("probe-{}", uuid::Uuid::new_v4());
     let (target, command) = agent_window::prepare_worker(
         SessionName::new("conformance").unwrap(),
@@ -77,18 +77,17 @@ fn launch(root: &Utf8Path, agent: &str, cli: &Utf8Path, first: &str) -> Launch {
         &root.join("launch.sh"),
     )
     .unwrap();
+    let owner = mux::WorkerOwner {
+        project: root,
+        launcher: &root.join("launch.sh"),
+        id: &id,
+        generation: uuid::Uuid::new_v4(),
+    };
     mux::backend()
-        .launch_worker(&target, root, &command, root, &id, mux::WorkerStart::Spawn)
+        .launch_worker(&target, root, &command, owner, mux::WorkerStart::Spawn)
         .unwrap();
-    let pane = tmux_output(&[
-        "display-message",
-        "-p",
-        "-t",
-        &target.target_arg(),
-        "#{pane_id}",
-    ])
-    .trim()
-    .to_owned();
+    let state = mux::backend().target_state(&target, owner).unwrap();
+    let pane = state.pane().unwrap().id.clone();
     wait_for("argv record", Duration::from_secs(30), || {
         Ok(root.join("exec.json").try_exists()?.then_some(()))
     })

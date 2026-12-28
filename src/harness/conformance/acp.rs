@@ -3,6 +3,7 @@ use crate::agents::{self, AuthSource};
 use crate::harness::acp as headless;
 use crate::{store, test_support};
 use camino::Utf8PathBuf;
+use serde_json::json;
 use std::process::{Child, Stdio};
 use std::{env, fs};
 
@@ -93,6 +94,11 @@ impl Fixture for Acp {
             .configure(&self.spec, None, PRIMARY, true)
             .unwrap();
         headless::prepare(&dir, &self.spec, None, session).unwrap();
+        store::write_json(&dir.join("session.json"), &json!({
+            "id": "session", "entry_skill": "lead", "agent": self.spec.canonical(),
+            "created_at": chrono::Utc::now(), "workspace": self.root, "brief": dir.join("lead.md"),
+            "execution": Execution::new(Mode::Headless, None),
+        })).unwrap();
         self.launch(&dir, first);
         dir
     }

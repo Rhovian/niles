@@ -2,7 +2,7 @@ use crate::agent_window::shell_quote;
 use crate::diagnostics::{self, Cause, Context as DiagnosticContext, Operation};
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use std::{env, fmt, io};
+use std::{cell::LazyCell, env, fmt, io};
 
 mod connection;
 mod home;
@@ -11,7 +11,8 @@ mod session;
 mod target;
 use crate::mux::{
     Backend, CursorPosition, Highlight, LeadPane, LeadStart, PaneState, SessionName, Target,
-    TargetState, UnconfirmedLaunch, Window, WindowTarget, WorkerStart, format_capture,
+    TargetState, UnconfirmedLaunch, Window, WindowTarget, WorkerLookup, WorkerOwner, WorkerPane,
+    WorkerStart, format_capture,
     send::{self, Pane},
 };
 use crate::theme::{StyleRender, Theme};
@@ -26,6 +27,7 @@ pub(crate) struct Tmux {
 }
 
 pub(crate) const TESTED_VERSION: &str = "3.8a";
+const WORKER_LAUNCH_ENV: &str = "NILES_WORKER_LAUNCH";
 const BACKEND_ENV: &str = "NILES_BACKEND=tmux";
 
 fn capture_start(lines: usize) -> String {
@@ -206,45 +208,57 @@ impl Backend for Tmux {
         target: &WindowTarget,
         cwd: &Utf8Path,
         command: &str,
-        project: &Utf8Path,
-        id: &str,
+        owner: WorkerOwner<'_>,
         start: WorkerStart,
     ) -> Result<()> {
-        let command = format!("{BACKEND_ENV} {command}");
+        let marker = format!("{WORKER_LAUNCH_ENV}={}", owner.generation);
+        let launch = [
+            "-c",
+            cwd.as_str(),
+            "env",
+            &marker,
+            BACKEND_ENV,
+            "sh",
+            "-c",
+            command,
+        ];
         if start == WorkerStart::Resume {
-            return self.run(&[
-                "respawn-window",
-                "-k",
-                "-t",
-                &target.target_arg(),
-                "-c",
-                cwd.as_str(),
-                &command,
-            ]);
+            let TargetState::PaneExited { pane, .. } = self.target_state(target, owner)? else {
+                bail!("worker pane is no longer available for resume")
+            };
+            let mut args = vec!["respawn-pane", "-t", &pane.id];
+            args.extend(launch);
+            return self.run(&args);
         }
         let session = target.session();
         let window_name = target.window();
         if self.window_presence_in(session, window_name)? != WindowPresence::Absent {
             bail!("tmux window {session}:{window_name} already exists");
         }
-        self.run(&[
+        let session = TmuxTarget::session(session);
+        let mut args = vec![
             "new-window",
             "-d",
             "-t",
-            TmuxTarget::session(session).as_str(),
+            session.as_str(),
             "-n",
             window_name,
-            "-c",
-            cwd.as_str(),
-            &command,
-        ])?;
+            "-P",
+            "-F",
+            "#{pane_id}",
+        ];
+        args.extend(launch);
+        let created = self.query(&args)?;
+        let pane =
+            Target::pane_on(self, &created).with_context(|| UnconfirmedLaunch(target.clone()))?;
+        let arg = TmuxTarget::resolve(&pane);
         for (option, value) in [
-            ("@niles-project", project.as_str()),
-            ("@niles-worker-id", id),
+            ("@niles-project", owner.project.as_str()),
+            ("@niles-worker-id", owner.id),
             ("remain-on-exit", "on"),
         ] {
-            if let Err(error) = self.set_window_option(target, option, value) {
-                self.kill_window(target)
+            if let Err(error) = self.run(&["set-option", "-p", "-t", arg.as_str(), option, value]) {
+                self.kill_pane(&pane)
                     .with_context(|| format!("failed to tag {target}: {error:#}"))
                     .with_context(|| UnconfirmedLaunch(target.clone()))?;
                 return Err(error);
@@ -279,33 +293,22 @@ impl Backend for Tmux {
         })
     }
 
-    fn close_worker_window(&self, target: &WindowTarget) -> Result<Option<String>> {
-        // Legacy tmux close archives even a lost window, reporting any kill error.
-        Ok(self.kill_window(target).err().map(|err| err.to_string()))
+    fn close_worker_pane(&self, pane: &WorkerPane) -> Result<Option<String>> {
+        Ok(self
+            .kill_pane(&pane.target())
+            .err()
+            .map(|err| err.to_string()))
     }
 
-    fn target_state(
-        &self,
-        recorded: &WindowTarget,
-        project: &Utf8Path,
-        id: &str,
-    ) -> Result<TargetState> {
-        Ok(target::target_state(self, recorded, project, id))
-    }
-    fn action_target_state(
-        &self,
-        target: &WindowTarget,
-        project: &Utf8Path,
-        id: &str,
-    ) -> Result<TargetState> {
-        target::action_target_state(self, target, project, id)
+    fn worker_lookup(&self) -> Box<WorkerLookup<'_>> {
+        let rows = LazyCell::new(|| target::inventory(self));
+        Box::new(move |recorded, owner| {
+            let rows = rows.as_ref().map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            Ok(target::resolve_worker(rows, recorded, owner))
+        })
     }
 
-    fn pane_process_root(
-        &self,
-        target: &Target,
-        _worker_launcher: Option<&Utf8Path>,
-    ) -> Result<u32> {
+    fn pane_process_root(&self, target: &Target) -> Result<u32> {
         self.pane_pid(&TmuxTarget::resolve(target))
     }
     fn capture_pane(&self, target: &Target, lines: usize) -> Result<String> {

@@ -73,7 +73,7 @@ fn spawn_window_failure_cleans_partial_worker_and_allows_respawn() {
     let log = env.tmux_log();
     assert!(log.contains("new-window -d -t =niles-test-session: -n niles-auth-fix"));
     assert!(log.contains(" @niles-worker-id auth-fix"));
-    assert!(log.contains("kill-window -t =niles-test-session:=niles-auth-fix"));
+    assert!(log.contains("kill-pane -t %1"));
 
     let hook = r#""$NILES_TEST_BIN" wait --timeout 0; echo $? > wait-code"#;
     let respawn = env

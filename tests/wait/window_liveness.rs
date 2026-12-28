@@ -4,7 +4,7 @@ use super::support::*;
 #[test]
 fn a_live_window_keeps_the_wait_running() {
     let lab = Lab::start("niles-wait-window-live");
-    lab.worker_window("auth-fix", b"working: still running\n");
+    lab.worker_window("auth-fix", b"working: still running\n", "sleep 600");
 
     let output = lab
         .niles(&["wait", "--interval", "50ms", "--timeout", "1s"])
@@ -44,10 +44,24 @@ fn dead_unreported_workers_share_one_batch_and_are_not_replayed() {
 
 #[test]
 fn a_window_that_dies_during_the_wait_produces_a_gone_wake() {
-    let lab = Lab::start("niles-wait-window-died");
-    let dir = lab.worker_window("a", b"working: busy\n");
+    let lab = Lab::start("niles-wait-é%0A\nwindow-died");
+    let dir = lab.worker_window("a", b"working: busy\n", "sleep 600");
+    let config = niles_home(&lab.workspace).join(".niles/config.yaml");
+    atomic_write(
+        config,
+        format!("tmux: {{sockets: [{}]}}\n", lab.server.socket.display()),
+    )
+    .unwrap();
+    let other = lab.server.socket.with_extension("other");
+    let listing = lab
+        .niles(&["workers"])
+        .env("NILES_TMUX_SOCKET", &other)
+        .output()
+        .unwrap();
+    assert_success_contains("recorded socket", &listing, r#""window":{"state":"live"}"#);
     let child = lab
         .niles(&["wait", "--interval", "20ms", "--timeout", "10s"])
+        .env("NILES_TMUX_SOCKET", other)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

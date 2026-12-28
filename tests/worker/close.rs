@@ -1,51 +1,36 @@
 use super::support::*;
 
-/// A worker whose agent exited keeps its window so the pane stays readable. That window is
-/// still there to clean up — treating it as already gone left it behind forever.
-#[test]
-fn worker_close_kills_a_window_whose_agent_has_exited() {
-    let env = TestEnv::new("niles-close-exited");
-    let close = close_auth_fix(
-        &env,
-        "niles:niles-auth-fix",
-        b"closed: agent exited (status 3)",
-        &[
-            ("TMUX_WINDOWS", "niles-auth-fix\t1"),
-            (
-                "TMUX_CAPTURE",
-                "Do you trust the contents of this directory?",
-            ),
-        ],
-    );
-    assert_command_success("close after agent exit", &close);
-
-    let log = env.tmux_log();
-    assert!(
-        log.contains("kill-window -t =niles:=niles-auth-fix"),
-        "the window was left behind:\n{log}"
-    );
-    // Its output is the only record of why the agent died, so it is captured before the kill.
-    assert!(log.contains("capture-pane"), "{log}");
-    let archived = latest_archive_dir(&env.root, "auth-fix");
-    let pane = fs::read_to_string(archived.join("final-pane.txt")).unwrap();
-    assert!(pane.contains("Do you trust"), "{pane}");
-}
-
 #[test]
 fn worker_close_tears_down_worker() {
     let env = TestEnv::new("niles-close");
     let worker_dir = launch::worker(
         &env.root,
         "auth-fix",
-        "niles:niles-auth-fix",
+        "home:niles-auth-fix",
         None,
-        b"status",
+        b"closed: agent exited (status 3)",
     );
     atomic_write(worker_dir.join("report.md"), "durable report\n").unwrap();
 
+    let foreign = env
+        .niles(&env.root, &["close", "auth-fix"])
+        .env("TMUX", "/tmp/foreign,1,1")
+        .output()
+        .unwrap();
+    assert_failure_contains("foreign close", &foreign, "another multiplexer socket");
+    assert!(!env.tmux_log.exists());
+    let changed = env
+        .niles(&env.root, &["close", "auth-fix"])
+        .env("REPLACE_ON_CAPTURE", "s/%1/%2/")
+        .output()
+        .unwrap();
+    assert_failure_contains("changed during capture", &changed, "changed during capture");
+    assert!(!env.tmux_log().contains("kill-pane"));
+    fs::remove_file(env.root.join("tmux.log.replaced")).unwrap();
     let close = env
         .niles(&env.root, &["close", "auth-fix"])
-        .env("TMUX_WINDOWS", "niles-auth-fix\t0")
+        .env("TMUX_WINDOWS", "niles-auth-fix\t1")
+        .env("REPLACE_ON_CAPTURE", "s/niles-auth-fix/moved/")
         .env("TMUX_CAPTURE", "final pane")
         .output()
         .unwrap();
@@ -53,16 +38,19 @@ fn worker_close_tears_down_worker() {
     let close_stdout = stdout_of(&close);
     assert!(close_stdout.contains("pane:"));
     assert!(close_stdout.contains("archive:"));
-    assert!(close_stdout.contains("closed window: niles-auth-fix"));
+    assert!(close_stdout.contains("closed window: home:moved"));
     assert!(close_stdout.contains("closed: auth-fix"));
 
     let log = env.tmux_log();
-    assert!(log.contains("capture-pane -p -t =niles:=niles-auth-fix -S -2000"));
-    assert!(log.contains("kill-window -t =niles:=niles-auth-fix"));
+    assert!(log.contains("capture-pane -p -t %1 -S -2000"));
+    assert!(log.contains("kill-pane -t %1"));
     assert!(!worker_dir.exists());
     let archive_dir = latest_archive_dir(&env.root, "auth-fix");
     let status = fs::read_to_string(archive_dir.join("status.log")).unwrap();
-    assert_eq!(status, "status\nclosed: auth-fix\n");
+    assert_eq!(
+        status,
+        "closed: agent exited (status 3)\0\nclosed: auth-fix\n"
+    );
     assert_eq!(
         fs::read_to_string(archive_dir.join("final-pane.txt")).unwrap(),
         "final pane\n"
@@ -75,28 +63,6 @@ fn worker_close_tears_down_worker() {
     assert_failure_contains("second close", &second, "no live worker 'auth-fix'");
     let stderr = stderr_of(&second);
     assert!(stderr.contains("worker/archive/auth-fix-"));
-}
-
-#[test]
-fn worker_close_targets_recorded_session_not_ambient() {
-    let env = TestEnv::new("niles-close-recorded");
-
-    let close = close_auth_fix(
-        &env,
-        "home:niles-auth-fix",
-        b"working: close requested",
-        &[
-            ("TMUX_WINDOWS", "niles-auth-fix\t0"),
-            ("TMUX", "/tmp/ambient-tmux"),
-        ],
-    );
-    assert_command_success("recorded-target close", &close);
-
-    let log = env.tmux_log();
-    assert!(!log.contains("display-message"));
-    assert!(log.contains("list-windows -t =home -F #{window_name}\t#{pane_dead}"));
-    assert!(log.contains("capture-pane -p -t =home:=niles-auth-fix -S -2000"));
-    assert!(log.contains("kill-window -t =home:=niles-auth-fix"));
 }
 
 #[test]

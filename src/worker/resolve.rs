@@ -1,17 +1,86 @@
 use super::meta::{WorkerMeta, read_meta_if_exists};
 use super::validation::validate_id;
-use crate::mux::{self, TargetState, WindowTarget};
+use crate::mux::{self, Backend, TargetState, WindowTarget, WorkerLookup, WorkerOwner};
 use crate::{store, util};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
+use std::collections::BTreeMap;
 
-pub(super) fn window_state(meta: &WorkerMeta) -> TargetState {
-    let server = mux::backend();
-    meta.local_window()
-        .and_then(|target| server.target_state(&target, &meta.project, &meta.id))
-        .unwrap_or_else(|err| TargetState::Unknown {
-            error: format!("{err:#}"),
+impl WorkerMeta {
+    pub(super) fn owner(&self) -> Result<WorkerOwner<'_>> {
+        Ok(WorkerOwner {
+            project: &self.project,
+            launcher: &self.launch,
+            id: &self.id,
+            generation: self.generation().require_launch()?,
         })
+    }
+
+    pub(super) fn display_state(
+        &self,
+        lookup: &WorkerLookup<'_>,
+        target: &WindowTarget,
+    ) -> TargetState {
+        self.owner()
+            .and_then(|owner| lookup(target, owner))
+            .unwrap_or_else(unknown)
+    }
+
+    pub(crate) fn resolve_on(
+        &self,
+        server: &dyn mux::Backend,
+    ) -> Result<(TargetState, WindowTarget)> {
+        let target = self.window_on(server)?;
+        Ok((server.target_state(&target, self.owner()?)?, target))
+    }
+}
+
+pub(super) fn unknown(err: anyhow::Error) -> TargetState {
+    TargetState::Unknown {
+        error: format!("{err:#}"),
+    }
+}
+
+/// Scoped to one refresh or preflight. Actions revalidate independently.
+#[derive(Default)]
+pub(crate) struct Inventories(BTreeMap<mux::ServerKey<'static>, Box<WorkerLookup<'static>>>);
+
+impl Inventories {
+    pub(super) fn state(&mut self, meta: &WorkerMeta) -> TargetState {
+        self.recorded(meta, &meta.project, &meta.id)
+            .map(|(_, state, _)| state)
+            .unwrap_or_else(unknown)
+    }
+
+    #[cfg(feature = "remote")]
+    pub(crate) fn project_state(
+        &mut self,
+        meta: &WorkerMeta,
+        project: &Utf8Path,
+        id: &str,
+        scope: Option<(&dyn Backend, &mux::SessionName)>,
+    ) -> Result<Option<TargetState>> {
+        let (server, state, target) = self.recorded(meta, project, id)?;
+        Ok(scope
+            .is_none_or(|scope| in_session(scope, server, &state, &target))
+            .then_some(state))
+    }
+
+    pub(super) fn recorded(
+        &mut self,
+        meta: &WorkerMeta,
+        project: &Utf8Path,
+        id: &str,
+    ) -> Result<(&'static dyn Backend, TargetState, WindowTarget)> {
+        let server = owner_server(meta, project, id)?;
+        let target = meta.window_on(server)?;
+        let lookup = self
+            .0
+            .entry(mux::server_key(server))
+            .or_insert_with(|| server.worker_lookup());
+        let state = meta.display_state(lookup.as_ref(), &target);
+        Ok((server, state, target))
+    }
 }
 
 pub(super) fn in_session(
@@ -20,31 +89,7 @@ pub(super) fn in_session(
     state: &TargetState,
     target: &WindowTarget,
 ) -> bool {
-    mux::same_server(owner, server)
-        && target.session() == session
-        && !matches!(state, TargetState::OrphanRecovered { actual } if actual.session() != session)
-}
-
-#[cfg(feature = "remote")]
-pub(crate) fn project_window_state(
-    meta: &WorkerMeta,
-    project: &Utf8Path,
-    id: &str,
-    scope: Option<(&dyn mux::Backend, &mux::SessionName)>,
-) -> Option<TargetState> {
-    match action_window(meta, project, id) {
-        Ok((server, state, target)) => scope
-            .is_none_or(|scope| in_session(scope, server, &state, &target))
-            .then_some(state),
-        Err(error) => Some(TargetState::Unknown {
-            error: format!("{error:#}"),
-        }),
-    }
-}
-
-pub(super) fn owned_window(meta: &WorkerMeta) -> Result<(&'static dyn mux::Backend, WindowTarget)> {
-    let server = mux::owner(&meta.window, meta.mux_socket.as_deref())?;
-    Ok((server, WindowTarget::parse_on(server, &meta.window)?))
+    mux::same_server(owner, server) && state.location(target).session() == session
 }
 
 pub(super) fn action_window(
@@ -52,40 +97,17 @@ pub(super) fn action_window(
     workspace: &Utf8Path,
     id: &str,
 ) -> Result<(&'static dyn mux::Backend, TargetState, WindowTarget)> {
+    let server = owner_server(meta, workspace, id)?;
+    let (state, target) = meta.resolve_on(server)?;
+    Ok((server, state, target))
+}
+
+fn owner_server(meta: &WorkerMeta, workspace: &Utf8Path, id: &str) -> Result<&'static dyn Backend> {
     anyhow::ensure!(
         meta.project == workspace && meta.id == id,
         "worker metadata ownership mismatch"
     );
-    if !mux::has_recorded_connection(&meta.window, meta.mux_socket.as_deref()) {
-        let mut servers = mux::tmux_connections()?;
-        let first = servers.next().context("no tmux connection configured")?;
-        let target = WindowTarget::parse_on(first, &meta.window)?;
-        if let Some(next) = servers.next() {
-            let mut owner = None;
-            for server in [first, next].into_iter().chain(servers) {
-                let state = server.action_target_state(&target, workspace, id)?;
-                match state {
-                    TargetState::Live
-                    | TargetState::PaneExited
-                    | TargetState::OrphanRecovered { .. } => {
-                        anyhow::ensure!(
-                            owner.is_none(),
-                            "ambiguous tmux ownership for worker {id}"
-                        );
-                        owner = Some((server, state, target.clone()));
-                    }
-                    TargetState::Unknown { error } => anyhow::bail!("{error}"),
-                    TargetState::LaunchPending { .. }
-                    | TargetState::WindowDead
-                    | TargetState::OrphanGone => {}
-                }
-            }
-            return owner.with_context(|| format!("missing tmux socket ownership for worker {id}"));
-        }
-    }
-    let (server, target) = owned_window(meta)?;
-    let state = server.action_target_state(&target, workspace, id)?;
-    Ok((server, state, target))
+    mux::owner(&meta.window, meta.mux_socket.as_deref())
 }
 
 pub(super) fn live_record(

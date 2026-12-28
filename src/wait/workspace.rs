@@ -3,7 +3,7 @@ use super::delivery::{Batch, Receipt};
 use super::exit::Outcome;
 use super::{Identity, Target, render};
 use crate::wake::{self, WakeKind};
-use crate::{store, util, worker};
+use crate::{store, worker};
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
@@ -184,7 +184,7 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
     let persisted = read_cursor(&mut cursor, &path)?;
     let mut report = target.next_report(persisted)?;
     if report.is_none()
-        && (target.unreported || persisted == 0)
+        && !target.reported
         && target.liveness.due(Instant::now())
         && !locked(&resume_lock_path(&target.dir))?
     {
@@ -194,7 +194,7 @@ fn poll_worker(target: &mut Target) -> Result<Option<(String, Receipt)>> {
             // Activity probing may have taken time; an actual worker report wins.
             report = target.next_report(persisted)?;
             if report.is_none() {
-                util::append_line(&target.status, &wake::line(WakeKind::Gone, detail))?;
+                wake::Writer::open(&target.status)?.append(&wake::line(WakeKind::Gone, detail))?;
                 report = target.next_report(persisted)?;
             }
         }

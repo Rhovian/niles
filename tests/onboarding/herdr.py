@@ -235,7 +235,9 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     assert "retry close" in run("close", "c", fails=True)
     Path("stranded-holder").unlink()
     meta = directory / "meta.json"
-    meta.write_text(json.dumps(dict(json.loads(meta.read_text()), session_link=dict(family="acp", dir=str(directory)))))
+    execution = dict(mode="headless", billing="subscription",
+                     capabilities=dict(resume="negotiated", cancel=True, attention=True))
+    meta.write_text(json.dumps(dict(json.loads(meta.read_text()), execution=execution)))
     (directory / "acp-state.json").write_text(json.dumps(dict(assignment_submitted=True,
         capabilities=dict(resume=True, cancel=True, attention=True), turn=dict(state="Running"))))
     ticket, = (directory / "launching").iterdir()
@@ -276,6 +278,18 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     actual = run("status", "home", HERDR_SOCKET_PATH=socket + "2")
     assert actual == other_home, actual
     panes[worker] = parked
+    command = parked.get("command")
+    ticket = command[5]
+    command[5] = panes.get("installed:niles-b").get("command")[5]
+    assert "worker tag mismatch" in run("peek", "a", fails=True)
+    command[5] = ticket
+    foreign = Path(ticket).with_name(Path(ticket).suffix[1:])
+    Path(ticket).rename(foreign)
+    assert "foreign launch" in run(*peek, fails=True)
+    foreign.rename(ticket)
+    parked["terminal_id"], original = terminal, parked["terminal_id"]
+    assert "duplicate Herdr terminal identity" in run(*peek, fails=True)
+    parked["terminal_id"] = original
     assert run(*status) == before and "1:a" in before and "2:b" in before
     panes["foreign"] = pane("foreign")
     del panes["foreign"]["scroll"]
@@ -292,7 +306,7 @@ os.execv(sys.argv[1], sys.argv[1:])""")
         log.write_bytes(initial)
         assert "failed to append" in run("close", "a", prefix=limit, fails=True)
         assert worker in panes and log.read_bytes() == initial + (b"failed: x\n" if length == 1014 else b"")
-    log.write_bytes(b"working: old\n")
+    log.write_bytes(b"working: old\ndone: partial")
     Path("bin/claude").write_text('#!/bin/sh\ncd "$NILES_AGENT_DIR" && mv status.log old && : > status.log\nexit 7\n')
     with log.open("ab") as original:
         fcntl.flock(original, fcntl.LOCK_EX)
@@ -300,7 +314,7 @@ os.execv(sys.argv[1], sys.argv[1:])""")
         time.sleep(1)
         assert process.poll() is None, "exit bypassed the original log lock"
     assert process.wait(timeout=5) == 0 and not log.read_bytes(), log.read_bytes()
-    assert log.with_name("old").read_bytes() == b"working: old\nclosed: agent exited (status 7)\n"
+    assert log.with_name("old").read_bytes() == b"working: old\ndone: partial\0\nclosed: agent exited (status 7)\n"
     # Give a real watcher a scrolled viewport, then a failing cursor observer.
     Path("bin/claude").write_text("#!/bin/sh\nexec cat\n")
     scroll["offset_from_bottom"] = 20

@@ -1,7 +1,8 @@
 pub(super) use crate::projects::snapshot::Project;
 use crate::projects::{
     panels::{Panel, Range},
-    windows::{AgentWindow, WindowKind},
+    status::Segment,
+    windows::{WindowIssue, WindowKind},
 };
 
 use crate::selection::cycle;
@@ -16,17 +17,20 @@ use std::time::Duration;
 impl Project {
     fn members<'a>(&'a self, skill: &'a SkillName) -> impl Iterator<Item = Item<'a>> {
         self.agents.iter().flat_map(move |agents| {
-            let windows = agents
-                .windows
+            let windows = agents.windows.iter().filter_map(move |w| match &w.kind {
+                WindowKind::Worker(worker, r) if r == skill => Some(Item::Member(
+                    self,
+                    skill,
+                    Member::Window(worker, &w.segment),
+                )),
+                WindowKind::Lead | WindowKind::Worker(..) => None,
+            });
+            let unplaced = agents
+                .unplaced
                 .iter()
-                .filter(move |w| matches!(&w.kind, WindowKind::Worker(_, r) if r == skill))
-                .map(move |w| Item::Member(self, skill, Member::Window(w)));
-            let lost = agents
-                .lost
-                .iter()
-                .filter(move |(_, r)| r == skill)
-                .map(|(id, r)| Item::Member(self, r, Member::Lost(id)));
-            windows.chain(lost)
+                .filter(move |(_, r, _)| r == skill)
+                .map(|(id, r, issue)| Item::Member(self, r, Member::Unplaced(id, *issue)));
+            windows.chain(unplaced)
         })
     }
 
@@ -35,9 +39,9 @@ impl Project {
         if let Some(agents) = &self.agents {
             skills.extend(agents.windows.iter().filter_map(|w| match &w.kind {
                 WindowKind::Worker(_, skill) => Some(skill),
-                WindowKind::Lead | WindowKind::Plain => None,
+                WindowKind::Lead => None,
             }));
-            skills.extend(agents.lost.iter().map(|(_, skill)| skill));
+            skills.extend(agents.unplaced.iter().map(|(_, skill, _)| skill));
         }
         skills.into_iter()
     }
@@ -90,8 +94,8 @@ pub(super) enum Item<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Member<'a> {
-    Window(&'a AgentWindow),
-    Lost(&'a PublishedWorker),
+    Window(&'a PublishedWorker, &'a Segment),
+    Unplaced(&'a PublishedWorker, WindowIssue),
 }
 
 /// What the cursor is on, by name, so a refresh that reorders rows keeps the selection.
@@ -105,7 +109,7 @@ enum Key<'a> {
     Project(&'a str),
     Folder(&'a str, &'a SkillName),
     Window(&'a str, &'a str),
-    Lost(&'a str, &'a str),
+    Unplaced(&'a str, &'a str),
 }
 
 impl<'a> Item<'a> {
@@ -133,11 +137,11 @@ impl<'a> Item<'a> {
             Item::Range(range) => Key::Range(range),
             Item::Project(project) => Key::Project(project.row.entry.name.as_str()),
             Item::Folder(project, skill) => Key::Folder(project.row.entry.name.as_str(), skill),
-            Item::Member(project, _, Member::Window(window)) => {
-                Key::Window(project.row.entry.name.as_str(), &window.name)
+            Item::Member(project, _, Member::Window(worker, _)) => {
+                Key::Window(project.row.entry.name.as_str(), &worker.id)
             }
-            Item::Member(project, _, Member::Lost(worker)) => {
-                Key::Lost(project.row.entry.name.as_str(), &worker.id)
+            Item::Member(project, _, Member::Unplaced(worker, _)) => {
+                Key::Unplaced(project.row.entry.name.as_str(), &worker.id)
             }
         }
     }
@@ -322,8 +326,8 @@ impl Tree {
                 .windows
                 .iter()
                 .filter_map(|window| match &window.kind {
-                    WindowKind::Worker(_, skill) => Some(Some((window.name.as_str(), skill))),
-                    WindowKind::Lead | WindowKind::Plain => None,
+                    WindowKind::Worker(worker, skill) => Some(Some((worker.id.as_str(), skill))),
+                    WindowKind::Lead => None,
                 }),
         );
         let current = self.selected().map(Item::key);

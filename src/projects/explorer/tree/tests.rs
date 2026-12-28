@@ -1,8 +1,7 @@
 use super::*;
 use crate::projects::registry::Entry;
 use crate::projects::rows::{Row, State};
-use crate::projects::status::Segment;
-use crate::projects::windows::{SessionAgents, WindowKind};
+use crate::projects::windows::{AgentWindow, SessionAgents, WindowKind};
 use crate::theme::State as ThemeState;
 use crate::worker::meta::Generation;
 
@@ -32,24 +31,20 @@ pub(in crate::projects::explorer) fn project(
     }
 }
 
-fn window(name: &str, kind: WindowKind, label: &str) -> AgentWindow {
+fn window(kind: WindowKind, label: &str) -> AgentWindow {
     let segment = Segment {
         label: label.into(),
         state: Some(ThemeState::Running),
         tokens: None,
         age: None,
     };
-    AgentWindow {
-        name: name.into(),
-        kind,
-        segment,
-    }
+    AgentWindow { kind, segment }
 }
 
 pub(in crate::projects::explorer) fn lead_only() -> SessionAgents {
     SessionAgents {
-        windows: vec![window("niles", WindowKind::Lead, "start")],
-        lost: Vec::new(),
+        windows: vec![window(WindowKind::Lead, "start")],
+        unplaced: Vec::new(),
     }
 }
 
@@ -68,14 +63,13 @@ fn worker(id: &str) -> PublishedWorker {
 pub(in crate::projects::explorer) fn projects() -> Vec<Project> {
     let agents = SessionAgents {
         windows: vec![
-            window("niles", WindowKind::Lead, "start"),
+            window(WindowKind::Lead, "start"),
             window(
-                "parse",
                 WindowKind::Worker(worker("parse"), "worker".parse().unwrap()),
                 "parse",
             ),
         ],
-        lost: vec![(worker("gone"), "worker".parse().unwrap())],
+        unplaced: vec![(worker("gone"), "worker".parse().unwrap(), WindowIssue::Lost)],
     };
     vec![
         project("api", State::Running, Some(agents)),
@@ -262,16 +256,17 @@ fn exact_labels_with_two_folders_and_a_lost_reviewer() {
     let mut projects = projects();
     let agents = projects.first_mut().unwrap().agents.as_mut().unwrap();
     let reviewer = WindowKind::Worker(worker("review-parse"), "reviewer".parse().unwrap());
-    agents
-        .windows
-        .push(window("review-parse", reviewer, "review-parse"));
-    agents
-        .lost
-        .push((worker("gone"), "reviewer".parse().unwrap()));
+    agents.windows.push(window(reviewer, "review-parse"));
+    let gone = (
+        worker("gone"),
+        "reviewer".parse().unwrap(),
+        WindowIssue::Lost,
+    );
+    agents.unplaced.push(gone.clone());
     agents.windows.first_mut().unwrap().segment.age = Some("3m".into());
     let web = SessionAgents {
         windows: Vec::new(),
-        lost: Vec::new(),
+        unplaced: Vec::new(),
     };
     projects.insert(
         1,
@@ -301,9 +296,7 @@ fn exact_labels_with_two_folders_and_a_lost_reviewer() {
     );
     let mut refreshed = self::projects();
     let agents = refreshed.first_mut().unwrap().agents.as_mut().unwrap();
-    agents
-        .lost
-        .push((worker("gone"), "reviewer".parse().unwrap()));
+    agents.unplaced.push(gone);
     tree.replace(refreshed);
     assert!(
         tree.selected().map(Item::key) == Some(Key::Folder("api", &"reviewer".parse().unwrap()))
@@ -336,19 +329,24 @@ fn worker_rows_show_activity_and_right_aligned_tokens() {
     let theme = Theme::parse(None).unwrap();
     let now = DateTime::UNIX_EPOCH;
     let project = tree.projects.first().unwrap();
-    let mut worker = window(
-        "parse",
-        WindowKind::Worker(worker("parse"), "worker".parse().unwrap()),
-        "parse",
-    );
-    worker.segment.tokens = Some(12_000);
+    let worker = worker("parse");
+    let mut segment = Segment {
+        label: "parse".into(),
+        state: None,
+        tokens: Some(12_000),
+        age: None,
+    };
     for (state, glyph) in [
         (Some(ThemeState::Running), "●"),
         (Some(ThemeState::Idle), "○"),
         (None, "○"),
     ] {
-        worker.segment.state = state;
-        let item = Item::Member(project, &"worker".parse().unwrap(), Member::Window(&worker));
+        segment.state = state;
+        let item = Item::Member(
+            project,
+            &"worker".parse().unwrap(),
+            Member::Window(&worker, &segment),
+        );
         let line = tree.label(item, now, &theme, 36);
         let prefix = format!("│     ├─ {glyph} parse");
         let expected = if state.is_some() {

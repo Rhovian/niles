@@ -57,19 +57,9 @@ impl Position {
     }
 }
 
-pub(super) fn report(worker: &WorkerSnapshot, seen: Position, reports_only: bool) -> Option<Item> {
+pub(super) fn report(worker: &WorkerSnapshot, seen: Position) -> Option<Item> {
     let generation = worker.generation();
-    let wake = if reports_only {
-        generation?;
-        worker.last_report
-    } else {
-        // A pane also sees new exits, but wait progress only exposes readable reports.
-        worker
-            .last_report
-            .into_iter()
-            .chain(worker.last_answer.filter(|answer| answer.end > seen.end))
-            .max_by_key(|wake| wake.end)
-    }?;
+    let wake = worker.last_report?;
     let delivered = worker.delivered();
     // A wait publishes one line per worker. Progress inside a digest
     // exposes the next unread wake even when no bytes were appended.
@@ -171,7 +161,7 @@ impl WatchMemory {
                 }
             }
 
-            if let Some(report) = report(worker, *seen, self.reports_only) {
+            if let Some(report) = report(worker, *seen) {
                 plan.nudges.push(report);
             }
         }
@@ -209,7 +199,7 @@ mod tests {
         WorkerSnapshot::new(
             id.to_owned(),
             Utf8PathBuf::from_path_buf(PathBuf::from(format!("/w/{id}"))).unwrap(),
-            Some(log.as_bytes().to_vec()),
+            log.as_bytes(),
         )
     }
 

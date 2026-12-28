@@ -4,7 +4,7 @@ use crate::store::atomic_write;
 use crate::telemetry::SessionLink;
 use crate::telemetry::transcript::{Opening, TranscriptSource};
 use crate::test_support::{TempDir, json_field, only_mut, temp_dir};
-use crate::{mux, session::SessionMeta};
+use crate::{harness, mux, session::SessionMeta};
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::{Request as HttpRequest, header};
 use serde_json::{Value, json};
@@ -43,6 +43,7 @@ impl Fixture {
                 id: "session".into(),
                 agent: "pi:model:high".into(),
                 route: None,
+                execution: Some(harness::Execution::new(harness::Mode::NativeTui, None)),
                 agent_family: None,
                 entry_skill: "solo".parse().unwrap(),
                 model: Some("test-model".into()),
@@ -474,9 +475,8 @@ fn worker_feed_streams_turns_without_lead_status_and_ends_when_gone() {
                 opening: Opening::Worker(Some(generation), record.meta.workspace.clone()),
                 created_at: record.meta.created_at,
             },
-            target: None,
+            control: chat::Control::Native(None),
             status: None,
-            read_only: false,
         }))
     });
     let source = || lookup().unwrap().unwrap().transcript;

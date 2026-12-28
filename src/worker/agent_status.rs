@@ -1,7 +1,6 @@
 use super::meta::{self, WorkerMeta};
 use crate::commands::Output;
 use crate::skills::SkillName;
-use crate::util::{append_line, open_regular_file};
 use crate::wake::{self, WakeKind};
 use crate::watch::Checkin;
 use anyhow::{Context, Result, ensure};
@@ -92,19 +91,19 @@ pub(crate) fn run(command: AgentCommand, output: &mut Output<'_>) -> Result<()> 
             let dir = meta::worker_dir_from_env()?;
             let log = wake::status_log_path(&dir);
             let status =
-                open_regular_file(&log).with_context(|| format!("missing status log: {log}"))?;
-            let launch = Checkin::lock_for_status(&dir, &status)?;
+                wake::Writer::open(&log).with_context(|| format!("missing status log: {log}"))?;
+            let launch = Checkin::lock_for_status(&dir, status.file())?;
             let expected = generation_from_env()?;
             let meta = meta::read_meta_if_exists(&dir)?;
             ensure!(
                 meta.as_ref()
-                    .map(|record| record.generation().require_launch())
+                    .map(|record| record.require_execution().map(|(id, _)| id))
                     .transpose()?
                     == expected,
                 "worker generation changed or missing NILES_AGENT_GENERATION"
             );
             if !matches!(kind, WorkerWake::Stage | WorkerWake::Done) {
-                return append_line(&log, &wake::line(kind.into(), detail));
+                return status.append(&wake::line(kind.into(), detail));
             }
             drop(launch);
             let target = StatusTarget {

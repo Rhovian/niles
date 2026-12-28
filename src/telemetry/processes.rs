@@ -1,6 +1,5 @@
 use crate::mux::{Backend, PaneState, Target};
 use anyhow::{Context, Result, bail};
-use camino::Utf8Path;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::HashMap;
 use std::process::{self, Command, Stdio};
@@ -11,7 +10,6 @@ pub(crate) fn process_activity(
     server: &dyn Backend,
     target: &Target,
     since: Option<DateTime<Utc>>,
-    worker_launcher: Option<&Utf8Path>,
 ) -> Result<Option<bool>> {
     let alive = match server.pane_state(target)? {
         PaneState::Live => Some(true),
@@ -21,7 +19,10 @@ pub(crate) fn process_activity(
     let Some(since) = since.filter(|_| alive == Some(true)) else {
         return Ok(alive);
     };
-    let root = server.pane_process_root(target, worker_launcher)?;
+    descendant_activity(server.pane_process_root(target)?, since)
+}
+
+pub(crate) fn descendant_activity(root: u32, since: DateTime<Utc>) -> Result<Option<bool>> {
     // etime rounds to seconds; the tolerance favors counting work near a turn boundary.
     // POSIX ps supplies PPIDs and elapsed times, not a descendant query; std::process
     // tracks only our children. https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ps.html

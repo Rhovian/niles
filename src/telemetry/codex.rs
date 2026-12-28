@@ -1,26 +1,15 @@
 use super::transcript::Opening;
-use super::{Buckets, StopReason, Turn, TurnState, Usage, parse_lines};
+use super::{SessionFailure, StopReason, TurnState, Usage, event::Fact};
 use crate::store::{self, Publication};
 use crate::util::{dated_directories, open_regular_file, read_dir_utf8_paths};
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs::File;
 use std::io::{Error, ErrorKind};
 use uuid::Uuid;
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "invalid usage rejects the transcript after successful file reads"
-)]
-pub(super) fn codex_session(body: &str) -> Option<super::SessionRecord> {
-    let lines = parse_lines(body)?;
-    Some(super::SessionRecord {
-        turn: codex_activity(&lines),
-        usage: codex_usage(&lines).ok()?,
-    })
-}
 
 // Codex can publish the plain rollout and unlink .zst after the directory listing.
 // https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/rollout/src/compression.rs
@@ -156,23 +145,6 @@ pub(super) fn rollouts(home: &Utf8Path, created_at: DateTime<Utc>) -> Result<Vec
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum CodexLine {
-    EventMsg {
-        timestamp: DateTime<Utc>,
-        payload: CodexEvent,
-    },
-    #[serde(other)]
-    Other,
-}
-#[derive(Deserialize)]
-pub(super) struct CodexEvent {
-    #[serde(rename = "type")]
-    kind: String,
-    error: Option<CodexError>,
-    info: Option<CodexInfo>,
-}
-#[derive(Deserialize)]
 struct CodexInfo {
     total_token_usage: Option<CodexCounters>,
     last_token_usage: Option<CodexCounters>,
@@ -213,50 +185,6 @@ impl CodexCounters {
     }
 }
 
-pub(super) fn codex_usage(lines: &[CodexLine]) -> Result<Option<Usage>> {
-    let (mut last, mut prompt, mut window, mut spent) = (None, None, None, 0);
-    let mut buckets = Buckets::default();
-    for line in lines {
-        let CodexLine::EventMsg { timestamp, payload } = line else {
-            continue;
-        };
-        if payload.kind != "token_count" {
-            continue;
-        }
-        let Some(info) = payload.info.as_ref() else {
-            continue;
-        };
-        window = info.model_context_window.or(window);
-        prompt = info
-            .last_token_usage
-            .as_ref()
-            .map(CodexCounters::checked)
-            .transpose()?
-            .and_then(|usage| usage.prompt_tokens)
-            .or(prompt);
-        let Some(counts) = info.total_token_usage.as_ref() else {
-            continue;
-        };
-        let mut usage = counts
-            .checked()
-            .with_context(|| format!("invalid Codex token record at {timestamp}"))?;
-        let total = usage.total_tokens()?;
-        let delta = total
-            .checked_sub(spent)
-            .context("Codex token totals decreased")?;
-        buckets.add(*timestamp, delta)?;
-        spent = total;
-        usage.last_turn_at = Some(*timestamp);
-        last = Some(usage);
-    }
-    Ok(last.map(|usage| Usage {
-        buckets,
-        prompt_tokens: prompt,
-        context_window: window,
-        ..usage
-    }))
-}
-
 #[derive(Deserialize)]
 struct CodexError {
     message: String,
@@ -265,46 +193,84 @@ struct CodexError {
 // Terminal errors are durable TurnCompleteEvent.error records; standalone ErrorEvent
 // is transient and is not a turn-end signal (rollout/src/policy.rs in the same pinned source).
 // https://github.com/openai/codex/blob/092d3acd6bec3e3a14bdc7e7a2810ab628ab759d/codex-rs/protocol/src/protocol.rs
-pub(super) fn codex_activity(lines: &[CodexLine]) -> Option<Turn> {
-    let mut turn = None;
-    let mut started_at = None;
-    for line in lines {
-        let CodexLine::EventMsg { timestamp, payload } = line else {
-            continue;
-        };
-        match payload.kind.as_str() {
-            "task_started" => {
-                started_at = Some(*timestamp);
-                turn = Some(TurnState::Running);
-            }
-            "task_complete" => {
-                turn = Some(match &payload.error {
-                    Some(error) => TurnState::Idle(StopReason::Error(super::SessionFailure {
-                        at: *timestamp,
-                        message: error.message.clone(),
-                    })),
-                    None => TurnState::Idle(StopReason::EndTurn),
-                })
-            }
-            "turn_aborted" => turn = Some(TurnState::Idle(StopReason::Cancelled)),
-            _ => continue,
-        }
+pub(super) fn event(payload: Value, at: Option<DateTime<Utc>>) -> Result<Fact> {
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Payload {
+        TaskStarted,
+        TaskComplete {
+            error: Option<CodexError>,
+        },
+        TurnAborted,
+        TokenCount {
+            info: Option<CodexInfo>,
+        },
+        #[serde(other)]
+        Other,
     }
-    turn.map(|state| Turn { state, started_at })
+    let at = at.context("missing Codex event timestamp")?;
+    Ok(match serde_json::from_value(payload)? {
+        Payload::TaskStarted => Fact::Start,
+        Payload::TaskComplete { error } => Fact::State(TurnState::Idle(match error {
+            Some(error) => StopReason::Error(SessionFailure {
+                at,
+                message: error.message,
+            }),
+            None => StopReason::EndTurn,
+        })),
+        Payload::TurnAborted => Fact::State(TurnState::Idle(StopReason::Cancelled)),
+        Payload::TokenCount { info: Some(info) } => Fact::Cumulative {
+            total: info
+                .total_token_usage
+                .as_ref()
+                .map(CodexCounters::checked)
+                .transpose()?,
+            prompt: info
+                .last_token_usage
+                .as_ref()
+                .map(CodexCounters::checked)
+                .transpose()?
+                .and_then(|u| u.prompt_tokens),
+            window: info.model_context_window,
+        },
+        Payload::TokenCount { info: None } | Payload::Other => Fact::None,
+    })
 }
 
 #[cfg(test)]
-mod refusal_tests {
+mod tests {
     use super::*;
+    use crate::telemetry::{
+        decode,
+        event::{Family, TextRole},
+        session,
+    };
+    use serde_json::json;
     #[test]
     fn codex_terminal_error_is_failure_without_usage() {
         let body = concat!(
             r#"{"type":"event_msg","timestamp":"2026-10-01T00:00:00Z","payload":{"type":"task_complete","error":{"message":"Provider stopped","codex_error_info":"cyber_policy"}}}"#,
             "\n"
         );
-        let lines = parse_lines::<CodexLine>(body).unwrap();
-        assert!(matches!(codex_activity(&lines).map(|turn| turn.state),
+        let record = session(Family::Codex, body, &[]).unwrap();
+        assert!(matches!(record.turn.map(|turn| turn.state),
             Some(TurnState::Idle(StopReason::Error(failure))) if failure.message == "Provider stopped"));
-        assert!(codex_usage(&lines).unwrap().is_none());
+        assert!(record.usage.is_none());
+    }
+    #[test]
+    fn codex_omits_developer_system_reasoning_and_event_mirrors() {
+        let messages = ["developer", "system", "user", "assistant"].map(|role|
+            json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":role}]}}));
+        let other = [
+            json!({"type":"response_item","payload":{"type":"reasoning","text":"private"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"user"}}),
+        ];
+        let roles: Vec<_> = messages
+            .into_iter()
+            .chain(other)
+            .flat_map(|value| decode::record(Family::Codex, value, None).unwrap().turns())
+            .map(|turn| turn.role)
+            .collect();
+        assert_eq!(roles, [TextRole::User, TextRole::Assistant]);
     }
 }

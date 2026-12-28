@@ -1,22 +1,16 @@
-use super::claude::claude_session;
-use super::codex::{CodexLine, codex_usage};
+use super::event::Family;
 use super::*;
 
 #[test]
 fn buckets_sum_to_the_total_for_every_family() {
     let max = u64::MAX.to_string();
-    assert!(
-        claude_session(
-            &fixtures::CLAUDE_MAIN
-                .replace("\"input_tokens\":5", &format!("\"input_tokens\":{max}")),
-            &[]
-        )
-        .is_none()
-    );
-    assert!(
-        pi::pi_session(&fixtures::PI.replace("\"input\":20", &format!("\"input\":{max}")))
-            .is_none()
-    );
+    for (family, body, field, value) in [
+        (Family::Claude, fixtures::CLAUDE_MAIN, "input_tokens", 5),
+        (Family::Pi, fixtures::PI, "input", 20),
+    ] {
+        let overflow = body.replace(&format!("{field}\":{value}"), &format!("{field}\":{max}"));
+        assert!(session(family, &overflow, &[]).is_err());
+    }
     for usage in [fixtures::claude(), fixtures::codex(), fixtures::pi()] {
         assert_eq!(
             usage.buckets.iter().map(|(_, tokens)| tokens).sum::<u64>(),
@@ -56,41 +50,44 @@ fn buckets_sum_to_the_total_for_every_family() {
     assert_eq!(fixtures::pi().prompt_tokens, Some(20 + 40 + 50));
 }
 
-fn state(record: Option<SessionRecord>) -> Option<SessionState> {
-    record
-        .and_then(|record| record.turn)
-        .map(|turn| match turn.state {
-            TurnState::Running => SessionState::Working,
-            TurnState::Idle(_) => SessionState::Waiting,
-            TurnState::RequiresAction => SessionState::NeedsAttention,
-        })
+fn state(record: Result<SessionRecord>) -> TurnState {
+    record.unwrap().turn.unwrap().state
 }
+
 #[test]
 fn claude_deduplicates_usage() {
-    let main = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-01T00:00:00Z\",\"message\":{\"id\":\"a\",\"model\":\"opus\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":5}}}\n";
+    let main = concat!(
+        r#"{"type":"assistant","timestamp":"2026-10-01T00:00:00Z","message":{"id":"a","usage":{"input_tokens":2,"output_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":5}}}"#,
+        "\n"
+    );
+    let final_frame = main
+        .replace("00:00:00", "00:15:00")
+        .replace(r#""output_tokens":3"#, r#""output_tokens":7"#)
+        .replace(r#""usage""#, r#""stop_reason":"end_turn","usage""#);
+    let stream = format!("{main}{final_frame}{main}");
+    let record = session(Family::Claude, &stream, &[]).unwrap();
+    assert_eq!(
+        record.turn.unwrap().state,
+        TurnState::Idle(StopReason::EndTurn)
+    );
+    let usage = record.usage.unwrap();
+    assert_eq!(usage.output_tokens, 7);
+    assert_eq!(
+        usage.buckets.iter().collect::<Vec<_>>(),
+        [("2026-10-01T00:15:00Z".parse().unwrap(), 18)]
+    );
     let sub = main.replace("\"id\":\"a\"", "\"id\":\"b\"");
-    let usage = claude_session(&format!("{main}{main}"), &[sub])
+    let usage = session(Family::Claude, &format!("{main}{main}"), &[sub])
         .unwrap()
         .usage
         .unwrap();
-    assert_eq!(
-        (
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.cache_read_tokens,
-            usage.cache_write_tokens
-        ),
-        (4, 6, 8, Some(10))
-    );
-    assert!(claude_session("bad\n", &[]).is_none());
-    assert_eq!(
-        claude_session(&format!("{main}partial"), &[])
-            .unwrap()
-            .usage
-            .unwrap()
-            .input_tokens,
-        2
-    );
+    assert_eq!(usage.input_tokens, 4);
+    assert_eq!(usage.output_tokens, 6);
+    assert_eq!(usage.cache_read_tokens, 8);
+    assert_eq!(usage.cache_write_tokens, Some(10));
+    assert!(session(Family::Claude, "bad\n", &[]).is_err());
+    let torn = session(Family::Claude, &format!("{main}partial"), &[]).unwrap();
+    assert_eq!(torn.usage.unwrap().input_tokens, 2);
 }
 
 #[test]
@@ -116,7 +113,7 @@ fn codex_first_user_and_last_total() {
         count(4, 0),
         count(9, 0)
     );
-    let lines = parse_lines::<CodexLine>(&body).unwrap();
+
     let id = uuid::Uuid::new_v4();
     let launch = &Opening::Worker(Some(id), workspace.to_owned());
     let current = body.replace("report_file:", &format!("generation: {id}\\nreport_file:"));
@@ -134,136 +131,127 @@ fn codex_first_user_and_last_total() {
         .replace(&format!("generation: {id}"), "session_dir: /w");
     assert!(matches(&lead, &Opening::Lead("/w".into())));
     assert!(!matches(&lead, &Opening::Lead("/".into())));
-    assert_eq!(codex_usage(&lines).unwrap().unwrap().input_tokens, 6);
+    let replay = count(9, 0).replace("00:00:00", "01:00:00");
+    let replayed = format!("{body}{replay}\n");
+    let usage = session(Family::Codex, &replayed, &[])
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!(usage.input_tokens, 6);
+    assert_eq!(usage.buckets.iter().count(), 1);
+    let initial = "2026-10-01T00:00:00Z".parse().unwrap();
+    assert_eq!(usage.last_turn_at, Some(initial));
     for body in [
         count(2, 0),
         format!("{}\n{}", count(9, 0), count(4, 0)),
         count(u64::MAX, 0),
         count(u64::MAX, 1),
     ] {
-        let parsed = parse_lines::<CodexLine>(&format!("{body}\n")).unwrap();
-        assert!(codex_usage(&parsed).is_err(), "{body}");
-    }
-}
-
-#[test]
-fn claude_main_lines_classify_both_states() {
-    let assistant = r#"{"type":"assistant","timestamp":"2026-10-01T00:00:00Z","message":{"id":"a","model":"opus","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#;
-    let user = r#"{"type":"user","timestamp":"2026-10-01T00:01:00Z","message":{"role":"user","content":"next"}}"#;
-    let interrupted = r#"{"type":"user","timestamp":"2026-10-01T00:02:00Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#;
-    let error = assistant.replace("end_turn", "stop_sequence");
-    let tool_result = interrupted.replace("\"type\":\"text\"", "\"type\":\"tool_result\"");
-    for (body, expected) in [
-        (format!("{assistant}\n"), SessionState::Waiting),
-        (format!("{assistant}\n{user}\n"), SessionState::Working),
-        (
-            format!("{assistant}\n{interrupted}\n"),
-            SessionState::Waiting,
-        ),
-        (format!("{error}\n"), SessionState::Waiting),
-        (
-            format!("{assistant}\n{tool_result}\n"),
-            SessionState::Working,
-        ),
-    ] {
-        assert_eq!(
-            state(claude::claude_session(&body, &[])),
-            Some(expected),
+        assert!(
+            session(Family::Codex, &format!("{body}\n"), &[]).is_err(),
             "{body}"
         );
     }
 }
 
 #[test]
+fn claude_main_lines_classify_both_states() {
+    let assistant = r#"{"type":"assistant","timestamp":"2026-10-01T00:00:00Z","message":{"id":"a","model":"opus","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}"#;
+    let user = r#"{"type":"user","timestamp":"2026-10-01T00:01:00Z","message":{"role":"user","content":"next"}}"#;
+    let tool_result = user.replace(r#""next""#, r#"[{"type":"tool_result"}]"#);
+    let error = assistant.replace("end_turn", "stop_sequence");
+    let observed = session(Family::Claude, &format!("{assistant}\n"), &[]).unwrap();
+    assert_eq!(observed.usage.unwrap().buckets.iter().next().unwrap().1, 0);
+    assert_eq!(
+        observed.turn.unwrap().state,
+        TurnState::Idle(StopReason::EndTurn)
+    );
+    let read = |body: &str| state(session(Family::Claude, body, &[]));
+    for (body, expected) in [
+        (format!("{assistant}\n{user}\n"), TurnState::Running),
+        (format!("{error}\n"), TurnState::Idle(StopReason::EndTurn)),
+        (format!("{assistant}\n{tool_result}\n"), TurnState::Running),
+    ] {
+        assert_eq!(read(&body), expected, "{body}");
+    }
+}
+
+#[test]
 fn pi_message_lines_classify_both_states() {
     let assistant = r#"{"type":"message","timestamp":"2026-10-01T00:00:00Z","message":{"role":"assistant","stopReason":"stop","usage":{"input":2,"output":3,"cacheRead":4,"cacheWrite":5}}}"#;
+    let read = |body: &str| session(Family::Pi, body, &[]);
+    let injected = r#"{"type":"message","timestamp":"2026-10-01T00:01:00Z","message":{"role":"user","content":"<system-reminder>hook</system-reminder>"}}"#;
     let next = assistant.replace("00:00:00", "00:01:00");
-    let body = format!("{assistant}\n{next}\n");
-    let waiting = pi::pi_session(&body).unwrap();
-    assert!(matches!(
+    let identified = assistant.replace(r#""type":"message""#, r#""type":"message","id":"first""#);
+    let body = format!("{identified}\n{next}\n{identified}\n{injected}\n");
+    let waiting = read(&body).unwrap();
+    assert_eq!(
         waiting.turn.unwrap().state,
         TurnState::Idle(StopReason::EndTurn)
-    ));
+    );
     let waiting = waiting.usage.unwrap();
-    assert_eq!(
-        (
-            waiting.input_tokens,
-            waiting.output_tokens,
-            waiting.cache_read_tokens,
-            waiting.cache_write_tokens
-        ),
-        (4, 6, 8, Some(10))
-    );
-    assert_eq!(
-        waiting.last_turn_at,
-        Some("2026-10-01T00:01:00Z".parse().unwrap())
-    );
+    assert_eq!(waiting.input_tokens, 4);
+    assert_eq!(waiting.output_tokens, 6);
+    assert_eq!(waiting.cache_read_tokens, 8);
+    assert_eq!(waiting.cache_write_tokens, Some(10));
+    let latest = "2026-10-01T00:01:00Z".parse().unwrap();
+    assert_eq!(waiting.last_turn_at, Some(latest));
     assert!(waiting.reasoning_tokens.is_none());
     assert!(waiting.estimated_cost_usd.is_none());
     for role in ["user", "toolResult"] {
         let message = format!(
             r#"{{"type":"message","timestamp":"2026-10-01T00:02:00Z","message":{{"role":"{role}"}}}}"#
         );
-        let working = pi::pi_session(&format!("{body}{message}\n")).unwrap();
-        assert!(matches!(working.turn.unwrap().state, TurnState::Running));
+        let working = read(&format!("{body}{message}\n")).unwrap();
+        assert_eq!(working.turn.unwrap().state, TurnState::Running);
         assert_eq!(working.usage.unwrap().last_turn_at, waiting.last_turn_at);
-        assert!(
-            pi::pi_session(&format!("{message}\n"))
-                .unwrap()
-                .usage
-                .is_none()
-        );
+        assert!(read(&format!("{message}\n")).unwrap().usage.is_none());
     }
-    let failure = assistant.replace("\"stop\"", "\"error\"").replace(
-        "\"role\":\"assistant\"",
-        "\"role\":\"assistant\",\"errorMessage\":\"Provider failed\"",
-    );
+    let failure = r#"{"type":"message","timestamp":"2026-10-01T00:02:00Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Provider failed"}}"#;
+    let failed = read(&format!("{body}{failure}\n")).unwrap();
+    assert_eq!(failed.usage.unwrap().prompt_tokens, Some(11));
     assert!(
-        matches!(pi::pi_session(&format!("{failure}\n")).unwrap().turn.unwrap().state,
-        TurnState::Idle(StopReason::Error(failure)) if failure.message == "Provider failed")
+        matches!(failed.turn.unwrap().state, TurnState::Idle(StopReason::Error(failure)) if failure.message == "Provider failed")
     );
     let custom =
         r#"{"type":"message","timestamp":"2026-10-01T00:02:00Z","message":{"role":"custom"}}"#;
-    assert_eq!(
-        state(pi::pi_session(&format!("{body}{custom}\n"))),
-        Some(SessionState::Waiting)
-    );
-    assert_eq!(
-        state(pi::pi_session(&body.replace("\"stop\"", "\"toolUse\""))),
-        Some(SessionState::Working)
-    );
-    assert_eq!(
-        state(pi::pi_session(&format!(
-            "{body}{{\"type\":\"model_change\"}}\npartial"
-        ))),
-        Some(SessionState::Waiting)
-    );
-    assert!(pi::pi_session("bad\n").is_none());
+    for (record, expected) in [
+        (
+            format!("{body}{custom}\n"),
+            TurnState::Idle(StopReason::EndTurn),
+        ),
+        (
+            body.replace(r#""stop""#, r#""toolUse""#),
+            TurnState::Running,
+        ),
+        (
+            format!("{body}{{\"type\":\"model_change\"}}\npartial"),
+            TurnState::Idle(StopReason::EndTurn),
+        ),
+    ] {
+        assert_eq!(state(read(&record)), expected, "{record}");
+    }
+    assert!(read("bad\n").is_err());
 }
 
 #[test]
 fn codex_events_classify_both_states() {
-    let count = r#"{"type":"event_msg","timestamp":"2026-10-01T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"output_tokens":1,"cached_input_tokens":0,"reasoning_output_tokens":0}}}}"#;
+    let count = r#"{"type":"event_msg","timestamp":"2026-10-01T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":0,"output_tokens":0,"cached_input_tokens":0,"reasoning_output_tokens":0}}}}"#;
     let started = r#"{"type":"event_msg","timestamp":"2026-10-01T00:01:00Z","payload":{"type":"task_started"}}"#;
     let complete = r#"{"type":"event_msg","timestamp":"2026-10-01T00:02:00Z","payload":{"type":"task_complete"}}"#;
-    let codex_state = |lines: &[CodexLine]| {
-        state(Some(SessionRecord {
-            turn: codex::codex_activity(lines),
-            usage: None,
-        }))
-    };
-    let lines = parse_lines::<CodexLine>(&format!("{count}\n{started}\n")).unwrap();
-    assert_eq!(codex_state(&lines), Some(SessionState::Working));
-    let lines = parse_lines::<CodexLine>(&format!("{count}\n{started}\n{complete}\n")).unwrap();
+    let running = format!("{count}\n{started}\n");
+    let measured = session(Family::Codex, &running, &[]).unwrap();
+    assert_eq!(measured.usage.unwrap().buckets.iter().next().unwrap().1, 0);
+    assert_eq!(measured.turn.unwrap().state, TurnState::Running);
+    let finished = session(Family::Codex, &format!("{running}{complete}\n"), &[])
+        .unwrap()
+        .turn
+        .unwrap();
     assert_eq!(
-        codex::codex_activity(&lines)
-            .unwrap()
-            .started_at
-            .unwrap()
-            .to_rfc3339(),
+        finished.started_at.unwrap().to_rfc3339(),
         "2026-10-01T00:01:00+00:00"
     );
-    assert_eq!(codex_state(&lines), Some(SessionState::Waiting));
+    assert_eq!(finished.state, TurnState::Idle(StopReason::EndTurn));
 }
 
 #[test]

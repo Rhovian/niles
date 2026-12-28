@@ -5,10 +5,9 @@ use std::{path::Path, process::Stdio, thread};
 
 #[test]
 fn native_and_headless_watchers_require_a_unique_legacy_tmux_owner() {
-    let tmux = STUB_TMUX
-        .replace(
-            r#"case "$1" in"#,
-            r#"TMUX_WINDOWS=$(printf 'niles-ambiguous\t0\nniles-local\t0\nniles-claim-changed\t0')
+    let tmux = STUB_TMUX.replace(
+        r#"case "$1" in"#,
+        r#"TMUX_WINDOWS=$(printf 'niles-ambiguous\t0\nniles-local\t0\nniles-claim-changed\t0')
 if [ "$1" = -S ]; then
     shift 2
     TMUX_WINDOWS=$(printf 'niles-ambiguous\t0\nniles-foreign\t0')
@@ -16,17 +15,9 @@ if [ "$1" = -S ]; then
         TMUX_WINDOWS=$(printf '%s\nniles-claim-changed\t0' "$TMUX_WINDOWS")
     fi
 fi
+export TMUX_WINDOWS
 case "$1" in"#,
-        )
-        .replace(
-            r#"if [ "$2" = "-pt" ]; then"#,
-            r#"if [ "$5" = '#{@niles-project}	#{@niles-worker-id}' ]; then
-        window=${4##*:}
-        printf '%s\t%s\n' "$PWD" "${window#=niles-}"
-        exit 0
-    fi
-    if [ "$2" = "-pt" ]; then"#,
-        );
+    );
     for args in [
         &[][..],
         &["--mode", "headless", "--billing", "subscription"][..],
@@ -51,13 +42,16 @@ case "$1" in"#,
             .into_iter()
             .chain(changing)
             .map(|id| {
-                let dir = write_worker(
+                let dir = launch::worker(
                     &env.root,
                     id,
                     &format!("niles-test-session:niles-{id}"),
                     None,
                     b"working: task\n",
                 );
+                edit_json(dir.join("meta.json"), |meta| {
+                    meta.as_object_mut().unwrap().remove("mux_socket").unwrap();
+                });
                 atomic_write(
                     dir.join("checkin"),
                     "deadline=2099-01-01T00:00:00Z\ndelay=300\nrecheck=backoff\narmed_len=0\n",

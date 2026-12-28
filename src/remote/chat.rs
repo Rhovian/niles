@@ -1,8 +1,8 @@
 use super::{Collection, Session, session_id};
-use crate::harness::acp::Headless;
+use crate::harness::{Execution, Mode, acp::Headless};
 use crate::mux::{Backend, OwnershipError, Target};
 use crate::store::Scope;
-use crate::telemetry::{SessionLink, SessionState};
+use crate::telemetry::SessionState;
 use crate::{
     projects::{registry, status},
     telemetry::transcript::{Opening, TranscriptSource},
@@ -41,12 +41,35 @@ pub(super) enum Input<'a> {
     Pane(&'static dyn Backend, &'a Target),
 }
 
+pub(super) enum Control {
+    Project,
+    Historical,
+    Native(Option<(&'static dyn Backend, Target)>),
+    Headless { attention: bool },
+}
+
+impl Control {
+    fn launch(
+        execution: Option<Execution>,
+        target: Option<(&'static dyn Backend, Target)>,
+    ) -> Self {
+        match execution {
+            None => Self::Historical,
+            Some(record) => match record.mode {
+                Mode::NativeTui => Self::Native(target),
+                Mode::Headless => Self::Headless {
+                    attention: record.allows_attention(),
+                },
+            },
+        }
+    }
+}
+
 pub(super) struct Chat {
     pub destination: Destination,
     pub transcript: TranscriptSource,
-    pub target: Option<(&'static dyn Backend, Target)>,
+    pub control: Control,
     pub status: Option<Session>,
-    pub read_only: bool,
 }
 pub(super) type Lookup = Arc<dyn Fn() -> Result<Option<Chat>> + Send + Sync>;
 
@@ -97,9 +120,9 @@ pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Opt
     if let Some(meta) = owner.lead? {
         let activity = worker::lead_session(Some(owner.server), &meta, chrono::Utc::now())?;
         let session = entry.name.session()?;
-        let worker_count = worker::status_workers(&entry.path)?
-            .into_iter()
-            .filter(|worker| worker.window_in(owner.server, &session).is_some())
+        let worker_count = worker::status_workers(&entry.path, owner.server, &session)?
+            .iter()
+            .filter(|worker| !worker.target.is_gone())
             .count();
         return Chat::lead(&status::ForegroundSession {
             project: project.into(),
@@ -121,9 +144,8 @@ pub(super) fn project_lead(project: &str, selection: Option<&str>) -> Result<Opt
             workspace: entry.path,
             created_at: chrono::DateTime::UNIX_EPOCH,
         },
-        target: None,
+        control: Control::Project,
         status: None,
-        read_only: true,
     }))
 }
 
@@ -183,28 +205,29 @@ fn resolve_worker<T>(
         worker::chat_target(&worker, &entry.path, scope)?.map(|target| Chat {
             destination: Destination::worker(project, id, generation),
             transcript: target.transcript,
-            target: target
-                .window
-                .map(|(server, window)| (server, Target::window(&window))),
+            control: Control::launch(target.execution, target.window),
             status: None,
-            read_only: false,
         }),
     )
 }
 impl Chat {
-    pub(super) fn acp_dir(&self) -> Option<&Utf8Path> {
-        match &self.transcript.link {
-            Some(SessionLink::Acp { dir }) => Some(dir),
-            _ => None,
-        }
+    pub(super) fn read_only(&self) -> bool {
+        matches!(self.control, Control::Project | Control::Historical)
+    }
+
+    pub(super) fn permission_dir(&self) -> Option<&Utf8Path> {
+        matches!(self.control, Control::Headless { attention: true })
+            .then(|| self.transcript.opening.dir())
     }
 
     pub(super) fn input(&self) -> Result<Option<Input<'_>>> {
         // Pasting into the ACP window would let ordinary messages invoke :approve.
-        Ok(match self.acp_dir() {
-            Some(dir) => Headless::live(dir)?.map(Input::Runner),
-            None => self
-                .target
+        Ok(match &self.control {
+            Control::Project | Control::Historical => None,
+            Control::Headless { .. } => {
+                Headless::live(self.transcript.opening.dir())?.map(Input::Runner)
+            }
+            Control::Native(target) => target
                 .as_ref()
                 .map(|(server, target)| Input::Pane(*server, target)),
         })
@@ -227,17 +250,19 @@ impl Chat {
                 ),
                 created_at: record.meta.created_at,
             },
-            target: record
-                .meta
-                .lead_pane
-                .as_ref()
-                .map(|pane| {
-                    let server = record.server;
-                    Ok::<_, anyhow::Error>((server, Target::pane_on(server, pane)?))
-                })
-                .transpose()?,
+            control: Control::launch(
+                record.meta.execution,
+                record
+                    .meta
+                    .lead_pane
+                    .as_ref()
+                    .map(|pane| {
+                        let server = record.server;
+                        Ok::<_, anyhow::Error>((server, Target::pane_on(server, pane)?))
+                    })
+                    .transpose()?,
+            ),
             status: Some(session),
-            read_only: false,
         })
     }
 }

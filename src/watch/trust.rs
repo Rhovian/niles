@@ -1,19 +1,15 @@
 //! Bounded startup detection for workspace-trust prompts.
 //!
-//! This only observes a worker's visible pane and appends an ordinary blocked report. The
+//! This only observes a worker's visible pane and appends an attention alert. The
 //! operator owns the decision; the watcher never sends input to the worker.
 
 use super::Sink;
 use super::checkin::Checkin;
-use crate::mux::{Target, WindowTarget};
 use crate::wake::{self, WakeKind};
 use crate::worker::WorkerSnapshot;
 use anyhow::Result;
 use camino::Utf8Path;
 use chrono::{DateTime, TimeDelta, Utc};
-use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 
 const STARTUP_WINDOW: TimeDelta = TimeDelta::seconds(30);
 
@@ -30,22 +26,18 @@ pub(super) fn inspect_starting_workers(
 }
 
 fn inspect_worker(worker: &WorkerSnapshot, now: DateTime<Utc>, sink: &mut dyn Sink) -> Result<()> {
-    let Some((recorded, project)) = worker.startup_target(now, STARTUP_WINDOW) else {
+    let Some(project) = worker.startup_project(now, STARTUP_WINDOW) else {
         return Ok(());
     };
-    let window = WindowTarget::parse(recorded)?;
     // Hold the existing inode across capture: a closed worker is never recreated, and a
     // replacement under the same id is not the destination of this inspection.
     let status_path = wake::status_log_path(&worker.worker_dir);
-    let mut status = fs::OpenOptions::new()
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&status_path)?;
-    if status.metadata()?.len() != 0 {
+    let status = wake::Writer::open(&status_path)?;
+    if status.file().metadata()?.len() != 0 {
         return Ok(());
     }
-    let screen = sink.capture_visible(&Target::window(&window))?;
-    if !is_workspace_trust_prompt(&screen, project) {
+    let pane = sink.capture_visible(worker)?;
+    if !is_workspace_trust_prompt(&pane.screen, project) {
         return Ok(());
     }
 
@@ -54,25 +46,14 @@ fn inspect_worker(worker: &WorkerSnapshot, now: DateTime<Utc>, sink: &mut dyn Si
         return Ok(());
     };
     // Re-check after capture so a worker report that arrived during the pane read wins.
-    status.lock()?;
-    if status.metadata()?.len() != 0 {
-        return Ok(());
-    }
-
-    let mut line = wake::line(
-        WakeKind::Blocked,
-        &format!("workspace trust confirmation needs operator action in worker pane {window}"),
+    let line = wake::line(
+        WakeKind::Attention,
+        &format!(
+            "workspace trust confirmation needs operator action in worker pane {}",
+            pane.id
+        ),
     );
-    line.push('\n');
-    status.write_all(line.as_bytes())?;
-
-    // This line came from the watcher, not the worker. Keep any existing check-in armed at the
-    // same deadline and cadence, but move its baseline past the synthetic report so only a later
-    // worker report answers it. A worker with no check-in remains unarmed.
-    if let Some(mut checkin) = Checkin::read(&worker.worker_dir)? {
-        checkin.armed_len = line.len() as u64;
-        checkin.write(&worker.worker_dir)?;
-    }
+    status.append_if_len(0, &line)?;
     Ok(())
 }
 

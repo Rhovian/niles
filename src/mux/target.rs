@@ -1,4 +1,4 @@
-use super::{Backend, backend};
+use super::{Backend, WorkerPane, backend};
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use serde::{Serialize, Serializer};
@@ -74,7 +74,12 @@ impl WindowTarget {
 
     /// Metadata uses the backend namespace and never includes command-line target syntax.
     pub(crate) fn render(&self) -> String {
-        recorded(self.session(), self.window())
+        format!(
+            "{}{}:{}",
+            backend().namespace(),
+            self.session(),
+            self.window()
+        )
     }
 }
 
@@ -87,16 +92,26 @@ impl fmt::Display for WindowTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub(crate) enum TargetState {
-    Live,
+    Live {
+        #[serde(skip)]
+        pane: WorkerPane,
+    },
     LaunchPending {
         #[serde(skip)]
         ticket: Utf8PathBuf,
     },
     /// The recorded window is still there, but its agent has exited. The pane is kept so its
     /// output stays readable, so this is a window to clean up — not one that is already gone.
-    PaneExited,
+    PaneExited {
+        #[serde(skip)]
+        pane: WorkerPane,
+        #[serde(skip)]
+        actual: WindowTarget,
+    },
     WindowDead,
     OrphanRecovered {
+        #[serde(skip)]
+        pane: WorkerPane,
         #[serde(rename = "target")]
         actual: WindowTarget,
     },
@@ -107,10 +122,33 @@ pub(crate) enum TargetState {
 }
 
 impl TargetState {
+    pub(crate) fn pane(&self) -> Option<&WorkerPane> {
+        match self {
+            Self::Live { pane }
+            | Self::OrphanRecovered { pane, .. }
+            | Self::PaneExited { pane, .. } => Some(pane),
+            Self::WindowDead
+            | Self::LaunchPending { .. }
+            | Self::OrphanGone
+            | Self::Unknown { .. } => None,
+        }
+    }
+
+    pub(crate) fn location<'a>(&'a self, recorded: &'a WindowTarget) -> &'a WindowTarget {
+        match self {
+            Self::OrphanRecovered { actual, .. } | Self::PaneExited { actual, .. } => actual,
+            Self::Live { .. }
+            | Self::WindowDead
+            | Self::LaunchPending { .. }
+            | Self::OrphanGone
+            | Self::Unknown { .. } => recorded,
+        }
+    }
+
     pub(crate) fn liveness(&self) -> Option<bool> {
         match self {
-            Self::Live | Self::OrphanRecovered { .. } => Some(true),
-            Self::PaneExited | Self::WindowDead | Self::OrphanGone => Some(false),
+            Self::Live { .. } | Self::OrphanRecovered { .. } => Some(true),
+            Self::PaneExited { .. } | Self::WindowDead | Self::OrphanGone => Some(false),
             Self::LaunchPending { .. } | Self::Unknown { .. } => None,
         }
     }
@@ -124,19 +162,15 @@ impl TargetState {
 impl fmt::Display for TargetState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Live => f.write_str("live"),
+            Self::Live { .. } => f.write_str("live"),
             Self::LaunchPending { .. } => f.write_str("launch-pending"),
-            Self::PaneExited => f.write_str("agent-exited"),
+            Self::PaneExited { .. } => f.write_str("agent-exited"),
             Self::WindowDead => f.write_str("window-dead"),
-            Self::OrphanRecovered { actual } => write!(f, "orphan-recovered:{actual}"),
+            Self::OrphanRecovered { actual, .. } => write!(f, "orphan-recovered:{actual}"),
             Self::OrphanGone => f.write_str("orphan-gone"),
             Self::Unknown { error } => write!(f, "unknown:{error}"),
         }
     }
-}
-
-pub(crate) fn recorded(session: &SessionName, window: &str) -> String {
-    format!("{}{session}:{window}", backend().namespace())
 }
 
 pub(crate) fn local_name(value: &str) -> Result<&str> {

@@ -172,18 +172,14 @@ impl Tree {
                     Span::raw(" "),
                 ]);
                 match member {
-                    Member::Window(window) => {
-                        let state = window.segment.activity();
+                    Member::Window(_, segment) => {
+                        let state = segment.activity();
                         let (glyph, style) = theme.state(state);
                         line.spans.extend([
                             Span::styled(glyph, style),
-                            Span::raw(format!(" {}", window.segment.label)),
+                            Span::raw(format!(" {}", segment.label)),
                         ]);
-                        if let Some(tokens) = window
-                            .segment
-                            .tokens
-                            .filter(|_| window.segment.state.is_some())
-                        {
+                        if let Some(tokens) = segment.tokens.filter(|_| segment.state.is_some()) {
                             let tokens = rows::abbreviate(tokens);
                             let padding = usize::from(width)
                                 .saturating_sub(line.width().saturating_add(tokens.len()))
@@ -194,9 +190,9 @@ impl Tree {
                             ));
                         }
                     }
-                    Member::Lost(worker) => line.spans.extend([
+                    Member::Unplaced(worker, issue) => line.spans.extend([
                         Span::raw(format!("{} ", worker.id)),
-                        Span::styled("window lost", theme.style(StyleKey::Lost)),
+                        Span::styled(issue.label(), theme.style(StyleKey::Lost)),
                     ]),
                 }
                 line

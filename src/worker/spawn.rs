@@ -91,13 +91,13 @@ pub fn spawn(
     };
     let resolved = super::skills::prepare(&primary_skill, binding, &assignment.with, &project)?;
     invocation.pass_primary(&resolved.prompt)?;
-    launch.qualify(&invocation)?;
+    let execution = launch.qualify(&invocation)?;
     if !launch.is_headless() && find_on_path(invocation.binary).is_none() {
         bail!("agent binary {} not found on PATH", invocation.binary);
     }
     let dir = store::workers_dir(&project)?.join(&id);
     let route = invocation.route.clone();
-    let session_link = launch.session_link(&invocation.spec, &dir);
+    let session_link = execution.session_link(&invocation.spec, &dir);
     if let Some(link) = &session_link {
         invocation.args.extend(link.args());
     }
@@ -224,6 +224,7 @@ pub fn spawn(
         mux_socket: mux::backend().recorded_socket_id().map(str::to_owned),
         brief: brief_path,
         launch: launch_path,
+        execution: Some(execution),
         session_link,
         route,
     };
@@ -240,8 +241,7 @@ pub fn spawn(
         &target,
         meta.agent_dir(),
         &command,
-        &project,
-        &id,
+        meta.owner()?,
         mux::WorkerStart::Spawn,
     ) {
         if error.is::<mux::UnconfirmedLaunch>() {

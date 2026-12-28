@@ -15,18 +15,22 @@ mod buckets;
 mod cache;
 mod claude;
 mod codex;
+mod decode;
+mod event;
 mod pi;
 mod processes;
+mod summary;
 pub(crate) mod transcript;
 
 pub(crate) use crate::harness::{SessionFailure, StopReason, Turn, TurnState};
 pub(crate) use activity::{
-    Blocker, ResolvedSession, SessionRecord, initial_deadline, resolve_session,
+    Blocker, Observation, ResolvedSession, SessionRecord, initial_deadline, resolve_session,
 };
 pub(crate) use buckets::{BUCKET, Buckets};
 pub(crate) use cache::historical_buckets;
 
-pub(crate) use processes::process_activity;
+pub(crate) use processes::{descendant_activity, process_activity};
+use summary::session;
 use transcript::{Opening, TranscriptReader};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +54,7 @@ pub(crate) struct Usage {
     /// `total_tokens`, spread over the buckets its turns were spent in.
     #[serde(skip)]
     pub buckets: Buckets,
-    /// The latest main-transcript turn's prompt: its input, cache read and cache write tokens.
+    /// Latest measured main-transcript prompt, including cache reads and writes.
     #[serde(skip)]
     pub prompt_tokens: Option<u64>,
     /// The context window the transcript records, which only Codex does.
@@ -89,7 +93,15 @@ impl TokenCounts {
 }
 
 impl Usage {
-    fn accumulate(&mut self, at: DateTime<Utc>, counts: &TokenCounts) -> Result<()> {
+    fn accumulate(
+        &mut self,
+        at: DateTime<Utc>,
+        counts: &TokenCounts,
+        reasoning: Option<u64>,
+    ) -> Result<()> {
+        if let Some(value) = reasoning {
+            self.reasoning_tokens = Some(sum(self.reasoning_tokens.into_iter().chain([value]))?);
+        }
         self.input_tokens = sum([self.input_tokens, counts.input_tokens])?;
         self.output_tokens = sum([self.output_tokens, counts.output_tokens])?;
         self.cache_read_tokens = sum([self.cache_read_tokens, counts.cache_read_tokens])?;
@@ -246,10 +258,7 @@ fn parse_acp_usage(body: &str) -> Result<(Option<Usage>, bool)> {
                 }
                 Err(err) => return Err(err.into()),
             };
-        usage.accumulate(at, &counts)?;
-        if let Some(value) = reasoning {
-            usage.reasoning_tokens = Some(sum(usage.reasoning_tokens.into_iter().chain([value]))?);
-        }
+        usage.accumulate(at, &counts, reasoning)?;
     }
     Ok((usage.last_turn_at.map(|_| usage), incomplete))
 }
@@ -282,20 +291,6 @@ fn read_open_transcript(path: &Utf8Path, file: &File) -> Result<String> {
             .map_or(0, |i| i.saturating_add(1)),
     );
     String::from_utf8(bytes).with_context(|| format!("read {path}"))
-}
-
-/// No usage and no turn evidence: the shared resolver reports the session as Unknown, so a
-/// transcript Niles cannot parse reaches the lead instead of failing every reader.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "unparseable session data has no usage and no turn evidence"
-)]
-fn parse_lines<'a, T: Deserialize<'a>>(body: &'a str) -> Option<Vec<T>> {
-    body.split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'))
-        .map(serde_json::from_str)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
 }
 
 /// One small transcript per family, each read by that family's reader.

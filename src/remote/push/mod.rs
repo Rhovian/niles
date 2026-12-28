@@ -3,12 +3,11 @@ use super::feed::{Follower, mobile_text};
 use super::oidc::Principal;
 use super::{ApiError, AppState, Grants, POLL, Session, Source, Verifier, blocking};
 use crate::diagnostics::{self, Cause, Context, Operation};
-use crate::harness::acp;
+use crate::harness::{Execution, acp};
 use crate::projects::{navigation::PushSessions, status::ForegroundSession};
-use crate::telemetry::SessionLink;
 use crate::telemetry::transcript::{TextRole, TranscriptIssue, TranscriptSource};
 use crate::util;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -229,28 +228,30 @@ pub(super) fn poll(
     // Enumeration and reconciliation must both precede the next sender receipt.
     let mut tracker = observer.lock()?;
     let sessions = source()?;
+    let mut leads = Vec::new();
+    for lead in &sessions.leads {
+        if lead.meta.execution.is_some_and(Execution::allows_attention) {
+            let dir = lead
+                .meta
+                .brief
+                .parent()
+                .context("lead brief has no parent")?;
+            leads.push((Destination::from(&Session::from_record(lead)), dir, None));
+        }
+    }
     let mut previous = mem::take(&mut tracker.permissions);
     let mut changes = tracker.changes(&sessions.leads);
     drop(tracker);
 
-    let leads = sessions
-        .leads
-        .iter()
-        .filter_map(|lead| match &lead.meta.session_link {
-            Some(SessionLink::Acp { dir }) => {
-                Some((Destination::from(&Session::from_record(lead)), dir, None))
-            }
-            _ => None,
-        });
     let workers = sessions.workers.iter().map(|w| {
         (
             Destination::worker(&w.project, &w.id, w.generation),
-            &w.dir,
+            w.dir.as_path(),
             Some(w.generation),
         )
     });
     let mut current = HashMap::new();
-    for (session, dir, generation) in leads.chain(workers) {
+    for (session, dir, generation) in leads.into_iter().chain(workers) {
         let seen = previous.entry(session.id.clone()).or_default();
         let requests = acp::permissions(dir, generation);
         diagnostics::observe_result(

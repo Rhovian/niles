@@ -14,7 +14,11 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     ].map(|body|("/v1/models",200,body)));
     env.routes(&format!("claude:kimi: {{via: {url}}}"));
     assert_command_success("spawn", &env.spawn("solo", &["impl", "Task"]));
-    let meta = read_json(state_dir(&env.root).join("worker/impl/meta.json"));
+    let path = state_dir(&env.root).join("worker/impl/meta.json");
+    edit_json(&path, |meta| {
+        meta.as_object_mut().unwrap().remove("execution").unwrap();
+    });
+    let meta = read_json(path);
     write_executable(&env.bin.join("claude"), "#!/bin/sh\nexit 0\n");
     let in_lead = |args: &[&str]| {
         let mut cmd = env.niles(&env.root, args);
@@ -28,6 +32,7 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     // The stub has exited. Model a still-running lead for the pane probes below.
     edit_json(dir.join("session.json"), |meta| {
         meta.as_object_mut().unwrap().remove("ended_at").unwrap();
+        *meta.pointer_mut("/execution/capabilities/cancel").unwrap() = true.into();
     });
     let lead_meta = read_json(dir.join("session.json"));
     let store = env.home.join(".claude/projects/project");
@@ -46,6 +51,10 @@ fn usage_reads_worker_and_live_lead_from_claude_store() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let rows = json.get("sessions").unwrap().as_array().unwrap();
     let [worker, lead] = array(rows);
+    assert!(json_field(worker, "/execution").is_null());
+    assert_eq!(json_field(worker, "/state"), "unknown");
+    assert_eq!(json_field(lead, "/execution/mode"), "native-tui");
+    assert_eq!(json_field(lead, "/execution/capabilities/cancel"), true);
     assert_eq!(json_field(worker, "/usage/estimated_cost_usd"), 20.25);
     assert_eq!(json_field(lead, "/usage/estimated_cost_usd"), 22.25);
     let paths = ["/id", "/skill", "/entry", "/agent", "/usage/input_tokens"];

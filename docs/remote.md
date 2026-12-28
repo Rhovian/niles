@@ -61,6 +61,14 @@ Each host serves `GET /api/telemetry` through the existing relay route. The vers
 `collected_at` and `sessions`; each session has `project`, `id`, `entry`, `family`, nullable `model`,
 `created_at`, nullable `closed_at`, and `buckets` mapping UTC 15-minute bucket starts to token counts.
 Token accounting follows the local TELEMETRY panel, including input, output and cache tokens.
+Claude and Pi report message increments. A stable message or entry ID lets Niles
+replace streaming estimates through the first completed frame and ignore later
+copies for billing. Without an ID, Pi entries count separately. Codex reports
+cumulative totals, so only increases add spend. Cached reads are already included
+in Codex input. ACP records prompt increments separately from context occupancy.
+Missing observations supply no bucket. A measured zero can produce a zero bucket.
+If a later frame omits usage, the context display retains the last measured prompt
+size. That measurement can predate the latest activity.
 The endpoint bounds closed-session reads and exported buckets to the last 30 days, including
 the overlapping start bucket, rather than exporting all-time history. The `created_at` field
 distinguishes incarnations when a worker ID is reused. Historical coverage is limited to

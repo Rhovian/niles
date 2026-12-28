@@ -4,6 +4,7 @@ use super::{
 };
 use super::{registry, rows, snapshot::LiveProject, windows::LEAD_WINDOW};
 use crate::diagnostics::{self, Cause, Context, Operation};
+use crate::harness::Execution;
 use crate::mux::TargetState;
 use crate::skills::SkillName;
 use crate::telemetry::SessionState;
@@ -97,6 +98,7 @@ fn records(
     allows: impl Fn(&str) -> bool,
     mut attention: Option<&mut Vec<WorkerAttention>>,
 ) -> Result<Vec<Record>> {
+    let mut inventories = worker::Inventories::default();
     let mut records = Vec::new();
     for entry in registry::entries()?
         .into_iter()
@@ -126,6 +128,7 @@ fn records(
             cause.map(|_| "session metadata is unreadable or ownership is unavailable");
         let session = entry.name.session()?;
         let scope = live.as_ref().map(|live| (live.server, &session));
+        let mut worker_count = 0usize;
         let mut workers = Vec::new();
         let mut working = false;
         let snapshots = worker::snapshot::metadata_snapshot(&entry.path)?;
@@ -140,9 +143,17 @@ fn records(
                     continue;
                 }
             };
-            let Some(state) = worker::project_window_state(&meta, &entry.path, &snapshot.id, scope)
-            else {
-                continue;
+            // Count scoped records unless absence is confirmed. Foreign and
+            // unreadable metadata cannot establish session membership.
+            let state = match inventories.project_state(&meta, &entry.path, &snapshot.id, scope) {
+                Ok(None) => continue,
+                Ok(Some(state)) => {
+                    worker_count = worker_count.saturating_add(usize::from(!state.is_gone()));
+                    state
+                }
+                Err(error) => TargetState::Unknown {
+                    error: format!("{error:#}"),
+                },
             };
             if matches!(state, TargetState::Unknown { .. }) {
                 workers.push(Worker::Unreadable {
@@ -162,7 +173,7 @@ fn records(
             let activity = if lost {
                 None
             } else {
-                let activity = worker::usage::meta_session(&meta, now);
+                let activity = worker::usage::meta_session(&meta, now, Some(&state));
                 diagnostics::observe_result(
                     Operation::RemoteWorker,
                     Context::session(&entry.path, &snapshot.id),
@@ -175,6 +186,7 @@ fn records(
             };
             working |= activity == Some(SessionState::Working);
             if activity == Some(SessionState::NeedsAttention)
+                && meta.execution.is_some_and(Execution::allows_attention)
                 && let Some(attention) = &mut attention
             {
                 attention.push(WorkerAttention {
@@ -223,10 +235,6 @@ fn records(
                 }
             });
         let waiting = lead_activity.displayed() == SessionState::Waiting;
-        let worker_count = workers
-            .iter()
-            .filter(|worker| matches!(worker, Worker::Readable { lost: false, .. }))
-            .count();
         let session_target = live.as_ref().map(|live| live.candidate.id.clone());
         let foreground = live.and_then(|live| {
             live.lead.map(|meta| ForegroundSession {

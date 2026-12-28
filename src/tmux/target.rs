@@ -1,7 +1,7 @@
-use super::{SessionName, Target, TargetState, Tmux, WindowTarget};
-use anyhow::{Context, Result, bail};
-use camino::Utf8Path;
-use std::fmt;
+use super::{SessionName, Target, TargetState, Tmux, WORKER_LAUNCH_ENV, WindowTarget};
+use crate::mux::{WorkerOwner, WorkerPane};
+use anyhow::{Context, Result, bail, ensure};
+use std::{fmt, str};
 
 impl WindowTarget {
     /// The form to hand tmux after `-t`. See [`exact`].
@@ -62,178 +62,126 @@ pub(super) fn exact(name: &str) -> String {
     format!("={name}")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TaggedWindow {
-    target: WindowTarget,
-    project: Option<String>,
-    worker_id: Option<String>,
+pub(super) struct Row {
+    session: Vec<u8>,
+    window: Vec<u8>,
+    pane: WorkerPane,
+    dead: bool,
+    project: Vec<u8>,
+    worker: Vec<u8>,
+    launch: Vec<u8>,
 }
 
-pub(crate) fn target_state(
-    server: &Tmux,
-    recorded: &WindowTarget,
-    project: &Utf8Path,
-    id: &str,
-) -> TargetState {
-    let recorded_query = recorded_window_state(server, recorded);
-    match recorded_query {
-        RecordedWindowState::Live => TargetState::Live,
-        RecordedWindowState::PaneExited => TargetState::PaneExited,
-        // A missing window in a live session still runs tag-based recovery; a
-        // matching project/id tag is a positive identity match and safe to kill.
-        RecordedWindowState::WindowMissing => recover_missing_target(server, project, id, false),
-        RecordedWindowState::SessionMissing => recover_missing_target(server, project, id, true),
-        RecordedWindowState::Unknown { error } => TargetState::Unknown { error },
-    }
-}
-
-pub(super) fn action_target_state(
-    server: &Tmux,
-    target: &WindowTarget,
-    project: &Utf8Path,
-    id: &str,
-) -> Result<TargetState> {
-    let state = target_state(server, target, project, id);
-    if matches!(state, TargetState::Live | TargetState::PaneExited) {
-        let arg = target.target_arg();
-        let tag = server.display(&arg, "#{@niles-project}\t#{@niles-worker-id}")?;
-        anyhow::ensure!(
-            tag.trim_end().split_once('\t') == Some((project.as_str(), id)),
-            "tmux worker tags do not identify {id} at {target}"
-        );
-    }
-    Ok(state)
-}
-
-fn recorded_window_state(server: &Tmux, recorded: &WindowTarget) -> RecordedWindowState {
-    let output = match server.output(&[
-        "list-windows",
-        "-t",
-        &exact(recorded.session().as_str()),
-        "-F",
-        LIVE_WINDOW_FORMAT,
-    ]) {
-        Ok(output) => output,
-        Err(err) => {
-            return RecordedWindowState::Unknown {
-                error: format!("{err:#}"),
-            };
-        }
-    };
-
-    if output.status.success() {
-        match window_presence(&output.stdout, recorded.window()) {
-            WindowPresence::Live => RecordedWindowState::Live,
-            WindowPresence::PaneExited => RecordedWindowState::PaneExited,
-            WindowPresence::Absent => RecordedWindowState::WindowMissing,
-        }
-    } else {
-        let stderr = super::normalize_stderr(&output.stderr);
-        if is_missing_session_error(&stderr) {
-            RecordedWindowState::SessionMissing
-        } else {
-            RecordedWindowState::Unknown {
-                error: format!(
-                    "tmux list-windows failed for session {}: {stderr}",
-                    recorded.session()
-                ),
-            }
-        }
-    }
-}
-
-fn recover_missing_target(
-    server: &Tmux,
-    project: &Utf8Path,
-    id: &str,
-    session_missing: bool,
-) -> TargetState {
-    let windows = match list_tagged_windows(server) {
-        Ok(windows) => windows,
-        Err(err) => {
-            return TargetState::Unknown {
-                error: format!("{err:#}"),
-            };
-        }
-    };
-
-    let tagged_matches = windows
-        .iter()
-        .filter(|window| {
-            window.project.as_deref() == Some(project.as_str())
-                && window.worker_id.as_deref() == Some(id)
-        })
-        .map(|window| window.target.clone())
-        .collect::<Vec<_>>();
-    match tagged_matches.as_slice() {
-        [actual] => {
-            return TargetState::OrphanRecovered {
-                actual: actual.clone(),
-            };
-        }
-        [] => {}
-        many => {
-            return TargetState::Unknown {
-                error: format!(
-                    "multiple tmux windows carry worker tags: {}",
-                    many.iter()
-                        .map(WindowTarget::render)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            };
-        }
-    }
-
-    if session_missing {
-        TargetState::OrphanGone
-    } else {
-        TargetState::WindowDead
-    }
-}
-
-fn list_tagged_windows(server: &Tmux) -> Result<Vec<TaggedWindow>> {
+// tmux 3.8a tmux.1 FORMATS: list-panes emits raw option values. Escape % before
+// newlines in the project tag so literal %0A stays distinct. Reject shifted rows.
+pub(super) fn inventory(server: &Tmux) -> Result<Vec<Row>> {
     let Some(output) = server.session_output(&[
-        "list-windows",
-        "-a",
-        "-F",
-        "#{session_name}:#{window_name}\t#{@niles-project}\t#{@niles-worker-id}\t#{pane_dead}",
-    ])?
-    else {
-        return Ok(Vec::new());
-    };
-    parse_tagged_windows(&output.stdout)
+        "list-panes", "-a", "-F",
+        "#{session_name}\t#{window_name}\t#{pane_id}\t#{pane_dead}\t#{s|%|%25|;s|\n|%0A|:@niles-project}\t#{@niles-worker-id}\t#{pane_start_command}\t#{window_id}\t#{pane_pid}",
+    ])? else { return Ok(Vec::new()) };
+    let malformed = "malformed tmux worker pane inventory";
+    ensure!(output.stderr.is_empty(), "{malformed}");
+    let body = output.stdout.strip_suffix(b"\n").context(malformed)?;
+    body.split(|b| *b == b'\n').map(Row::parse).collect()
 }
 
-fn parse_tagged_windows(stdout: &[u8]) -> Result<Vec<TaggedWindow>> {
-    let text = String::from_utf8_lossy(stdout);
-    let mut rows = Vec::new();
-    for (line_number, line) in (1..).zip(text.lines()) {
-        if line.is_empty() {
-            continue;
-        }
-        let fields = line.split('\t').collect::<Vec<_>>();
-        let [target, project, worker_id, dead] = fields.as_slice() else {
-            bail!(
-                "malformed tmux tagged window line {}: expected 4 fields, got {}",
-                line_number,
-                fields.len()
-            );
+impl Row {
+    fn parse(line: &[u8]) -> Result<Self> {
+        let malformed = "malformed tmux worker pane row";
+        let fields = line.split(|b| *b == b'\t').collect::<Vec<_>>();
+        let [session, window, id, dead, project, worker, launch, wid, pid] = fields[..] else {
+            bail!("{malformed}");
         };
-        // A window whose pane has exited is kept for its output, but it is not somewhere a
-        // worker can still be recovered to.
-        if is_dead_pane(dead) {
+        fn identity(id: &[u8], prefix: u8) -> bool {
+            matches!(id, [first, digits @ ..] if *first == prefix && !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+        }
+        ensure!(
+            !session.is_empty()
+                && !window.is_empty()
+                && identity(id, b'%')
+                && identity(wid, b'@')
+                && matches!(dead, b"0" | b"1"),
+            "{malformed}"
+        );
+        Ok(Self {
+            session: session.to_vec(),
+            window: window.to_vec(),
+            pane: WorkerPane {
+                id: str::from_utf8(id)?.to_owned(),
+                window_id: str::from_utf8(wid)?.to_owned(),
+                // tmux 3.8a format.c format_cb_pane_pid omits the PID after PTY close.
+                activity_root: if pid.is_empty() {
+                    None
+                } else {
+                    Some(str::from_utf8(pid)?.parse().context(malformed)?)
+                },
+            },
+            dead: dead == b"1",
+            project: project.to_vec(),
+            worker: worker.to_vec(),
+            launch: launch.to_vec(),
+        })
+    }
+
+    fn location(&self) -> Result<WindowTarget> {
+        WindowTarget::new(
+            SessionName::new(str::from_utf8(&self.session)?)?,
+            str::from_utf8(&self.window)?,
+        )
+    }
+}
+
+pub(super) fn resolve_worker(
+    rows: &[Row],
+    recorded: &WindowTarget,
+    owner: WorkerOwner<'_>,
+) -> TargetState {
+    // Respawn preserves options and pane ID but replaces argv (tmux 3.8a spawn.c).
+    let marker = format!("env {WORKER_LAUNCH_ENV}={} ", owner.generation);
+    let project = owner.project.as_str();
+    let project = project.replace('%', "%25").replace('\n', "%0A");
+    let mut found = None;
+    let mut occupied = false;
+    let mut session_exists = false;
+    let mut conflicting = false;
+    let unknown = |reason: &str| TargetState::Unknown {
+        error: format!("{reason} for {}", owner.id),
+    };
+    for row in rows {
+        let here = row.session == recorded.session().as_str().as_bytes();
+        session_exists |= here;
+        occupied |= here && row.window == recorded.window().as_bytes();
+        let tagged = row.project == project.as_bytes() && row.worker == owner.id.as_bytes();
+        let marked = row.launch.starts_with(marker.as_bytes());
+        if !tagged || !marked {
+            conflicting |= tagged || marked;
             continue;
         }
-        rows.push(TaggedWindow {
-            target: WindowTarget::parse_on(&Tmux::AMBIENT, target).with_context(|| {
-                format!("invalid tmux target on tagged window line {}", line_number)
-            })?,
-            project: nonempty(project),
-            worker_id: nonempty(worker_id),
-        });
+        if found.replace(row).is_some() {
+            return unknown("multiple tmux panes carry worker tags");
+        }
     }
-    Ok(rows)
+    if conflicting || (found.is_none() && occupied) {
+        return unknown("unproven tmux worker ownership");
+    }
+    let Some(row) = found else {
+        return if session_exists {
+            TargetState::WindowDead
+        } else {
+            TargetState::OrphanGone
+        };
+    };
+    let Ok(actual) = row.location() else {
+        return unknown("invalid tmux worker location");
+    };
+    let pane = row.pane.clone();
+    if row.dead {
+        TargetState::PaneExited { pane, actual }
+    } else if actual == *recorded {
+        TargetState::Live { pane }
+    } else {
+        TargetState::OrphanRecovered { actual, pane }
+    }
 }
 
 /// `name\tpane_dead`. Worker windows are kept after their agent exits so the pane stays
@@ -276,18 +224,6 @@ pub(super) fn is_missing_session_error(stderr: &str) -> bool {
             && stderr.ends_with("(No such file or directory)"))
 }
 
-fn nonempty(value: &str) -> Option<String> {
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-enum RecordedWindowState {
-    Live,
-    PaneExited,
-    WindowMissing,
-    SessionMissing,
-    Unknown { error: String },
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,22 +258,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parses_tagged_window_rows() {
-        let rows = parse_tagged_windows(
-            b"home:niles-auth\t/Users/j/code/niles\tauth\t0\nother:niles-docs\t\t\t0\n",
-        )
-        .unwrap();
-
-        assert_eq!(rows.len(), 2);
-        let [worker, untagged] = test_support::array(&rows);
-        assert_eq!(worker.target.render(), "home:niles-auth");
-        assert_eq!(worker.project.as_deref(), Some("/Users/j/code/niles"));
-        assert_eq!(worker.worker_id.as_deref(), Some("auth"));
-        assert_eq!(untagged.project, None);
-        assert_eq!(untagged.worker_id, None);
-    }
-
     /// Worker windows outlive their agent, so listed and live are different states.
     #[test]
     fn a_dead_pane_is_present_but_not_live() {
@@ -354,17 +274,5 @@ mod tests {
             window_presence(b"niles-run\t0\n", "run"),
             WindowPresence::Absent
         );
-    }
-
-    /// A kept-but-dead pane is output to read, not a window a worker can be recovered to.
-    #[test]
-    fn dead_panes_are_not_recovery_candidates() {
-        let rows = parse_tagged_windows(
-            b"home:niles-auth\t/repo\tauth\t1\nhome:niles-docs\t/repo\tdocs\t0\n",
-        )
-        .unwrap();
-
-        assert_eq!(rows.len(), 1);
-        assert_eq!(test_support::only(&rows).worker_id.as_deref(), Some("docs"));
     }
 }

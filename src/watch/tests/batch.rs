@@ -24,7 +24,7 @@ fn reports_disarm_and_partial_wait_leaves_the_next_wake_pending() {
     check(&mut memory, &done);
     assert!(!worker_dir(&root, "impl").join("checkin").exists());
     check(&mut memory, &[]);
-    check(&mut pane, &[reported("impl", "closed")]);
+    check(&mut pane, &done);
     let wait = |ack| wait::wait(&root, Duration::ZERO, Duration::ZERO, ack).unwrap();
     let batch = |ack, line: &str| {
         match wait(ack) {

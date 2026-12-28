@@ -1,6 +1,8 @@
 #[cfg(feature = "remote")]
 use crate::diagnostics::{self, Context as DiagnosticContext, Operation};
-use crate::mux::{self, TargetState, WindowTarget};
+#[cfg(feature = "remote")]
+use crate::harness::Execution;
+use crate::mux::{self, TargetState};
 use crate::skills::SkillName;
 use crate::store;
 #[cfg(feature = "remote")]
@@ -20,7 +22,7 @@ mod report;
 mod resolve;
 pub(crate) mod retained;
 #[cfg(feature = "remote")]
-pub(crate) use resolve::project_window_state;
+pub(crate) use resolve::Inventories;
 mod skills;
 pub(crate) mod snapshot;
 mod spawn;
@@ -58,41 +60,34 @@ pub(crate) use worktree::{checkout, create_or_join, git};
 pub(crate) struct StatusWorker {
     pub launch: PublishedWorker,
     pub skill: SkillName,
-    pub window: String,
-    pub recorded_socket: Option<String>,
+    pub target: TargetState,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub usage: Option<Usage>,
     pub state: SessionState,
 }
 
-impl StatusWorker {
-    pub(crate) fn window_in(
-        &self,
-        server: &dyn mux::Backend,
-        session: &mux::SessionName,
-    ) -> Option<WindowTarget> {
-        let Ok(window) = WindowTarget::parse_on(server, &self.window) else {
-            return None;
-        };
-        (window.session() == session
-            && mux::socket_matches(server, self.recorded_socket.as_deref()))
-        .then_some(window)
-    }
-}
-
-pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<StatusWorker>> {
+pub(crate) fn status_workers(
+    workspace: &camino::Utf8Path,
+    server: &dyn mux::Backend,
+    session: &mux::SessionName,
+) -> anyhow::Result<Vec<StatusWorker>> {
+    let lookup = server.worker_lookup();
     let mut workers = Vec::new();
     for worker in snapshot::metadata_snapshot(workspace)? {
-        if worker.meta.is_none() {
+        let Some(meta) = &worker.meta else { continue };
+        let Ok(recorded) = meta.window_on(server) else {
+            continue;
+        };
+        let state = meta.display_state(lookup.as_ref(), &recorded);
+        if state.location(&recorded).session() != session {
             continue;
         }
-        let Some((meta, record)) = usage::current_session(&worker)? else {
+        let Some((meta, record)) = usage::current_session(&worker, &state)? else {
             continue;
         };
         workers.push(StatusWorker {
             skill: meta.skill.clone(),
-            window: meta.window.clone(),
-            recorded_socket: meta.mux_socket.clone(),
+            target: state,
             created_at: meta.created_at,
             usage: record.usage,
             state: record.state,
@@ -106,14 +101,19 @@ pub(crate) fn status_workers(workspace: &camino::Utf8Path) -> anyhow::Result<Vec
     Ok(workers)
 }
 
-/// Live worker directory identities and their recorded windows, without activity or logs.
+/// Label only proven worker panes, without reading activity or logs.
 pub(crate) fn window_labels(workspace: &camino::Utf8Path) -> anyhow::Result<Vec<(String, String)>> {
+    let server = mux::backend();
+    let lookup = server.worker_lookup();
     let mut labels = Vec::new();
     for entry in store::worker_locations(workspace)? {
         if let Some(meta) = meta::read_meta_if_exists(&entry.worker_dir)?
-            && meta.local_window().is_ok()
+            && let Ok(recorded) = meta.window_on(server)
+            && let Ok(owner) = meta.owner()
+            && let Ok(state) = lookup(&recorded, owner)
+            && let Some(pane) = state.pane()
         {
-            labels.push((entry.id, meta.window));
+            labels.push((entry.id, pane.window_id.clone()));
         }
     }
     Ok(labels)
@@ -124,6 +124,25 @@ pub(crate) struct PublishedWorker {
     pub(crate) id: String,
     pub(crate) worker_dir: camino::Utf8PathBuf,
     pub(crate) generation: meta::Generation,
+}
+
+impl PublishedWorker {
+    pub(crate) fn view_target(
+        &self,
+        project: &camino::Utf8Path,
+        session: &mux::SessionName,
+    ) -> anyhow::Result<mux::Target> {
+        let stale = mux::OwnershipError::StaleWorker;
+        let (_, meta) = resolve::live_record(project, &self.id)?.ok_or(stale)?;
+        anyhow::ensure!(meta.generation() == self.generation, stale);
+        meta.require_execution()?;
+        let (state, recorded) = meta.resolve_on(mux::backend())?;
+        anyhow::ensure!(state.location(&recorded).session() == session, stale);
+        state
+            .pane()
+            .map(mux::WorkerPane::target)
+            .ok_or_else(|| stale.into())
+    }
 }
 
 #[cfg(feature = "remote")]
@@ -183,14 +202,14 @@ pub(crate) fn wait_health(
     let Some(meta) = meta::read_meta_if_exists(dir)? else {
         return Ok(None);
     };
-    let window = resolve::window_state(&meta);
+    let window = resolve::Inventories::default().state(&meta);
     if matches!(window, TargetState::LaunchPending { .. }) {
         return Ok(Some(WaitHealth::Unknown));
     }
     if window.is_gone() {
         return Ok(Some(WaitHealth::Gone));
     }
-    let activity = usage::meta_session(&meta, now)?;
+    let activity = usage::meta_session(&meta, now, Some(&window))?;
     // A failed probe must abort the batch before wait can acknowledge any report.
     activity.blocker?;
     Ok(Some(match activity.state {
@@ -203,8 +222,9 @@ pub(crate) fn wait_health(
 
 #[cfg(feature = "remote")]
 pub(crate) struct ChatTarget {
+    pub execution: Option<Execution>,
     pub transcript: TranscriptSource,
-    pub window: Option<(&'static dyn mux::Backend, WindowTarget)>,
+    pub window: Option<(&'static dyn mux::Backend, mux::Target)>,
 }
 
 #[cfg(feature = "remote")]
@@ -241,11 +261,13 @@ pub(crate) fn chat_target(
         );
     }
     let window = match resolved {
-        Ok((server, TargetState::Live, target)) => Some((server, target)),
-        Ok((server, TargetState::OrphanRecovered { actual }, _)) => Some((server, actual)),
+        Ok((server, TargetState::Live { pane } | TargetState::OrphanRecovered { pane, .. }, _)) => {
+            Some((server, pane.target()))
+        }
         Ok(_) | Err(_) => None,
     };
     Ok(Some(ChatTarget {
+        execution: meta.execution,
         transcript: TranscriptSource {
             opening: Opening::Worker(meta.launch_id(), worker.worker_dir.clone()),
             workspace: meta.agent_dir().to_owned(),

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Usage, event::Family, session};
 
 pub(crate) const CLAUDE_MAIN: &str = concat!(
     r#"{"type":"assistant","timestamp":"2026-10-01T09:05:00Z","message":{"id":"a","stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}}"#,
@@ -28,17 +28,16 @@ pub(crate) const PI: &str = concat!(
 );
 
 pub(crate) fn claude() -> Usage {
-    claude::claude_session(CLAUDE_MAIN, &[CLAUDE_SUBAGENT.to_owned()])
+    session(Family::Claude, CLAUDE_MAIN, &[CLAUDE_SUBAGENT.to_owned()])
         .unwrap()
         .usage
         .unwrap()
 }
 
 pub(crate) fn codex() -> Usage {
-    let lines = parse_lines(CODEX).unwrap();
-    codex::codex_usage(&lines).unwrap().unwrap()
+    session(Family::Codex, CODEX, &[]).unwrap().usage.unwrap()
 }
 
 pub(crate) fn pi() -> Usage {
-    pi::pi_session(PI).unwrap().usage.unwrap()
+    session(Family::Pi, PI, &[]).unwrap().usage.unwrap()
 }

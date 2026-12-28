@@ -48,6 +48,12 @@ pub(crate) struct Entry {
     identity: LinkIdentity,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum View {
+    Lead,
+    Worker(worker::PublishedWorker),
+}
+
 impl Entry {
     #[cfg(test)]
     pub(super) fn fixture(name: &str, path: Utf8PathBuf) -> Self {
@@ -103,21 +109,19 @@ impl Entry {
             .map(|owner| owner.server))
     }
 
-    pub(super) fn local_target(
-        &self,
-        window: &str,
-        selection: Option<&str>,
-    ) -> Result<mux::Target> {
+    pub(super) fn local_target(&self, view: &View, selection: Option<&str>) -> Result<mux::Target> {
         let server = self
             .resolve(selection)?
             .context("project session is unavailable")?;
-        let target = self.window_on_local(server.server, window)?;
-        match server.live {
-            Some(live) if window == super::windows::LEAD_WINDOW => {
-                mux::Target::pane_on(server.server, &live.pane.id)
-            }
-            _ => Ok(mux::Target::window(&target)),
+        anyhow::ensure!(
+            same_server(server.server, mux::backend()),
+            "project session is on another multiplexer or socket"
+        );
+        if let View::Worker(worker) = view {
+            return worker.view_target(&self.path, &self.name.session()?);
         }
+        let live = server.live.context(mux::OwnershipError::Unavailable)?;
+        mux::Target::pane_on(server.server, &live.pane.id)
     }
 
     pub(super) fn window_on_local(

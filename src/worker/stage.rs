@@ -1,14 +1,14 @@
 use super::agent_status::StatusTarget;
 use crate::commands::Output;
 use crate::skills::SkillName;
-use crate::store;
-use crate::util::append_line;
 use crate::wake::{self, WakeKind};
 use crate::workspace_manifest::Rounds;
+use crate::{store, util};
 use anyhow::{Context, Result, ensure};
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
+use std::io::Read;
 
 struct LockedState {
     _lock: File,
@@ -46,12 +46,13 @@ fn locked_state(target: &StatusTarget) -> Result<LockedState> {
         .with_context(|| format!("failed to lock {path}"))?;
     let _launch = target.lock()?;
     let log = wake::status_log_path(dir);
-    let bytes = fs::read(&log).with_context(|| format!("failed to read {log}"))?;
-    let boundary = wake::complete_lines(&bytes)
-        .filter(|(_, line)| {
-            *line == wake::FOLLOWUP_STARTED || WakeKind::parse_line(line) == Some(WakeKind::Done)
+    let mut bytes = Vec::new();
+    util::open_regular_file(&log)?.read_to_end(&mut bytes)?;
+    let boundary = wake::records(&bytes)
+        .filter(|record| {
+            record.line == wake::FOLLOWUP_STARTED || record.kind == Some(WakeKind::Done)
         })
-        .map(|(end, _)| end)
+        .map(|record| record.end)
         .last();
     #[expect(
         clippy::disallowed_methods,
@@ -116,13 +117,10 @@ pub(super) fn done(target: &StatusTarget, detail: &str) -> Result<()> {
         }
     }
     let _launch = target.lock()?;
-    append_line(
-        &wake::status_log_path(dir),
-        &wake::line(
-            WakeKind::Done,
-            &format!("{detail}{annotation}; report: {report}"),
-        ),
-    )
+    wake::Writer::open(&wake::status_log_path(dir))?.append(&wake::line(
+        WakeKind::Done,
+        &format!("{detail}{annotation}; report: {report}"),
+    ))
 }
 
 #[expect(
@@ -168,13 +166,10 @@ pub(super) fn stage(target: &StatusTarget, detail: &str, output: &mut Output<'_>
     let launch = target.lock()?;
     state.rounds.push(round);
     store::write_json(&dir.join("gates.json"), &state.rounds)?;
-    append_line(
-        &wake::status_log_path(dir),
-        &wake::line(
-            WakeKind::Stage,
-            &format!("{detail}; gates: {outcome}; report: {report}"),
-        ),
-    )?;
+    wake::Writer::open(&wake::status_log_path(dir))?.append(&wake::line(
+        WakeKind::Stage,
+        &format!("{detail}; gates: {outcome}; report: {report}"),
+    ))?;
     drop(launch);
     for skill in skills {
         writeln!(output.out, "on_stage_skill: {skill}\n{}", skill.body)?;

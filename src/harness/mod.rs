@@ -10,7 +10,7 @@ mod conformance;
 pub(crate) use conformance::acp::permission_peer;
 mod launch;
 pub(crate) mod native;
-pub(crate) use launch::{Launch, LaunchArgs};
+pub(crate) use launch::{Execution, Launch, LaunchArgs, Mode};
 #[cfg(test)]
 mod tests;
 
@@ -68,10 +68,20 @@ pub(crate) struct Turn {
 
 /// Declared by the adapter instance, never deduced from an agent family.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Capabilities {
+pub(crate) struct Capabilities<R = bool> {
     pub(crate) cancel: bool,
-    pub(crate) resume: bool,
+    pub(crate) resume: R,
     pub(crate) attention: bool,
+}
+
+impl<R> Capabilities<R> {
+    fn acp(resume: R) -> Self {
+        Self {
+            cancel: true,
+            attention: true,
+            resume,
+        }
+    }
 }
 
 pub(crate) mod operations;

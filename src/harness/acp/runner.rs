@@ -1,7 +1,7 @@
 use super::{Billing, Config, Control, DecisionResult, SessionDir, view::View};
 use crate::agents::gateway;
 use crate::harness::operations::{InputDisposition, PermissionAnswer};
-use crate::harness::{Capabilities, SessionId, StopReason, TurnState};
+use crate::harness::{Capabilities, Execution, SessionId, StopReason, TurnState};
 use crate::worker::{agent_status, meta::Generation};
 use crate::{agents, store, util, watch};
 use agent_client_protocol as sdk;
@@ -51,11 +51,13 @@ pub(crate) async fn run(
             "ACP worker generation changed"
         );
     }
-    let launch = session.lock()?;
+    let launch = session
+        .generation
+        .map(|_| watch::Checkin::lock(dir))
+        .transpose()?;
+    let (mut config, execution) = Config::open(&session)?;
     let lock = store::open_lock_file(&dir.join("acp.lock"))?;
     lock.try_lock().context("ACP runner is already active")?;
-    let mut config: Config = store::read_optional_json(&dir.join("acp.json"))?
-        .context("missing ACP launch configuration")?;
     drop(launch);
     let mut profile = agents::profile_for(&config.family)
         .and_then(|profile| profile.acp)
@@ -134,6 +136,7 @@ pub(crate) async fn run(
     let run = async move |connection: ConnectionTo<sdk::Agent>| {
         let mut runner = Runner {
             view: View::open(session, profile)?,
+            execution,
             connection,
             events: incoming,
             authenticated: !matches!(profile.auth, agents::AuthSource::Notification(_)),
@@ -172,6 +175,7 @@ pub(crate) async fn run(
     result.map_err(Into::into)
 }
 struct Runner {
+    execution: Execution,
     view: View,
     connection: ConnectionTo<sdk::Agent>,
     events: mpsc::UnboundedReceiver<Event>,
@@ -246,11 +250,9 @@ impl Runner {
             "adapter did not negotiate ACP v1"
         );
         self.profile.verify_initialize(&init)?;
-        self.view.state.capabilities = Capabilities {
-            cancel: true,
-            attention: true,
-            resume: init.agent_capabilities.load_session,
-        };
+        self.view.state.capabilities = Capabilities::acp(
+            self.execution.allows_resume() && init.agent_capabilities.load_session,
+        );
         timeout(Duration::from_secs(20), async {
             while !self.authenticated {
                 let event = self.events.recv().await.context("ACP events closed")?;

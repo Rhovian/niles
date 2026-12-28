@@ -105,15 +105,19 @@ fi"#,
     for id in ["research", "review"] {
         let generation = uuid::Uuid::new_v4();
         set_json_field(&mut launches, id, json!(generation));
-        desk.add_worker("custom", id, &custom);
         let dir = common::state_dir_at(&env.home, &custom)
             .join("worker")
             .join(id);
-        fs::create_dir_all(&dir).unwrap();
+        let ticket = dir
+            .join("launching")
+            .join(format!("{generation}.{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&ticket).unwrap();
+        atomic_write(dir.join("status.log"), "").unwrap();
+        desk.add_worker("custom", id, &custom, Some(ticket));
         atomic_write(
             dir.join("meta.json"),
             json!({
-                "generation": generation, "phase": "active", "id": id, "project": custom, "agent": "codex", "skill": "worker", "created_at": now,
+                "execution": launch::native(), "generation": generation, "phase": "active", "id": id, "project": custom, "agent": "codex", "skill": "worker", "created_at": now,
                 "window": format!("herdr://{}/custom:niles-{id}", fingerprint(&desk_socket)),
                 "brief": dir.join("brief.md"), "launch": dir.join("launch.sh"),
             })

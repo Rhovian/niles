@@ -1,5 +1,6 @@
 use super::cadence::{Cadence, Delay, Recheck};
 use super::checkin::Checkin;
+use super::sink::VisiblePane;
 use super::trust::claude_prompt;
 use super::{Delivery, Scope, Sink, WatchMemory, apply, arm_checkin, quiet, read_checkins};
 use crate::mux::{SessionName, Target, backend};
@@ -91,8 +92,8 @@ impl Sink for RecordingSink {
         Ok(Delivery::Sent(text))
     }
 
-    fn capture_visible(&mut self, target: &Target) -> Result<String> {
-        self.captures.push(target.to_string());
+    fn capture_visible(&mut self, worker: &WorkerSnapshot) -> Result<VisiblePane> {
+        self.captures.push(worker.metadata()?.window.clone());
         if self.capture_failure {
             bail!("stub worker pane vanished");
         }
@@ -105,7 +106,10 @@ impl Sink for RecordingSink {
             fs::remove_file(path)?;
             atomic_write(path, "")?;
         }
-        Ok(self.screen.clone())
+        Ok(VisiblePane {
+            id: format!("moved-{}", worker.id),
+            screen: self.screen.clone(),
+        })
     }
 
     fn note(&mut self, line: &str) {
@@ -211,17 +215,17 @@ fn workspace_trust_follows_the_worker_and_checkin_lifecycle() {
     during_close(&armed_dir, || {
         tick(&root, now, &mut memory, &mut sink, &running()).unwrap();
     });
-    let blocked = |id| {
+    let attention = |id| {
         format!(
-            "blocked: workspace trust confirmation needs operator action in worker pane \
-             {SESSION}:niles-{id}\n"
+            "attention: workspace trust confirmation needs operator action in worker pane \
+             moved-{id}\n"
         )
     };
     assert!(sink.sent.is_empty());
     assert_eq!(sink.captures.len(), 2);
     for (id, expected) in [
-        ("armed", blocked("armed")),
-        ("plain", blocked("plain")),
+        ("armed", attention("armed")),
+        ("plain", attention("plain")),
         ("expired", String::new()),
         ("reporting", WINDOW.to_owned()),
     ] {
@@ -229,15 +233,13 @@ fn workspace_trust_follows_the_worker_and_checkin_lifecycle() {
     }
     assert!(!armed_dir.join("status.cursor").exists());
     assert!(!worker_dir(&root, "plain").join("checkin").exists());
-    let mut preserved = armed;
-    preserved.armed_len = blocked("armed").len() as u64;
-    assert_eq!(Checkin::read(&armed_dir).unwrap(), Some(preserved));
+    assert_eq!(Checkin::read(&armed_dir).unwrap(), Some(armed));
 
     sink = RecordingSink::default();
     tick(&root, at(1_001), &mut memory, &mut sink, &running()).unwrap();
     assert_eq!(
         sink.sent,
-        ["niles: armed reported (blocked), plain reported (blocked) — check workers"]
+        ["niles: armed reported (attention), plain reported (attention) — check workers"]
     );
     assert!(sink.captures.is_empty());
 

@@ -1,4 +1,4 @@
-use super::super::{Blocker, ResolvedSession, claude, codex, fixtures, pi};
+use super::super::{Blocker, ResolvedSession, codex, event::Origin, fixtures, session};
 use super::*;
 use crate::test_support::{self, array, only};
 use crate::{store::atomic_write, watch::Checkin};
@@ -13,10 +13,16 @@ fn lines(values: &[Value]) -> String {
     values.iter().map(|value| format!("{value}\n")).collect()
 }
 
+fn events(family: Family, body: &str) -> Vec<(usize, super::super::event::Event)> {
+    decode::records(family, body)
+        .collect::<Result<_>>()
+        .unwrap()
+}
+
 fn text(family: Family, values: &[Value]) -> Vec<TextTurn> {
     values
         .iter()
-        .flat_map(|value| file_turns(family, value.clone(), None).unwrap())
+        .flat_map(|value| file_turns(family, value.clone()).unwrap())
         .collect()
 }
 
@@ -40,15 +46,21 @@ fn all_families_emit_one_visible_block_per_item() {
         "message":{"role":"assistant","content":[{"type":"text","text":"Testing"},
             {"type":"toolCall","name":"Bash","arguments":{"command":"cargo test"}}]}})],
     );
-    let codex = text(
-        Family::Codex,
-        &[
-            json!({"type":"response_item","timestamp":"2026-10-20T00:00:01Z","payload":{
-            "type":"message","role":"assistant","content":[{"type":"output_text","text":"Testing"}]}}),
-            json!({"type":"response_item","timestamp":"2026-10-20T00:00:01Z","payload":{
-            "type":"function_call","name":"Bash","arguments":"{\"command\":\"cargo test\"}"}}),
-        ],
-    );
+    let items = [
+        json!({"type":"response_item","timestamp":"2026-10-20T00:00:01Z","payload":{
+            "type":"message","id":"msg","role":"assistant","content":[{"type":"output_text","text":"Testing"}]}}),
+        json!({"type":"response_item","timestamp":"2026-10-20T00:00:01Z","payload":{
+            "type":"function_call","call_id":"call","name":"Bash","arguments":"{\"command\":\"cargo test\"}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call","output":"Process exited with code 0\nOutput:"}}),
+    ];
+    let records = events(Family::Codex, &lines(&items));
+    let [(_, msg), (_, call), (line, result)] = array(&records);
+    assert_eq!(msg.refs.message.as_deref(), Some("msg"));
+    assert_eq!(only(&call.blocks).origin, Origin::Call(Some("call".into())));
+    let outcome = &only(&result.blocks).origin;
+    assert_eq!(*outcome, Origin::Result(Some("call".into())));
+    assert_eq!(*line, 3);
+    let codex = text(Family::Codex, &items);
     let [_, tool] = array(&claude);
     assert_eq!(claude, pi);
     assert_eq!(claude, codex);
@@ -56,27 +68,6 @@ fn all_families_emit_one_visible_block_per_item() {
         serde_json::to_value(tool).unwrap(),
         json!({"role":"assistant",
         "timestamp":"2026-10-20T00:00:01Z","content":{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}})
-    );
-}
-
-#[test]
-fn codex_omits_developer_system_reasoning_and_event_mirrors() {
-    let mut values = Vec::new();
-    for role in ["developer", "system", "user", "assistant"] {
-        values.push(
-            json!({"type":"response_item","payload":{"type":"message","role":role,
-            "content":[{"type":"input_text","text":role}]}}),
-        );
-    }
-    values.extend([
-        json!({"type":"response_item","payload":{"type":"reasoning","text":"private"}}),
-        json!({"type":"event_msg","payload":{"type":"user_message","message":"user"}}),
-    ]);
-    let turns = text(Family::Codex, &values);
-    assert_eq!(turns.len(), 2);
-    assert_eq!(
-        turns.iter().map(|turn| turn.role).collect::<Vec<_>>(),
-        [TextRole::User, TextRole::Assistant]
     );
 }
 
@@ -89,10 +80,9 @@ fn unknown_shapes_preserve_status_and_known_text() {
         {"type":"tool_use","name":"Bash"}, {"unknown":true}]),
     ] {
         let user = json!({"type":"user","message":{"content":content}});
-        assert!(
-            claude::claude_session(&lines(&[assistant(json!([])), user.clone()]), &[]).is_some()
-        );
-        let turns = file_turns(Family::Claude, user, None).unwrap();
+        let body = lines(&[assistant(json!([])), user.clone()]);
+        session(Family::Claude, &body, &[]).unwrap();
+        let turns = file_turns(Family::Claude, user).unwrap();
         if content.is_array() {
             let [_, tool] = array(&turns);
             assert_eq!(
@@ -107,8 +97,8 @@ fn unknown_shapes_preserve_status_and_known_text() {
         }
         let message = json!({"type":"message","timestamp":"2026-10-20T00:00:00Z",
             "message":{"role":"user","content":content}});
-        assert!(pi::pi_session(&lines(slice::from_ref(&message))).is_some());
-        assert!(file_turns(Family::Pi, message, None).is_ok());
+        session(Family::Pi, &lines(slice::from_ref(&message)), &[]).unwrap();
+        assert!(file_turns(Family::Pi, message).is_ok());
     }
 }
 
@@ -121,46 +111,49 @@ fn interrupted_user_text_is_preserved_and_repeated_blocks_are_not_deduplicated()
     let [first, _, _, fourth, interrupted] = array(&turns);
     assert_eq!(first, fourth);
     assert_eq!(interrupted.role, TextRole::Injected);
-    assert_eq!(
-        interrupted.content,
-        TextBlock::Text {
-            text: "[Request interrupted by user]".into()
-        }
+    assert!(
+        matches!(&interrupted.content, TextBlock::Text { text } if text == "[Request interrupted by user]")
     );
+    let context = "<system-reminder>hook output</system-reminder>";
+    let marker = |family, line| {
+        let event = decode::record(family, line, None).unwrap();
+        assert_eq!(only(&event.blocks).origin, Origin::TextMarker);
+        assert_eq!(event.turns().next().unwrap().role, TextRole::Injected);
+    };
     for text in [
-        "niles: w1 reported (done) — check workers",
-        "niles: no report from w1 — check workers",
-        "<environment_context>cwd</environment_context>",
+        context,
+        "<task-notification>done</task-notification>",
         "<command-name>/clear</command-name>",
         "<local-command-stdout>output</local-command-stdout>",
         "<local-command-caveat>generated</local-command-caveat>",
-        "<system-reminder>hook output</system-reminder>",
     ] {
-        for (family, line) in [
-            (
-                Family::Claude,
-                json!({"type":"user","message":{"content":text}}),
-            ),
-            (
-                Family::Codex,
-                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}),
-            ),
-            (
-                Family::Pi,
-                json!({"type":"message","message":{"role":"user","content":text}}),
-            ),
-        ] {
-            assert_eq!(
-                only(&file_turns(family, line, None).unwrap()).role,
-                TextRole::Injected
-            );
-        }
+        marker(
+            Family::Claude,
+            json!({"type":"user","message":{"content":text}}),
+        );
     }
-    let hook = json!({"type":"user","isMeta":true,"message":{"content":"hook output"}});
-    assert_eq!(
-        only(&file_turns(Family::Claude, hook, None).unwrap()).role,
-        TextRole::Injected
+    marker(
+        Family::Codex,
+        json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}),
     );
+    marker(
+        Family::Pi,
+        json!({"type":"message","message":{"role":"user","content":"niles: w1 reported (done) — check workers"}}),
+    );
+    marker(
+        Family::Acp,
+        json!({"role":"user","content":{"type":"text","text":"niles: no report from w1 — check workers"}}),
+    );
+    let hook = json!({"type":"user","isMeta":true,"uuid":"row","parentUuid":"root","message":{"id":"m","content":context}});
+    let event = decode::record(Family::Claude, hook, None).unwrap();
+    assert_eq!(
+        only(&event.blocks).origin,
+        Origin::Recorded(TextRole::Injected)
+    );
+    assert_eq!(event.refs.record.as_deref(), Some("row"));
+    assert_eq!(event.refs.parent.as_deref(), Some("root"));
+    assert_eq!(event.refs.message.as_deref(), Some("m"));
 }
 
 #[test]
@@ -282,6 +275,9 @@ fn opening_readers_require_unique_provider_identity() {
     fs::remove_dir_all(duplicate).unwrap();
     let main = project.join("session.jsonl");
     let body = fs::read_to_string(&main).unwrap();
+    let (_, done) = events(Family::Claude, &body).into_iter().nth(10).unwrap();
+    assert_eq!(done.refs.task.as_deref(), Some("job"));
+    assert_eq!(done.background.unwrap().call, "a");
     atomic_write(&main, body.replacen('{', r#"{"sessionId":"foreign","#, 1)).unwrap();
     test_support::assert_err_contains(claude().map(drop), "source transcript changed");
     atomic_write(&main, body).unwrap();
@@ -324,11 +320,14 @@ fn codex_compressed_rollouts_share_telemetry_and_transcript_selection() {
         json!({"type":"response_item","payload":{"type":"function_call","call_id":"4","name":"write_stdin","arguments":{"session_id":42}}}),
         json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"3","output":"Process running with session ID 42\nOutput:\n"}}),
         json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"5","output":"Process exited with code 0\nOutput:\n"}}),
-        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"4","output":"Process exited with code 2\nOutput:\nprivate"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"4","turn_id":"turn","output":"Process exited with code 2\nOutput:\nprivate"}}),
         json!({"type":"event_msg","timestamp":"2026-10-20T00:00:00Z","payload":{"type":"task_complete"}}),
         json!({"type":"event_msg","timestamp":"2026-10-20T00:00:00Z","payload":{"type":"token_count",
             "info":{"total_token_usage":{"input_tokens":1,"output_tokens":2,"cached_input_tokens":0,"reasoning_output_tokens":0}}}}),
     ]);
+    let (_, result) = events(Family::Codex, &body).into_iter().nth(12).unwrap();
+    assert_eq!(result.refs.turn.as_deref(), Some("turn"));
+    assert_eq!(result.refs.polled_call.as_deref(), Some("1"));
     let (head, tail) = body.as_bytes().split_at(20);
     let encode = |bytes: &[u8]| stream::encode_all(bytes, 0).unwrap();
     let mut frames = encode(head);

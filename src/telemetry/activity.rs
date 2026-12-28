@@ -1,5 +1,6 @@
 use super::transcript::TranscriptIssue;
 use super::{SessionFailure, SessionLink, SessionState, StopReason, Turn, TurnState, Usage};
+use crate::harness::Mode;
 #[cfg(test)]
 use crate::store::atomic_write;
 use crate::watch::{self, Delay};
@@ -60,8 +61,13 @@ pub(crate) fn initial_deadline(
         .context("initial deadline overflow")
 }
 
+pub(crate) struct Observation<'a> {
+    pub(crate) mode: Option<Mode>,
+    pub(crate) link: Option<&'a SessionLink>,
+}
+
 pub(crate) fn resolve_session(
-    link: Option<&SessionLink>,
+    Observation { mode, link }: Observation<'_>,
     workspace: &Utf8Path,
     needle: &super::transcript::Opening,
     created_at: DateTime<Utc>,
@@ -69,6 +75,17 @@ pub(crate) fn resolve_session(
     now: DateTime<Utc>,
     process_activity: impl FnOnce(Option<DateTime<Utc>>) -> Result<Option<bool>>,
 ) -> Result<ResolvedSession> {
+    let acp;
+    let link = match mode {
+        Some(Mode::Headless) => {
+            acp = SessionLink::Acp {
+                dir: needle.dir().to_owned(),
+            };
+            Some(&acp)
+        }
+        Some(Mode::NativeTui) => link.filter(|link| !matches!(link, SessionLink::Acp { .. })),
+        None => link,
+    };
     let record = match link
         .map(|link| {
             super::with_transcript(link, workspace, needle, created_at, |reader| {
@@ -89,15 +106,12 @@ pub(crate) fn resolve_session(
         Some(TurnState::Idle(StopReason::Error(failure))) => {
             (Waiting, Some(Blocker::Refused(failure)))
         }
-        Some(TurnState::Running) if matches!(link, Some(SessionLink::Acp { .. })) => {
-            (Working, None)
-        }
+        Some(TurnState::Running) if mode == Some(Mode::Headless) => (Working, None),
         Some(TurnState::RequiresAction) => (SessionState::NeedsAttention, None),
-        Some(TurnState::Idle(_))
-            if started_at.is_none() || matches!(link, Some(SessionLink::Acp { .. })) =>
-        {
+        Some(TurnState::Idle(_)) if started_at.is_none() || mode == Some(Mode::Headless) => {
             (Waiting, None)
         }
+        Some(TurnState::Running | TurnState::Idle(_)) if mode.is_none() => (Unknown, None),
         Some(state @ (TurnState::Running | TurnState::Idle(_))) => (
             match process_activity(if matches!(state, TurnState::Idle(_)) {
                 started_at
@@ -135,9 +149,12 @@ mod tests {
             session_dir: dir.clone(),
         };
         let path = dir.join("session.jsonl");
-        let resolve = |now, alive| {
+        let observe = |mode, link, now, alive| {
             let session = resolve_session(
-                Some(&link),
+                Observation {
+                    mode,
+                    link: Some(link),
+                },
                 &dir,
                 &Opening::Lead(dir.clone()),
                 at(1000),
@@ -151,6 +168,7 @@ mod tests {
             .unwrap();
             (session.state, session.blocker.unwrap())
         };
+        let resolve = |now, alive| observe(Some(Mode::NativeTui), &link, now, alive);
         assert_eq!(resolve(1299, Some(true)), (Starting, None));
         assert_eq!(
             resolve(1300, Some(true)),
@@ -171,6 +189,7 @@ mod tests {
         assert_eq!(resolve(100000, Some(true)), (Working, None));
         assert_eq!(resolve(100000, Some(false)), (Waiting, None));
         assert_eq!(resolve(100000, None), (Unknown, None));
+        assert_eq!(observe(None, &link, 100000, Some(true)), (Unknown, None));
         atomic_write(&path, concat!(r#"{"type":"message","timestamp":"1970-01-01T00:16:40Z","message":{"role":"user"}}"#, "\n",
             r#"{"type":"message","timestamp":"1970-01-01T00:17:00Z","message":{"role":"assistant","stopReason":"stop"}}"#, "\n")).unwrap();
         for (pending, expected) in [
@@ -179,7 +198,10 @@ mod tests {
             (None, Unknown),
         ] {
             let session = resolve_session(
-                Some(&link),
+                Observation {
+                    mode: Some(Mode::NativeTui),
+                    link: Some(&link),
+                },
                 &dir,
                 &Opening::Lead(dir.clone()),
                 at(1000),
@@ -194,6 +216,17 @@ mod tests {
             assert_eq!(session.state, expected);
             assert!(session.blocker.unwrap().is_none());
         }
+        let stale = SessionLink::Acp { dir: dir.clone() };
+        atomic_write(dir.join("acp-state.json"), r#"{"session":"one","assignment_submitted":true,"capabilities":{"cancel":true,"resume":true,"attention":true},"turn":{"state":{"Idle":"EndTurn"}}}"#).unwrap();
+        atomic_write(dir.join("transcript.jsonl"), concat!(r#"{"role":"user","binding":{"session":"one","generation":null},"content":{"type":"text","text":"go"}}"#, "\n")).unwrap();
+        assert_eq!(
+            observe(Some(Mode::Headless), &link, 2000, Some(true)),
+            (Waiting, None)
+        );
+        assert_eq!(
+            observe(Some(Mode::NativeTui), &stale, 2000, Some(true)),
+            (Unknown, Some(Blocker::NoRecord))
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

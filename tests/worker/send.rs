@@ -12,17 +12,7 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
         .output()
         .unwrap();
     assert_command_success("spawn", &spawn);
-    for (args, capability) in [
-        (&["cancel", "auth-fix"][..], "cancel"),
-        (&["resume", "auth-fix"][..], "resume"),
-        (&["approve", "auth-fix", "100", "yes"][..], "attention"),
-    ] {
-        assert_failure_contains(
-            capability,
-            &env.run(args),
-            &format!("harness does not support {capability}"),
-        );
-    }
+    assert_no_controls(&env, "auth-fix");
     let spawn_stdout = stdout_of(&spawn);
     assert!(spawn_stdout.contains("spawned: auth-fix"));
     assert!(spawn_stdout.contains("window: niles-auth-fix"));
@@ -38,7 +28,7 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
     assert!(meta.contains("\"task_label\": \"auth\""));
     assert!(meta.contains("\"created_at\":"));
     assert!(meta.contains("\"window\": \"niles-test-session:niles-auth-fix\""));
-    let target = "=niles-test-session:=niles-auth-fix";
+    let target = "%1";
     let project = env.root.display();
 
     let brief = fs::read_to_string(state_dir(&env.root).join("worker/auth-fix/brief.md")).unwrap();
@@ -76,6 +66,8 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
 
     let peek = env
         .niles(&env.root, &["peek", "auth-fix", "--lines", "7"])
+        .env("TMUX_WINDOWS", "niles-auth-fix\t0")
+        .env("TMUX_PROJECT_TAG", format!("{project}\tauth-fix"))
         .env("TMUX_PANE_FILE", &pane_file)
         .output()
         .unwrap();
@@ -141,12 +133,12 @@ fn auth_spawn_peek_and_send_use_tmux_worker_metadata() {
     assert!(log.contains(": -n niles-auth-fix"));
     assert!(
         log.contains(&format!(
-            "set-option -w -t {target} @niles-project {project}"
+            "set-option -p -t {target} @niles-project {project}"
         )),
         "{log}"
     );
     assert!(log.contains(&format!(
-        "set-option -w -t {target} @niles-worker-id auth-fix"
+        "set-option -p -t {target} @niles-worker-id auth-fix"
     )));
     assert!(log.contains(&format!("capture-pane -p -t {target} -S -7")));
     assert!(log.contains(&format!(
@@ -190,9 +182,7 @@ fn send_accepts_stdin_and_literal_flag_text() {
     );
     for message in ["  stdin first\nstdin second\n", "--wait"] {
         assert!(
-            log.contains(&format!(
-                "send-keys -t =niles-test-session:=niles-worker -l \x1b[200~{message}"
-            )),
+            log.contains(&format!("send-keys -t %1 -l \x1b[200~{message}")),
             "message {message:?} was not delivered verbatim:\n{log}"
         );
     }

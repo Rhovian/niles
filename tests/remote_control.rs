@@ -23,7 +23,7 @@ const TMUX: &str = r#"#!/bin/sh
 [ "$1" != -u ] || shift
 printf '%s\n' "$*" >> "$TMUX_LOG"
 case "$1" in
-kill-window)
+kill-pane)
   if [ -f "$TMUX_LOG.late" ]; then mv "$TMUX_LOG.late" "$(cat "$TMUX_LOG.path")"; fi ;;
 has-session)
   if [ -f "$TMUX_LOG.vanish" ]; then
@@ -47,9 +47,10 @@ case "$*" in
     if [ -f "$TMUX_LOG.lead-absent" ]; then printf 'w\t0\n';
     elif [ -f "$TMUX_LOG.lead-exited" ]; then printf 'niles\t1\nw\t0\n';
     else printf 'niles\t0\nw\t0\n'; fi ;;
-  *) printf '0\tniles\n1\tw\n' ;;
+  *) printf '0\t@0\tniles\n1\t@1\tw\n' ;;
   esac ;;
 list-panes)
+  if [ "$2" = -a ]; then TMUX_WINDOWS="$(printf 'w\t0')" exec python3 "$TEST_PANES"; fi
   if [ -f "$TMUX_LOG.panes" ]; then cat "$TMUX_LOG.panes"
   elif [ ! -f "$TMUX_LOG.lead-absent" ] && [ ! -f "$TMUX_LOG.lead-exited" ]; then
     printf 'niles\t%%0\t0\t0\t1\t2\t@0\tniles start\n'
@@ -290,23 +291,32 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
 
     let server = Server::new(&env);
     let path = lost.join("meta.json");
+    let legacy = fs::read(&path).unwrap();
+    let lost_id = launch::publish(&lost);
     let original = fs::read(&path).unwrap();
-    for record in [original.as_slice(), b"{"] {
-        atomic_write(&path, record).unwrap();
-        let blocked = server.status(
+    let mut incomplete = read_json(&path);
+    *incomplete.get_mut("execution").unwrap() = serde_json::Value::Null;
+    let stop = |workers: serde_json::Value| {
+        server.status(
             "DELETE",
             "/api/projects/api/session",
-            &json!({"live":live_id}).to_string(),
+            &workers.to_string(),
             409,
-        );
+        )
+    };
+    for record in [legacy.as_slice(), b"{", incomplete.to_string().as_bytes()] {
+        atomic_write(&path, record).unwrap();
+        let blocked = stop(json!({"live":live_id,"lost":lost_id}));
         assert!(blocked.contains("Worker unavailable"), "{blocked}");
         assert!(live.join("meta.json").exists());
     }
     atomic_write(&path, original).unwrap();
-    let lost_id = launch::publish(&lost);
     let foreign = write_worker(&env.root, "foreign", "herdr://other/api:w", None, b"");
     let foreign_id = launch::publish(&foreign);
+    let scans = || env.tmux_log().matches("list-panes -a").count();
+    let before = scans();
     let response = server.status("GET", "/api/projects", "", 200);
+    assert_eq!(scans().checked_sub(before), Some(1));
     let (_, body) = response.split_once("\r\n\r\n").unwrap();
     assert_fields(
         &serde_json::from_str(body).unwrap(),
@@ -325,14 +335,6 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
         409,
     );
     assert!(foreign.join("meta.json").is_file());
-    let stop = |workers: serde_json::Value| {
-        server.status(
-            "DELETE",
-            "/api/projects/api/session",
-            &workers.to_string(),
-            409,
-        )
-    };
     assert!(
         stop(json!({"live":live_id,"lost":lost_id,"foreign":foreign_id}))
             .contains("Worker unavailable")
@@ -392,7 +394,7 @@ fn close_and_stop_archive_workers_before_killing_the_session() {
     );
     let log = env.tmux_log();
     assert!(
-        log.find("kill-window").unwrap() < log.find("kill-session").unwrap(),
+        log.find("kill-pane").unwrap() < log.find("kill-session").unwrap(),
         "{log}"
     );
     assert!(

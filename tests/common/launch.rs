@@ -21,6 +21,11 @@ pub fn worker(
 pub fn publish(dir: &Path) -> String {
     let path = dir.join("meta.json");
     let mut meta = replacement_meta(&path);
+    let window = json_field(&meta, "/window").as_str().unwrap();
+    if !window.starts_with("herdr://") {
+        socket(&mut meta, Path::new("/tmp/niles-test-tmux"));
+    }
+    set_json_field(&mut meta, "execution", native());
     let id = json_field(&meta, "/generation")
         .as_str()
         .unwrap()
@@ -51,4 +56,22 @@ pub fn replacement_meta(path: &Path) -> serde_json::Value {
     set_json_field(&mut meta, "generation", json!(uuid::Uuid::new_v4()));
     set_json_field(&mut meta, "phase", "active".into());
     meta
+}
+
+pub fn socket(meta: &mut serde_json::Value, path: &Path) {
+    use sha2::{Digest, Sha256};
+    set_json_field(
+        meta,
+        "mux_socket",
+        json!(hex::encode(Sha256::digest(
+            path.as_os_str().as_encoded_bytes()
+        ))),
+    );
+}
+
+pub fn native() -> serde_json::Value {
+    json!({
+        "mode":"native-tui","billing":"undeclared",
+        "capabilities":{"cancel":false,"attention":false,"resume":"unavailable"}
+    })
 }

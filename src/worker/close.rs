@@ -229,9 +229,10 @@ fn close_at(
         anyhow::Error::new(mux::OwnershipError::StaleWorker)
             .context(format!("worker {id} changed before close"))
     );
-    expected.require_launch()?;
     let target = match lookup {
         Lookup::Owned(scope) => {
+            meta.require_execution()
+                .context(mux::OwnershipError::WorkerUnavailable)?;
             let (server, state, target) =
                 action_window(&meta, project, id).context(mux::OwnershipError::Unavailable)?;
             if let Some(scope) = scope
@@ -246,15 +247,12 @@ fn close_at(
             Ok((server, state, target))
         }
         Lookup::Local => {
+            meta.require_execution()?;
             let server = mux::backend();
-            meta.check_local_socket()?;
+            meta.check_socket(server)?;
             mux::local_name(&meta.window)?;
             match WindowTarget::parse(&meta.window) {
-                Ok(target) => Ok((
-                    server,
-                    server.target_state(&target, &meta.project, id)?,
-                    target,
-                )),
+                Ok(target) => Ok((server, server.target_state(&target, meta.owner()?)?, target)),
                 Err(error) => Err(error.context(format!(
                     "worker {id} metadata has invalid {} window target",
                     server.binary()
@@ -305,7 +303,7 @@ fn close_window(
     let (server, state, recorded) = match resolved {
         Ok(target) => target,
         Err(error) => {
-            util::append_on_success(&status, &line, || Ok(()))?;
+            wake::Writer::open(&status)?.append_on_success(&line, || Ok(()))?;
             return Ok((
                 WindowCloseOutcome::Unknown {
                     error: format!("{error:#}"),
@@ -314,27 +312,35 @@ fn close_window(
             ));
         }
     };
-    let kill = |target, recovered_from| {
-        // Include reports that arrive during capture in the locked capacity check.
-        let capture = server.capture_pane(&mux::Target::window(&target), FINAL_PANE_CAPTURE_LINES);
-        let error = util::append_on_success(&status, &line, || {
-            let error = server.close_worker_window(&target)?;
-            if let (Lookup::Owned(_), Some(error)) = (lookup, &error) {
-                bail!("worker {id} window was not closed: {error}");
-            }
-            Ok(error)
-        })?;
-        let actual = KilledWindow { target, error };
-        let window = match recovered_from {
-            Some(recorded) => WindowCloseOutcome::Recovered { recorded, actual },
-            None => WindowCloseOutcome::Recorded(actual),
-        };
-        Ok((window, capture))
-    };
     let mut pending = None;
     let window = match state {
-        TargetState::Live | TargetState::PaneExited => return kill(recorded, None),
-        TargetState::OrphanRecovered { actual } => return kill(actual, Some(recorded)),
+        TargetState::Live { pane }
+        | TargetState::PaneExited { pane, .. }
+        | TargetState::OrphanRecovered { pane, .. } => {
+            // Include reports that arrive during capture in the locked capacity check.
+            let capture = server.capture_pane(&pane.target(), FINAL_PANE_CAPTURE_LINES);
+            let actual = wake::Writer::open(&status)?.append_on_success(&line, || {
+                let current = server.target_state(&recorded, meta.owner()?)?;
+                ensure!(
+                    current.pane().is_some_and(|p| p.id == pane.id),
+                    "worker {id} changed during capture, retry close"
+                );
+                let error = server.close_worker_pane(&pane)?;
+                if let (Lookup::Owned(_), Some(error)) = (lookup, &error) {
+                    bail!("worker {id} window was not closed: {error}");
+                }
+                Ok(KilledWindow {
+                    target: current.location(&recorded).clone(),
+                    error,
+                })
+            })?;
+            let window = if actual.target != recorded {
+                WindowCloseOutcome::Recovered { recorded, actual }
+            } else {
+                WindowCloseOutcome::Recorded(actual)
+            };
+            return Ok((window, capture));
+        }
         TargetState::WindowDead => WindowCloseOutcome::WindowDead,
         TargetState::LaunchPending { ticket } => {
             ensure!(ticket.starts_with(worker_dir), "foreign launch for {id}");
@@ -345,7 +351,7 @@ fn close_window(
         TargetState::Unknown { error } => WindowCloseOutcome::Unknown { error },
     };
 
-    util::append_on_success(&status, &line, || {
+    wake::Writer::open(&status)?.append_on_success(&line, || {
         if let Some(ticket) = pending {
             fs::remove_dir(ticket).with_context(|| {
                 format!("could not cancel pending launch for {id}, retry close")
