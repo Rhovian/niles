@@ -111,6 +111,7 @@ impl Cause {
             return match issue {
                 TranscriptIssue::Ambiguous => Self::AmbiguousTranscript,
                 TranscriptIssue::Changed => Self::ChangedTranscript,
+                TranscriptIssue::Incomplete => Self::IncompleteJson,
             };
         }
         if let Some(ownership) = error.downcast_ref::<OwnershipError>() {

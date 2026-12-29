@@ -235,9 +235,9 @@ fn acp_usage(dir: &Utf8Path) -> Result<(Option<Usage>, bool)> {
     parse_acp_usage(&body)
 }
 
-fn complete_acp_usage((usage, incomplete): (Option<Usage>, bool)) -> Result<Option<Buckets>> {
+fn complete_journal((usage, incomplete): (Option<Usage>, bool)) -> Result<Option<Usage>> {
     anyhow::ensure!(!incomplete, "incomplete ACP usage journal");
-    Ok(usage.map(|usage| usage.buckets))
+    Ok(usage)
 }
 
 fn parse_acp_usage(body: &str) -> Result<(Option<Usage>, bool)> {
@@ -263,7 +263,10 @@ fn parse_acp_usage(body: &str) -> Result<(Option<Usage>, bool)> {
     Ok((usage.last_turn_at.map(|_| usage), incomplete))
 }
 
-fn transcript_stream<'a>(path: &Utf8Path, file: &'a File) -> Result<Box<dyn BufRead + 'a>> {
+pub(crate) fn transcript_stream<'a>(
+    path: &Utf8Path,
+    file: impl Read + 'a,
+) -> Result<Box<dyn BufRead + 'a>> {
     if path.as_str().ends_with(".jsonl.zst") {
         // The decoder consumes concatenated frames by default.
         // https://docs.rs/zstd/0.14.5/zstd/stream/read/struct.Decoder.html

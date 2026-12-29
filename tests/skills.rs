@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test assertions")]
 use common::*;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Output};
@@ -51,7 +52,7 @@ fn listing_and_launch_show_the_winner_and_deliver_exact_primary_bytes() {
     let description = row.split('\t').nth(1).unwrap();
     assert_eq!(description.chars().count(), 200);
     assert_eq!(description, format!("Use when {}", "é".repeat(191)));
-    let output = env.spawn("triage", &["job", "task"]);
+    let output = env.spawn("triage", &["job", "--with", "solo", "task"]);
     assert_command_success("spawn", &output);
     assert!(stdout_of(&output).contains(&format!("skill: triage (workspace {})", path.display())));
     write_executable(
@@ -59,23 +60,23 @@ fn listing_and_launch_show_the_winner_and_deliver_exact_primary_bytes() {
         "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$NILES_TEST_ARGS\"\n",
     );
     let args = env.root.join("args");
+    let dir = state_dir(&env.root).join("worker/job");
     let output = Command::new("sh")
-        .arg(launch::script(&state_dir(&env.root).join("worker/job")))
+        .arg(launch::script(&dir))
         .env("PATH", path_with_bin(&env.bin))
         .env("NILES_TEST_ARGS", &args)
         .output()
         .unwrap();
     assert_command_success("launch script", &output);
     let args = fs::read_to_string(args).unwrap();
-    let args = args.split('\0').collect::<Vec<_>>();
-    let primary = args
-        .windows(2)
-        .find(|pair| matches!(pair, [flag, _] if *flag == "--append-system-prompt"))
-        .and_then(|pair| match pair {
-            [_, value] => Some(*value),
-            _ => None,
-        })
-        .unwrap();
+    let mut args = args.split('\0');
+    args.find(|arg| *arg == "--append-system-prompt").unwrap();
+    let primary = args.next().unwrap();
+    let meta = read_json(dir.join("meta.json"));
+    assert_eq!(
+        json_field(&meta, "/provenance/prompt_sha256"),
+        &hex::encode(Sha256::digest(primary))
+    );
     assert!(primary.starts_with(&format!("## Skill: triage\n{body}\n")));
 }
 
@@ -218,27 +219,24 @@ fn explicit_injection_and_named_loading_in_any_session() {
     }
     let dir = state_dir(&env.root).join("worker/job");
     let meta = read_json(dir.join("meta.json"));
-    assert_eq!(
-        json_field(&meta, "/on_stage"),
-        &serde_json::json!(["reviewer"])
+    let supplied = json_field(&meta, "/provenance/skills").as_array().unwrap();
+    assert_eq!(supplied.len(), 3);
+    assert_fields(
+        &meta,
+        serde_json::json!({
+            "/on_stage": ["reviewer"],
+            "/provenance/skills/2/source": {"local":"workspace"},
+            "/provenance/skills/2/body_sha256": hex::encode(Sha256::digest("forced body")),
+        }),
     );
     let launch = fs::read_to_string(launch::script(&dir)).unwrap();
-    assert!(launch.contains("## Skill: solo"));
     assert!(launch.contains("## Skill: forced\nforced body"));
-    let positions = ["worker", "solo", "forced"]
-        .map(|name| launch.find(&format!("## Skill: {name}\n")).unwrap());
-    assert!(
-        positions
-            .windows(2)
-            .all(|pair| matches!(pair, [a, b] if a < b))
-    );
-    for name in ["worker", "solo", "forced"] {
-        assert_eq!(
-            launch.matches(&format!("## Skill: {name}\n")).count(),
-            1,
-            "{name}"
-        );
+    let mut sections = launch.split("## Skill: ").skip(1);
+    for (skill, name) in supplied.iter().zip(["worker", "solo", "forced"]) {
+        assert_eq!(json_field(skill, "/name"), name);
+        assert_eq!(sections.next().unwrap().lines().next(), Some(name));
     }
+    assert!(sections.next().is_none());
     write_skill(
         root,
         "codex-trim",

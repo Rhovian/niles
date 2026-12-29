@@ -1,6 +1,7 @@
 use crate::agents::gateway::Route;
 use crate::harness::Execution;
 use crate::mux::{self, WindowTarget};
+use crate::provenance::Provenance;
 use crate::skills::SkillName;
 use crate::store;
 use crate::telemetry::SessionLink;
@@ -87,6 +88,8 @@ impl WorkerTree {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct WorkerMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) provenance: Option<Provenance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) setup: Option<Setup>,
     pub(crate) id: String,

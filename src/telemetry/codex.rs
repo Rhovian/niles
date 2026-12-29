@@ -1,7 +1,7 @@
-use super::transcript::Opening;
+use super::transcript::{Catalog, Opening};
 use super::{SessionFailure, StopReason, TurnState, Usage, event::Fact};
 use crate::store::{self, Publication};
-use crate::util::{dated_directories, open_regular_file, read_dir_utf8_paths};
+use crate::util::open_regular_file;
 use anyhow::{Context, Result, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -31,7 +31,7 @@ pub(super) fn open_rollout(path: &Utf8Path) -> Result<(&Utf8Path, File)> {
 // identity only after unique discovery. Compression changes the representation.
 // https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rollout/src/recorder.rs
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct Pin {
+pub(crate) struct Pin {
     pub id: Uuid,
     day: NaiveDate,
     name: String,
@@ -46,16 +46,20 @@ impl Pin {
         }
     }
 
-    pub fn path(&self, home: &Utf8Path) -> Result<Utf8PathBuf> {
+    pub fn plain(&self, home: &Utf8Path) -> Result<Utf8PathBuf> {
         ensure!(
             Utf8Path::new(&self.name).file_name() == Some(self.name.as_str())
                 && self.name.starts_with("rollout-")
                 && self.name.ends_with(".jsonl"),
             "invalid Codex rollout name"
         );
-        let path = home
+        Ok(home
             .join(format!(".codex/sessions/{}", self.day.format("%Y/%m/%d")))
-            .join(&self.name);
+            .join(&self.name))
+    }
+
+    pub fn path(&self, home: &Utf8Path) -> Result<Utf8PathBuf> {
+        let path = self.plain(home)?;
         if path.try_exists()? {
             return Ok(path);
         }
@@ -97,24 +101,34 @@ impl Pin {
     }
 }
 
-pub(super) fn rollouts(home: &Utf8Path, created_at: DateTime<Utc>) -> Result<Vec<Utf8PathBuf>> {
+pub(crate) fn earliest(home: &Utf8Path, created_at: DateTime<Utc>) -> Result<Utf8PathBuf> {
     // Rollout names are local wall times (including folds). Only prune whole
     // days before the earliest possible local date. Startup has no deadline.
     // https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rollout/src/recorder.rs
-    let earliest = created_at
+    let day = created_at
         .date_naive()
         .pred_opt()
         .context("launch date underflow")?;
-    let root = home.join(".codex/sessions");
-    let mut dirs = vec![root.clone()];
-    for format in ["%Y", "%Y/%m", "%Y/%m/%d"] {
-        let cutoff = earliest.format(format).to_string();
+    Ok(home.join(format!(".codex/sessions/{}", day.format("%Y/%m/%d"))))
+}
+
+pub(super) fn rollouts(
+    home: &Utf8Path,
+    created_at: DateTime<Utc>,
+    catalog: &mut impl Catalog,
+) -> Result<Vec<Utf8PathBuf>> {
+    let cutoff = earliest(home, created_at)?;
+    let mut dirs = vec![home.join(".codex/sessions")];
+    for _ in 0..3 {
         let mut children = Vec::new();
         for dir in dirs {
-            for (_, path) in dated_directories(&dir, |name| {
-                name.bytes().all(|b| b.is_ascii_digit()).then_some(())
-            })? {
-                if path.strip_prefix(&root)?.as_str() >= cutoff.as_str() {
+            for path in catalog.paths(&dir)? {
+                if (path >= cutoff || cutoff.starts_with(&path))
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
+                    && catalog.is_directory(&path)?
+                {
                     children.push(path);
                 }
             }
@@ -123,7 +137,7 @@ pub(super) fn rollouts(home: &Utf8Path, created_at: DateTime<Utc>) -> Result<Vec
     }
     let mut candidates = Vec::new();
     for dir in dirs {
-        let paths = read_dir_utf8_paths(&dir)?;
+        let paths = catalog.paths(&dir)?;
         for path in &paths {
             // Prefer the live plain representation when both were already listed.
             if path.as_str().ends_with(".jsonl.zst") {

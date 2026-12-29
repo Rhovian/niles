@@ -1,8 +1,8 @@
+use super::transcript::{Catalog, Local};
 use super::{
     SessionFailure, StopReason, TokenCounts, TurnState,
     event::{Block, Fact, TextBlock},
 };
-use crate::util::read_dir_utf8_paths;
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use chrono::{DateTime, Utc};
@@ -10,9 +10,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub(super) fn subagents(path: &Utf8Path) -> Result<Vec<String>> {
-    read_dir_utf8_paths(&path.with_extension("").join("subagents"))?
+    Local
+        .subagents(path)?
         .into_iter()
-        .filter(|path| path.extension() == Some("jsonl"))
         .map(|path| super::read_transcript(&path))
         .collect()
 }

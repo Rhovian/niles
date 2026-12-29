@@ -37,7 +37,7 @@ fn index_bytes(index: &impl Serialize) -> Result<Vec<u8>> {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Options {
-    /// Initial per-machine capture, preserving legacy usage and classifying evidence.
+    /// Initial per-machine capture including private provider transcripts and usage caches.
     #[arg(long)]
     baseline: bool,
     /// Registered project name. Repeat to select several.
@@ -84,7 +84,7 @@ struct Manifest {
     export_id: Uuid,
     started_at: DateTime<Utc>,
     exported_at: DateTime<Utc>,
-    exporter: Exporter,
+    exporter: build_info::Build,
     machine: String,
     requested: Requested,
     projects: Vec<Project>,
@@ -94,15 +94,6 @@ struct Manifest {
     excluded: BTreeMap<Exclusion, usize>,
     inventory: &'static str,
     files: Vec<Included>,
-}
-
-#[derive(Serialize)]
-struct Exporter {
-    version: &'static str,
-    git_hash: &'static str,
-    built_at: &'static str,
-    head_time: &'static str,
-    features: &'static str,
 }
 
 #[derive(Serialize)]
@@ -196,7 +187,7 @@ impl Bundle {
 
     fn publish(mut self, options: Options) -> Result<()> {
         if matches!(self.mode, Mode::Baseline { .. }) {
-            self.exclude_duplicate_usage();
+            self.collect_sessions()?;
         }
         self.write(INVENTORY, &index_bytes(&self.inventory)?)?;
         let manifest = Manifest {
@@ -204,13 +195,7 @@ impl Bundle {
             export_id: Uuid::new_v4(),
             started_at: self.started_at,
             exported_at: Utc::now(),
-            exporter: Exporter {
-                version: build_info::VERSION,
-                git_hash: build_info::GIT_HASH,
-                built_at: build_info::BUILD_TIMESTAMP,
-                head_time: build_info::BUILD_HEAD_TIMESTAMP,
-                features: build_info::FEATURES,
-            },
+            exporter: build_info::current(),
             machine: options.machine,
             requested: Requested {
                 all: options.all,

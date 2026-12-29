@@ -1,3 +1,4 @@
+use crate::provenance::SuppliedSkill;
 use crate::skills::{self, Skill, SkillName};
 use crate::util::current_dir_utf8;
 use crate::workspace_manifest::Binding;
@@ -10,7 +11,8 @@ const MAX_STAGE_BYTES: usize = 32_768;
 
 pub(super) struct LaunchSkills {
     pub prompt: String,
-    pub provenance: String,
+    pub listing: String,
+    pub supplied: Vec<SuppliedSkill>,
 }
 
 pub(super) fn prepare(
@@ -20,14 +22,14 @@ pub(super) fn prepare(
     workspace: &Utf8Path,
 ) -> Result<LaunchSkills> {
     let global = skills::global_dir()?;
-    let mut provenance = String::new();
+    let mut listing = String::new();
     let mut resolve = |kind, names: &[SkillName]| -> Result<Vec<Skill>> {
         let skills = names
             .iter()
             .map(|name| skills::resolve(name, workspace, &global))
             .collect::<Result<Vec<_>>>()?;
         for skill in &skills {
-            provenance.push_str(&format!("{kind}: {skill}\n"));
+            listing.push_str(&format!("{kind}: {skill}\n"));
         }
         Ok(skills)
     };
@@ -36,26 +38,32 @@ pub(super) fn prepare(
     let with = resolve("with_skill", with)?;
     check_stage_size(&on_stage)?;
     for gate in binding.gates.iter().flat_map(|gates| &gates.0.post) {
-        provenance.push_str(&format!(
+        listing.push_str(&format!(
             "gate: {} run {}\n",
             gate.name,
             serde_json::to_string(&gate.run)?
         ));
     }
     let mut prompt = String::new();
+    let mut supplied = Vec::new();
     let mut seen = HashSet::new();
     for skill in iter::once(primary)
         .chain(&always)
         .chain(&with)
         .filter(|skill| seen.insert(skill.name.clone()))
     {
+        supplied.push(skill.into());
         prompt.push_str(&format!(
             "## Skill: {}\n{}\n",
             skill.name,
             skill.primary_body()?
         ));
     }
-    Ok(LaunchSkills { prompt, provenance })
+    Ok(LaunchSkills {
+        prompt,
+        listing,
+        supplied,
+    })
 }
 
 fn check_stage_size(skills: &[Skill]) -> Result<()> {

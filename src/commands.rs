@@ -184,10 +184,7 @@ impl SpawnArgs {
                 launch: self.launch,
                 skill: self.skill,
                 with: self.with,
-                tier: match self.tier {
-                    Some(tier) => tier,
-                    None => Tier::Standard,
-                },
+                tier: self.tier,
             },
             self.agent,
             worker::SpawnTask {

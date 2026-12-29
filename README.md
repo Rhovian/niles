@@ -186,9 +186,10 @@ niles export --baseline --machine laptop --all --output "$HOME/niles-initial"
 niles export --machine laptop --project api --project web --output "$HOME/niles-review"
 ```
 
-Use `--baseline` once per source machine to preserve historical reports and original
-usage caches before transition. Omit it for subsequent captures. Choose a distinct label
-per machine. Save the printed `manifest_sha256` separately, transfer the bundle manually
+Use `--baseline` once per source machine to preserve historical reports, usage caches,
+**private provider transcripts** and [session observations](docs/usage-baseline.md).
+Omit it for subsequent captures. Choose a distinct label per machine.
+Save the printed `manifest_sha256` separately, transfer the bundle manually
 and run [offline verification](docs/configuration.md#local-export-format) on the copy.
 The checkout can be gone. Neither command needs running sessions, providers or network.
 
