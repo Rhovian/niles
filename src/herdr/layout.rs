@@ -213,17 +213,6 @@ impl Herdr {
     }
 
     pub(super) fn layout(&self) -> Result<Layout> {
-        // The explorer can park the old pane and move the new one while a lead
-        // starts. Each move can invalidate one pane.list before layout.export.
-        for _ in 0..3 {
-            if let Some(layout) = self.layout_snapshot()? {
-                return Ok(layout);
-            }
-        }
-        anyhow::bail!("Herdr layout changed during lookup")
-    }
-
-    fn layout_snapshot(&self) -> Result<Option<Layout>> {
         #[derive(Deserialize)]
         struct Panes {
             panes: Vec<Pane>,
@@ -258,11 +247,9 @@ impl Herdr {
                         self.call("layout.export", json!({"pane_id":pane.pane_id}))?;
                     export.layout.root.collect(&mut exported)?;
                 }
-                // Herdr follows the old ID as an alias but exports the new ID.
-                let Some(tag) = exported.remove(&pane.pane_id) else {
-                    return Ok(None);
-                };
-                tag
+                exported
+                    .remove(&pane.pane_id)
+                    .context("Herdr layout changed during lookup")?
             };
             ensure!(
                 !pane.terminal_id.is_empty()
@@ -299,7 +286,7 @@ impl Herdr {
         // Moving the displayed PTY changes tab order. Cycling must keep the
         // same lead and worker order across explorer refreshes.
         managed.sort_by(|a, b| a.target.window().cmp(b.target.window()));
-        Ok(Some(Layout(managed, other)))
+        Ok(Layout(managed, other))
     }
 
     pub(super) fn launch(
