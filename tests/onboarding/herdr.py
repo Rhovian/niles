@@ -73,6 +73,11 @@ def reply(method, p):
             if "invalid Herdr terminal frame" in notes or inputs:
                 observed.set()
         listed = list(panes.values())
+        if phase in ("moving-lead", "unstable"):
+            # Herdr keeps the terminal and resolves the old ID to the moved pane.
+            listed[listed.index(panes[lead])] = dict(panes[lead], pane_id="old-lead")
+            if phase == "moving-lead":
+                phase = "moved"
         if phase == "claim":
             phase = "claimed"
             subprocess.run(delayed[-1], env=inside, check=True, timeout=5)
@@ -82,6 +87,8 @@ def reply(method, p):
             panes[worker] = dict(panes[worker], tab_id=panes[lead]["tab_id"])
         return dict(panes=listed)
     if method == "layout.export":
+        if key == "old-lead":
+            key = lead
         if key is None:
             key = next(k for k in panes if panes[k]["tab_id"] == p["tab_id"])
         return dict(layout=dict(root=dict(type="pane", **panes[key])))
@@ -318,6 +325,9 @@ os.execv(sys.argv[1], sys.argv[1:])""")
     # Give a real watcher a scrolled viewport, then a failing cursor observer.
     Path("bin/claude").write_text("#!/bin/sh\nexec cat\n")
     scroll["offset_from_bottom"] = 20
+    phase = "unstable"
+    assert "Herdr layout changed during lookup" in run("start", "--keep-skills", fails=True)
+    phase = "moving-lead"
     with subprocess.Popen([sys.argv[1], "start", "--keep-skills"], env=inside,
                           stdin=subprocess.PIPE) as manager:
         assert checked.wait(12), "worker screen never read"
