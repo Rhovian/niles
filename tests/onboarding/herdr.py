@@ -37,6 +37,16 @@ def pane(key, command=None):
 def reply(method, p):
     global phase
     key = p.get("pane_id")
+    if phase == "loading" and method in ("pane.list", "layout.export"):
+        # The explorer must be unable to move panes throughout session discovery.
+        with pane_lock.open("r+b") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if method == "layout.export":
+                    phase = "loaded"
+            else:
+                phase = f"explorer could move panes during {method}"
     if method == "ping":
         return dict(protocol=22)
     if method == "workspace.create":
@@ -201,9 +211,12 @@ with ThreadingUnixStreamServer(socket, Handler) as first, UnixStreamServer(socke
     session = Path.home() / ".niles/state" / sha256(os.fsencode(workspace)).hexdigest() / "@state/sessions/lead/session.json"
     session.parent.mkdir(parents=True)
     terminal = panes[lead]["terminal_id"]
+    namespace = f"herdr://{sha256(os.fsencode(socket)).hexdigest()}/"
+    pane_key = json.dumps({"Pane": namespace}, separators=(",", ":")).encode()
+    pane_lock = Path.home() / ".niles/locks" / sha256(pane_key).hexdigest()
     session.write_text(json.dumps(dict(id="lead", entry_skill="solo", agent="claude",
         created_at="2026-01-01T00:00:00Z", workspace=str(workspace), brief=str(session.with_name("lead.md")),
-        lead_pane=f"herdr://{sha256(os.fsencode(socket)).hexdigest()}/{terminal}")))
+        lead_pane=namespace + terminal)))
     assert "1 agents" in run("status", "home")
     assert run("status", "home", HERDR_SOCKET_PATH=socket + "2") == other_home
     panes[lead]["terminal_id"] = "replacement"
@@ -318,9 +331,11 @@ os.execv(sys.argv[1], sys.argv[1:])""")
     # Give a real watcher a scrolled viewport, then a failing cursor observer.
     Path("bin/claude").write_text("#!/bin/sh\nexec cat\n")
     scroll["offset_from_bottom"] = 20
+    phase = "loading"
     with subprocess.Popen([sys.argv[1], "start", "--keep-skills"], env=inside,
                           stdin=subprocess.PIPE) as manager:
         assert checked.wait(12), "worker screen never read"
+        assert phase == "loaded", phase
         watch = next(Path.home().glob(".niles/state/**/watch.log"))
         checkin = log.parent / "checkin"
         assert checkin.exists()

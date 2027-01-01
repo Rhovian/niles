@@ -115,6 +115,8 @@ impl Backend for Herdr {
         let id = self
             .current_pane()?
             .context("run bare `niles` and start a project in Herdr first")?;
+        // The explorer can move the new lead between pane.list and layout.export.
+        let _lock = Scope::Pane(&self.namespace).reserve()?;
         let layout = self.layout()?;
         Ok(layout
             .resolve(&Target::pane(&id)?)
